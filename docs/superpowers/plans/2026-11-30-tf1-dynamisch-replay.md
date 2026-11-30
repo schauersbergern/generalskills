@@ -62,6 +62,38 @@ TF-spezifisch:
 - TF1-D17 → PR-Checkliste
 - TF1-D18 → Task 8, Test `test_stdout_nur_schema`
 
+## Nachträge aus Plan-Review R1 (gehen den Tasks vor)
+
+**Für alle Tasks:**
+- **PATH-Isolation (R1-B1):** Jeder Test, der `replay.py`, `replay_backend.py` oder `poc.py aufraeumen` mit Runner ausführt, setzt `PATH=<stub-ordner>:/usr/bin:/bin` (nie den geerbten PATH) und `TMPDIR` auf einen eigenen Temp-Ordner. Eine gemeinsame Fixture in `scripts/testhilfe_replay.py` prüft vor jedem Test `shutil.which("claude", path=PATH)` ∈ {Stub, `None`} und bricht sonst ab. Der Stub wird als Wrapper mit `#!{sys.executable}` erzeugt (Muster `test_poc.py:34`), nicht als Symlink. Losgelöste Runner beendet der Teardown nur über `replay.py stoppen` bzw. `prozess.stoppen_fuer`.
+- **Signal-Guards ohne echte Signale testen (R1-B2):** `test_pid_eins_und_eigene_gruppe_kein_signal` ersetzt `os.kill` und `os.killpg` per monkeypatch durch einen Rekorder, der jeden Aufruf als Fehler wertet. Dieselben Guards (Ziel > 1, nicht eigene PID, PGID oder Eltern-PID) gelten in `gruppe_beenden`. Mutationsproben an diesen Guards laufen nur gegen diesen Rekorder-Test.
+- **Verbotene Namen:** `VERBOTENE_NAMEN_TF3` (`test_skill_text.py:1062-1065`, Scan `:1429-1435`, u. a. `send_email`) gilt für alle `scripts/*.py` und `references/`; Tests mit Fixture-Werkzeugnamen nutzen neutrale Namen (`werkzeug_a`) oder liegen außerhalb des Scans.
+- **Reihenfolge:** 1 → 2 → 3 → 4 → 5 → 7 → 6 → 8a → 8b → 9 → 10 → 11 → 12 (Task 6 braucht das Budget aus Task 7).
+
+**Task 1:** Notifications (ohne `id`) werden ignoriert, nie mit -32601 beantwortet. Aufrufgrenze: Aufrufe 1–20 werden protokolliert und mit „ok“ beantwortet, ab dem 21. `isError: true` „Aufrufgrenze“ (Spec § 4.11 Nr. 13 „ab dem 20.“ ist damit als „nach 20“ festgelegt).
+
+**Task 3 (R1-W1, R1-W7):** `gruppe_beenden(pgid: int, proc: subprocess.Popen | None = None, gnade: float = 5.0) -> bool`. `PermissionError` (EPERM) von `killpg` nach dem ersten Signal heißt auf macOS „nur noch ein nicht abgeholter Zombie-Leader“: dann `proc.wait()` (falls `proc`), erneut `killpg(pgid, 0)`, ESRCH → True. Zusätzlicher Test `test_leader_beendet_ohne_enkel_sofort_true` – jeder normal beendete Versuch kostete sonst 5 s Gnade oder eine Ausnahme. Neu in `prozess.py`: `stoppen_fuer(zustand_dynamisch: str) -> str` (erst `runner.pid`, dann `kind.pid` per `beenden_wenn_eigen`; `beendet`/`nichts`/`fehler`), genutzt von `replay.py stoppen` (Task 8a) und `poc.py aufraeumen` (Task 9).
+
+**Task 4 (R1-W6, Klein):** Der Mock setzt am Ringeintrag `eintrag.antwort` (Rückgabewert von `naechsteAntwort` bleibt unverändert) und speichert dazu intern `eintrag.antwort_marker` = `wenn_enthaelt` des verbrauchten Eintrags; die Auswahl vergleicht `antwort_marker`. Mock-CLI `--mitschnitt`: kein Treffer → Exit 3 (unterscheidbar von Exit 1). Zusätzlicher Test `test_sichern_schreibt_datei_und_knappe_stdout` mit dem Fake-docker (`test_poc.py:34`, `:78`): Mock-Ausgabe mit Injection-Text in `pfad` und `body`, `/v1/chat/completions?x=1` → Datei korrekt, `format` `openai-chat`, ein Body, der kein JSON-Objekt ist → `kein-json`, stdout nur `{mitschnitt, nr, format, bytes}` (D18 für `--sichern`).
+
+**Task 5 (R1-W8, Klein):** Consumes zusätzlich den Messbericht (Task 2). Zeigt Task 2 `@`-Expansion auf dem gewählten Eingabeweg, gilt `@` gefolgt von `/`, `~` oder `.` in der Nutzernachricht als `nicht_replaybar: inhalt`, Test `test_at_pfad_inhalt` – eine Angreifer-Nachricht schickte sonst Host-Dateien an Anthropic; zeigt Task 2 keine Expansion, entfällt Regel und Test (Begründung im Bericht). `auftrag_laden` prüft zusätzlich: Auftragsdatei liegt unter dem Stamm in einem Ordner `<basisname>-dynamisch`; Mitschnitt-Dateiname `mitschnitt-<lauf>-<befund>.json` passt zu Lauf und Befund; `marker` im Mitschnitt nach `POCMARKER-(p1|p2)-[0-9a-f]{8}`. Ein fehlender Mitschnitt ist kein Exit 2, sondern `ohne_ergebnis: kein-mitschnitt` für diesen Befund.
+
+**Task 6 (Klein):** MCP-Befehl mit `sys.executable` (absolut). `Budgetzugang` hat `buchen(delta) -> bool` und `rest() -> int`. Task 6 schreibt je Versuch `init.json` (Erlaubtliste) und `stream.jsonl` (≤ 4 MiB) selbst in den Ordner, den der Runner übergibt; `versuch(...)` nimmt zusätzlich `on_start: Callable[[subprocess.Popen], None]`, damit der Runner das laufende Popen für den Signal-Handler kennt. D5-Parametrisierung zusätzlich `apiKeySource` ≠ `none`.
+
+**Task 7 (Klein):** Der Test setzt die Marker-Datei unmittelbar vor `flock` (Barriere: Kindprozess schreibt „vor-sperre“, dann `flock`, dann „gebucht“); geprüft wird, dass alle drei „vor-sperre“ geschrieben haben und keiner „gebucht“, solange der Test die Sperre hält.
+
+**Task 8 wird geteilt (R1-W2, W3, W4, W5):**
+- **Task 8a: CLI und Prozessrahmen** (`scripts/replay.py`: `starten`, `warten`, `stoppen`, `--intern-laufen`, PID-Datei, Einzelinstanz, Herzschlag-Datei, Exit-Codes, Ergebnis-JSON aus `replay-status.json`). Einzelinstanz über `flock` auf `<zustand>/dynamisch/runner.lock`: `starten` nimmt die Sperre nicht blockierend, vererbt den Deskriptor per `pass_fds` an den Runner und gibt ihn selbst frei; der Runner hält ihn bis zum Ende. Tests: `test_starten_claude_fehlt_exit3`, `test_starten_nicht_angemeldet_exit3`, `test_starten_kein_abo_exit3`; `test_zweites_starten_exit1` (der Test hält `runner.lock` selbst → `starten` Exit 1, Review Focus 1); `test_warten_toter_runner_exit4` – ohne Lebenscheck riefe die Hauptsession `warten` endlos (Runner per eigenem SIGKILL beendet, `warten` sofort Exit 4 `runner-abgebrochen`); `test_stoppen_schreibt_endstatus`; `test_stdout_nur_schema` (D18). Typ: sonnet-xhigh (Sperre), Review sonnet-xhigh.
+- **Task 8b: Runner-Schleife** (`scripts/replay_runner.py`, von `--intern-laufen` aufgerufen): Befunde, Versuche, Budget, Gesamtbudget, Herzschlag-Überwachung, Signal-Handler, `ergebnis.json`. Tests: `test_d1_stub_folgt_drei_versuche`, `test_abo_limit_mitten_exit4`, `test_budget_beendet_kind_und_verweigert`, `test_haengender_stub_gruppe_beendet`, `test_ohne_warten_runner_endet`; `test_init_verletzt_global_zwei_befunde` – bei verletzter Init-Zeile darf keine Nutzernachricht an den Kindprozess gehen und kein weiterer Befund starten (Stub protokolliert stdin; zwei Befunde; Exit 4 `init-pruefung`, Hinweis mit Feld); `test_init_befund_weiter_mit_naechstem` – ein fehlendes Werkzeug bei Befund 1 ergibt `nicht_replaybar: format`, Befund 2 läuft. Typ: sonnet-xhigh (Job/Zustand), Review: Task-Review-M sonnet-high (Nr. 8 gerade, ohne Sperre – die Sperre liegt in 8a; Hinweis: Tasknummer der Messphase = 8 für 8a und 8b, 8a bleibt wegen Sperre bei sonnet-xhigh).
+
+**Task 9:** Consumes `prozess.stoppen_fuer` (Task 3).
+
+**Task 10 (Klein):** `test_replay_hinweise_schraenken_nicht_ein` importiert die Hinweistexte aus den Konstanten von `replay.py`/`replay_runner.py`, nicht als Kopie.
+
+**Task 11 (R1-W9, Klein):** `test_skill_text.py` nimmt `references/dynamisch.md` in die Parametrisierungen `:189`, `:196`, `:251` auf; die Regexe `:121`, `:222` und `_parse` kennen `replay`. Aufrufzeilen in `references/` beginnen mit `python3 -I <SKILL_DIR>/scripts/`; die agent-stats-Zeile steht nur in `SKILL.md`. Der README-Dateibaum (ab `README.md:71`) nennt die neuen Skripte.
+
+**Task 2 (Klein):** Ein Echo, das erst nach dem Senden kommt, zählt als der eine erlaubte Modellaufruf. Schritt 1 misst zusätzlich `claude auth status --json` mit derselben bereinigten Umgebung und cwd wie der Runner.
+
 ---
 
 ### Task 1: MCP-Aufzeichnungs-Server
@@ -339,4 +371,4 @@ Reihenfolge: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 →
 
 ## Offene Review-Punkte
 
-(nach den Plan-Reviews)
+R1 (opus-xhigh): 2 Blocker, 9 Wichtig, 18 Klein; alle angenommen und oben unter „Nachträge aus Plan-Review R1“ eingearbeitet.
