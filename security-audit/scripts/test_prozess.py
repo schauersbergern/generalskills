@@ -9,6 +9,7 @@ Guard-Test ersetzt `os.kill` und `os.killpg` durch einen Rekorder und sendet gar
 """
 import json
 import os
+import shlex
 import signal
 import stat
 import subprocess
@@ -236,10 +237,106 @@ def test_kein_gruppenleiter_kein_signal(prozesse, tmp_path):
 
 
 def test_startzeit_unabhaengig_von_zeitzone_und_sprache(monkeypatch):
-    """Runner und `stoppen` laufen in verschiedenen Umgebungen: Zeitzone und Sprache der Umgebung dürfen den Text nicht ändern, sonst
-    passte die Startzeit in der PID-Datei nie zum Vergleich und kein Runner ließe sich beenden."""
+    """`startzeit` erbt Zeitzone und Sprache der aufrufenden Umgebung nicht: Runner und `stoppen` laufen in verschiedenen Umgebungen, und
+    eine geerbte Zeitzone verschöbe den Text, sodass die Startzeit in der PID-Datei nie zum Vergleich passte und kein Runner sich beenden
+    ließe. Gebunden ist nur „Umgebung nicht erben“; dass der feste Wert gerade `UTC0` und `C` heißt, prüft der Test nicht."""
     vorher = prozess.startzeit(os.getpid())
     assert vorher
     for name, wert in (("TZ", "Pacific/Auckland"), ("LC_ALL", "de_DE.UTF-8"), ("LANG", "de_DE.UTF-8")):
         monkeypatch.setenv(name, wert)
     assert prozess.startzeit(os.getpid()) == vorher
+
+
+def test_term_ignorierender_leader_bekommt_sigkill(prozesse):
+    """Ein Kind, das SIGTERM ignoriert, bliebe bei einer Gruppe ohne SIGKILL-Stufe für immer: `gruppe_beenden` liefert False oder hängt."""
+    leader = prozesse.starten(["sh", "-c", "trap '' TERM; echo bereit; exec sleep 600"], stdout=subprocess.PIPE)
+    assert leader.stdout.readline().strip() == b"bereit"
+    t0 = time.monotonic()
+    assert prozess.gruppe_beenden(leader.pid, proc=leader, gnade=0.3) is True
+    assert leader.returncode == -signal.SIGKILL
+    assert time.monotonic() - t0 < 4.0
+
+
+def test_gnade_wird_abgewartet(prozesse):
+    """Ein Kind, das auf SIGTERM aufräumt (0,6 s), muss seine Gnade bekommen: Kam SIGKILL früher, schriebe der Runner bei `stoppen` keinen
+    Endstatus mehr."""
+    # Kein Hintergrund-Enkel: Ein eben gestarteter `sleep &` ist beim ersten Signal womöglich noch nicht per exec ersetzt und überlebte es
+    # (gemessen), dann liefe die Gruppe bis zur Gnade weiter und der Test bewiese nichts über deren Ablauf.
+    leader = prozesse.starten(["sh", "-c", "trap 'sleep 0.6; exit 0' TERM; echo bereit; while :; do sleep 0.05; done"],
+                              stdout=subprocess.PIPE)
+    assert leader.stdout.readline().strip() == b"bereit"
+    t0 = time.monotonic()
+    assert prozess.gruppe_beenden(leader.pid, proc=leader, gnade=5.0) is True
+    assert leader.returncode == 0, "SIGKILL kam vor Ablauf der Gnade"
+    assert time.monotonic() - t0 < 3.0, "gruppe_beenden wartete die ganze Gnade ab"
+
+
+def test_sofort_sendet_sigkill_ohne_sigterm(prozesse, tmp_path):
+    """Nach einer verletzten Init-Prüfung darf das Kind nichts mehr senden (gemessen: SIGTERM ließ die Anfrage noch hinaus, SIGKILL
+    nicht): Mit `sofort=True` läuft der TERM-Handler des Kindes nie."""
+    marker = tmp_path / "term-handler"
+    leader = prozesse.starten(["sh", "-c", f"trap 'echo x > {shlex.quote(str(marker))}; exit 0' TERM; sleep 600 & echo bereit; wait"],
+                              stdout=subprocess.PIPE)
+    assert leader.stdout.readline().strip() == b"bereit"
+    assert prozess.gruppe_beenden(leader.pid, proc=leader, gnade=5.0, sofort=True) is True
+    assert leader.returncode == -signal.SIGKILL
+    assert not marker.exists()
+
+
+def test_gruppe_schon_weg_true(monkeypatch):
+    """Eine Gruppe, die beim ersten Schuss schon verschwunden ist (ESRCH), ist erreicht, was verlangt war: True, keine Ausnahme, keine
+    Wartezeit. `killpg` ist ersetzt; es geht kein echtes Signal."""
+    aufrufe = []
+
+    def killpg(pgid, sig):
+        aufrufe.append((pgid, sig))
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    t0 = time.monotonic()
+    assert prozess.gruppe_beenden(424242, gnade=5.0) is True
+    assert time.monotonic() - t0 < 1.0 and aufrufe == [(424242, signal.SIGTERM)]
+
+
+def test_toter_prozess_alte_datei_nichts_und_entfernt(prozesse, tmp_path):
+    """Eine PID-Datei eines längst beendeten Runners: `nichts` und Datei weg, sonst bliebe `aufraeumen` für immer auf Exit 1. Die
+    Startzeit der Datei kann zu keinem Prozess passen, auch wenn die PID inzwischen neu vergeben wäre."""
+    tot = prozesse.starten(["sh", "-c", "exit 0"])
+    tot.wait()
+    pfad = tmp_path / "runner.pid"
+    _pid_datei_mit(pfad, tot.pid, "Thu Jan  1 00:00:00 1970")
+    assert prozess.beenden_wenn_eigen(str(pfad)) == "nichts"
+    assert not pfad.exists()
+
+
+def test_unlesbare_datei_fehler_und_bleibt(tmp_path):
+    """Eine PID-Datei, die nicht lesbar ist: `fehler` und die Datei bleibt; `nichts` hieße „kein Runner“, und `aufraeumen` löschte den
+    Zustand unter einem Runner, den es nicht identifizieren konnte."""
+    pfad = tmp_path / "runner.pid"
+    pfad.write_text("{kein json", encoding="utf-8")
+    assert prozess.beenden_wenn_eigen(str(pfad)) == "fehler"
+    assert pfad.exists()
+
+
+def test_stoppen_fuer_fehler_vor_beendet_und_kind_trotzdem(prozesse, tmp_path):
+    """Ein nicht lesbares `runner.pid` darf den Kind-Teil nicht abbrechen (das Kind liefe weiter), und `fehler` hat Vorrang vor
+    `beendet` (sonst meldete `stoppen` Erfolg über einen Runner, den es nicht erreicht hat)."""
+    kind = prozesse.starten(["sleep", "600"])
+    (tmp_path / "runner.pid").write_text("{kein json", encoding="utf-8")
+    prozess.pid_datei_schreiben(str(tmp_path / "kind.pid"), kind.pid, "replay")
+    _abholer(kind)
+    assert prozess.stoppen_fuer(str(tmp_path)) == "fehler"
+    assert kind.wait(timeout=PS_FRIST) == -signal.SIGTERM
+    assert not (tmp_path / "kind.pid").exists()
+
+
+def test_datei_ohne_startzeit_lebender_prozess_fehler(prozesse, tmp_path):
+    """`start: null` (ps scheiterte beim Schreiben) bei lebendem Prozess: nicht prüfbar, also kein Signal und kein Entfernen der Datei
+    (als „Startzeit passt nicht“ gälte der Runner sonst als weg und bliebe unbeendbar)."""
+    lebend = prozesse.starten(["sleep", "600"])
+    pfad = tmp_path / "runner.pid"
+    _pid_datei_mit(pfad, lebend.pid, None)
+    assert prozess.beenden_wenn_eigen(str(pfad), gnade=1.0) == "fehler"
+    assert pfad.exists()
+    time.sleep(0.3)
+    assert lebend.poll() is None

@@ -11,7 +11,9 @@ Nie ein Ziel mit PID <= 1, nie die eigene PID, die eigene Prozessgruppe oder die
   Gleichheit verglichen, nie gerechnet (kein Uhrsprung-Problem).
 - `pid_datei_schreiben(pfad, pid, befehl)` / `pid_datei_lesen(pfad)`: `{"pid", "start", "befehl"}`, atomar (Temp-Datei, `fsync`,
   `os.replace`), 0600. `start` ist die Startzeit von `pid` zum Zeitpunkt des Schreibens.
-- `gruppe_beenden(pgid, proc=None, gnade=5.0)`: SIGTERM an die Gruppe, bis zur Gnade auf das Ende warten, dann SIGKILL. Der erste Schuss
+- `gruppe_beenden(pgid, proc=None, gnade=5.0, sofort=False)`: SIGTERM an die Gruppe, bis zur Gnade auf das Ende warten, dann SIGKILL;
+  mit `sofort=True` gleich SIGKILL ohne SIGTERM (ein Kind, das nach einer verletzten Init-Prüfung nichts mehr senden soll: SIGTERM ließe
+  die Anfrage noch hinaus). Der erste Schuss
   fällt immer vor dem Abholen des Leaders (`wait`/`poll`): Solange er nicht abgeholt ist, kann die PGID nicht neu vergeben sein. Ein
   Leader, der schon beendet, aber noch nicht abgeholt ist (Zombie), hält die Gruppe nicht am Leben: Auf macOS meldet `killpg` für eine
   Gruppe, die nur noch aus ihm besteht, EPERM (und `getpgid` ESRCH), auf Linux dauert `killpg(pgid, 0)` bis zum Abholen an; mit `proc` wird
@@ -19,7 +21,8 @@ Nie ein Ziel mit PID <= 1, nie die eigene PID, die eigene Prozessgruppe oder die
 - `beenden_wenn_eigen(pfad, gnade=5.0)`: beendet die Gruppe aus einer PID-Datei nur, wenn der Prozess lebt, seine Startzeit zur Datei
   passt und er Leader seiner Gruppe ist (`getpgid(pid) == pid`); sonst kein Signal. Rückgabe `beendet`, `nichts` (Datei fehlt, Prozess
   tot oder Startzeit passt nicht; die veraltete Datei wird entfernt) oder `fehler` (Datei unlesbar, Ziel unzulässig, `ps` liefert für einen
-  lebenden Prozess nichts, Prozess ist kein Gruppenleiter, Gruppe nicht beendet; die Datei bleibt).
+  lebenden Prozess nichts, die Datei trägt für einen lebenden Prozess keine Startzeit, Prozess ist kein Gruppenleiter, Gruppe nicht
+  beendet; die Datei bleibt).
 - `stoppen_fuer(zustand_dynamisch)`: `runner.pid`, danach `kind.pid` per `beenden_wenn_eigen` (Gnade Runner 15 s, damit er sein Kind
   selbst beendet und den Endstatus schreibt; Gnade Kind 5 s). Gemeinsame Funktion von `replay.py stoppen` und `poc.py aufraeumen`.
 """
@@ -147,8 +150,9 @@ def _warten_bis_weg(pgid: int, proc: subprocess.Popen | None, ende: float) -> bo
         time.sleep(POLL)
 
 
-def gruppe_beenden(pgid: int, proc: subprocess.Popen | None = None, gnade: float = 5.0) -> bool:
+def gruppe_beenden(pgid: int, proc: subprocess.Popen | None = None, gnade: float = 5.0, sofort: bool = False) -> bool:
     """Prozessgruppe `pgid` beenden: SIGTERM, bis zu `gnade` Sekunden auf das Ende warten, dann SIGKILL (höchstens 5 s Wartezeit).
+    Mit `sofort=True` entfällt SIGTERM samt Gnade: gleich SIGKILL.
 
     True, wenn es in der Gruppe keinen Prozess mehr gibt (auch wenn sie schon weg war oder nur noch der Zombie-Leader übrig war, den
     `proc` dann abholt); False bei unzulässigem Ziel (kein Signal), nicht signalisierbarer oder nicht beendbarer Gruppe. `proc` ist das
@@ -156,7 +160,8 @@ def gruppe_beenden(pgid: int, proc: subprocess.Popen | None = None, gnade: float
     abholen. Zeiten laufen auf `time.monotonic()`."""
     if not _ziel_zulaessig(pgid):
         return False
-    for sig, frist in ((signal.SIGTERM, gnade), (signal.SIGKILL, KILL_WARTEN)):
+    stufen = ((signal.SIGKILL, KILL_WARTEN),) if sofort else ((signal.SIGTERM, gnade), (signal.SIGKILL, KILL_WARTEN))
+    for sig, frist in stufen:
         try:
             os.killpg(pgid, sig)
         except ProcessLookupError:
@@ -195,6 +200,8 @@ def beenden_wenn_eigen(pfad: str, gnade: float = 5.0) -> str:
         if _lebt(pid):         # `ps` scheitert, der Prozess lebt: nicht als veraltet entfernen, sonst bliebe er unbeendbar
             return "fehler"
         return "nichts" if _datei_entfernen(pfad) else "fehler"
+    if datei["start"] is None:    # die Datei kennt die Startzeit nicht (ps scheiterte beim Schreiben): nicht prüfbar, aber er lebt
+        return "fehler"
     if start != datei["start"]:
         return "nichts" if _datei_entfernen(pfad) else "fehler"
     try:
