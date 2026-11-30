@@ -106,7 +106,7 @@ class Budget:
     def _lesen(self) -> dict:
         """Das Buch (unter der Sperre) lesen; fehlt `tokens.json`, steht jeder Teil auf 0, ein fehlender Teil gilt als 0."""
         try:
-            fd = os.open(os.path.join(self.ordner, TOKENS_DATEI), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(os.path.join(self.ordner, TOKENS_DATEI), os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))   # O_NONBLOCK: ein FIFO hängt das Öffnen nicht
         except FileNotFoundError:
             return dict.fromkeys(TEILE, 0)
         try:

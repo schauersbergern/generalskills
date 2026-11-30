@@ -179,7 +179,8 @@ def test_grenze_teil_und_gesamt(tmp_path):
     assert replay.stand() == {"replay": REPLAY + 7, "agent": 0}
     assert agent.rest() == GESAMT - REPLAY - 7
     assert agent.buchen(1) is True
-    assert json.loads(open(os.path.join(ordner, "tokens.json"), encoding="utf-8").read()) == {"replay": REPLAY + 7, "agent": 1}
+    with open(os.path.join(ordner, "tokens.json"), encoding="utf-8") as f:
+        assert json.load(f) == {"replay": REPLAY + 7, "agent": 1}
 
     # Gesamtgrenze: `agent` füllt sie, bevor `replay` seine eigene erreicht
     ordner = str(tmp_path / "zweites-buch")
