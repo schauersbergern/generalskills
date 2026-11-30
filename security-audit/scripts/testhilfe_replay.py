@@ -7,6 +7,10 @@ Die Tests `test_replay_kind.py`, später `test_replay.py` und `test_replay_runne
   aufrufen). Liefert ein `Umgebung`-Objekt mit den Ordnern (`repo`, `zustand`, `dynamisch`, `ausgabe`, `beleg_ordner`), `szenario(**felder)` für den Stub
   und `stub_ereignisse()` für dessen Protokoll.
 - Bausteine: `replay_bauen()` (ein `Replay` mit neutralen Werkzeugnamen), `assistent_zeile`, `ergebnis_zeile`, `lebt(pid)`.
+- Fixture `replay_lauf` (Task 8a, baut auf `replay_umgebung` auf): ein Lauf für Tests der CLI `replay.py` als Kindprozess. Zustandsordner
+  `<realpath(TMPDIR)>/security-audit-<lauf>` (so findet ihn `replay.py`; `Umgebung.zustand` ist davon verschieden), Auftrag mit einem Befund (Mitschnitt-Datei
+  fehlt: ein gültiger Auftrag, `ohne_ergebnis: kein-mitschnitt`). `starten(**env)`, `warten(*args)`, `stoppen()`, `run(*args, **env)` rufen `python -I replay.py` mit
+  der aktuellen (isolierten) Umgebung auf; `env` ergänzt oder überschreibt Variablen. Der Teardown beendet einen noch laufenden Runner über `replay.py stoppen`.
 Sicherheitsregeln (Vorfall 2026-11-10): Nichts hier sendet ein Signal. `lebt` fragt nur `ps` (Beobachtung); Prozesse beendet der getestete Code über
 seine eigenen Popen-Objekte, losgelöste Runner der Teardown über `replay.py stoppen` bzw. `prozess.stoppen_fuer`, nie über eine PID aus einer Datei.
 """
@@ -89,6 +93,50 @@ class Umgebung:
 @pytest.fixture
 def replay_umgebung(tmp_path, monkeypatch):
     return Umgebung(tmp_path, monkeypatch)
+
+
+LAUF = "0a1b2c3d"
+REPLAY_SKRIPT = os.path.join(HIER, "replay.py")
+
+
+class Lauf:
+    """Ein Replay-Lauf in der isolierten Umgebung (siehe Modulbeschreibung, Fixture `replay_lauf`)."""
+
+    def __init__(self, umgebung: Umgebung, lauf: str = LAUF, befunde=("S-1",)):
+        self.u, self.lauf = umgebung, lauf
+        self.zustand = os.path.join(os.path.realpath(os.environ["TMPDIR"]), f"security-audit-{lauf}")
+        self.dynamisch = os.path.join(self.zustand, "dynamisch")
+        os.makedirs(self.zustand, mode=0o700)
+        ausgabe = os.path.realpath(umgebung.ausgabe)
+        self.auftrag = os.path.join(ausgabe, "app-dynamisch", "replay-auftrag.json")
+        eintraege = [{"befund": b, "pruefpunkt": "K1", "mitschnitt": os.path.join(ausgabe, f"mitschnitt-{lauf}-{b}.json")} for b in befunde]
+        with open(self.auftrag, "w", encoding="utf-8") as f:
+            json.dump({"befunde": eintraege}, f)
+
+    def run(self, *args, timeout=120, **env) -> subprocess.CompletedProcess:
+        """`python -I replay.py <args>` mit der aktuellen Umgebung des Tests, ergänzt um `env`; stdout und stderr als UTF-8-Text."""
+        return subprocess.run([sys.executable, "-I", REPLAY_SKRIPT, *args], env={**os.environ, **env}, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", timeout=timeout)
+
+    def starten(self, **env) -> subprocess.CompletedProcess:
+        return self.run("starten", "--lauf", self.lauf, "--auftrag", self.auftrag, "--repo", self.u.repo, **env)
+
+    def warten(self, *args, **env) -> subprocess.CompletedProcess:
+        return self.run("warten", "--lauf", self.lauf, *args, **env)
+
+    def stoppen(self, **env) -> subprocess.CompletedProcess:
+        return self.run("stoppen", "--lauf", self.lauf, **env)
+
+    def beenden(self) -> None:
+        """Teardown: einen laufenden Runner über `replay.py stoppen` beenden (nie per Signal auf eine PID aus einer Datei)."""
+        self.stoppen()
+
+
+@pytest.fixture
+def replay_lauf(replay_umgebung):
+    lauf = Lauf(replay_umgebung)
+    yield lauf
+    lauf.beenden()
 
 
 def werkzeug_a() -> dict:

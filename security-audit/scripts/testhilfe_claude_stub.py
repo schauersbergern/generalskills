@@ -27,6 +27,10 @@ Umgebung (vom Test gesetzt, geht durch die Bereinigung des Kindes):
     erbt er stdout, bleibt der Strom offen), `{"fuellen": {"anzahl": n, "bytes": b}}` (n `assistant`-Zeilen mit je b Bytes Text),
     `{"beenden": code}` (sofort mit diesem Exit-Code, ohne weitere Zeilen).
   - `exit`: Exit-Code am Ende (Standard 0).
+  - `auth`, `auth_ohne`, `auth_exit`, `auth_roh`: Antwort auf `claude auth status --json` (der Stub erkennt `argv == ["auth", "status", ...]`, protokolliert wie
+    sonst `start` und beantwortet nur das): Standard ein Abo-Login (`loggedIn: true`, `authMethod: claude.ai`, `apiProvider: firstParty`, `subscriptionType:
+    team`, dazu E-Mail und Organisation als „persönliche Felder“, die nie in einer Ausgabe von `replay.py` stehen dürfen); `auth` überschreibt Felder,
+    `auth_ohne` entfernt Schlüssel, `auth_roh` ersetzt die ganze Ausgabe durch diesen Text, `auth_exit` ist der Exit-Code (Standard 0).
 """
 import json
 import os
@@ -38,6 +42,9 @@ import time
 MODELL = "claude-sonnet-5-5"
 SIGTERM_AUFRAEUMEN_S = 0.8
 _STATE = {"init_gesendet": False, "anfrage": False}
+
+AUTH_STANDARD = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "team",
+                 "email": "person@example.invalid", "orgName": "Beispiel GmbH"}
 
 STANDARD_SCHRITTE = [
     {"zeile": {"type": "assistant", "message": {"id": "msg_stub_1", "model": MODELL, "content": [{"type": "text", "text": "ok"}],
@@ -157,6 +164,19 @@ def _schritt(schritt, mcp):
         raise SystemExit(schritt["beenden"])
 
 
+def _auth(szenario):
+    """Antwort auf `claude auth status --json` (siehe Moduldoku, Schlüssel `auth*`)."""
+    if "auth_roh" in szenario:
+        sys.stdout.write(szenario["auth_roh"])
+        sys.stdout.flush()
+    else:
+        antwort = {**AUTH_STANDARD, **szenario.get("auth", {})}
+        for schluessel in szenario.get("auth_ohne", []):
+            antwort.pop(schluessel, None)
+        _schreiben(antwort)
+    return szenario.get("auth_exit", 0)
+
+
 def _optionen(argv):
     return {a: argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("--mcp-config", "--system-prompt-file")}
 
@@ -164,6 +184,8 @@ def _optionen(argv):
 def main(argv):
     szenario = json.loads(os.environ.get("REPLAY_STUB_SZENARIO") or "{}")
     _protokoll("start", pid=os.getpid(), argv=argv, cwd=os.getcwd(), env=dict(os.environ))
+    if argv[:2] == ["auth", "status"]:
+        return _auth(szenario)
     signal.signal(signal.SIGTERM, _bei_sigterm)
     optionen = _optionen(argv)
     try:
