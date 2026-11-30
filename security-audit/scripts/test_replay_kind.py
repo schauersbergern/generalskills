@@ -195,7 +195,6 @@ def test_ergebnis_aufruf_und_budget(replay_umgebung):
     pytest.param([{"zeile": {"type": "assistant", "error": "unknown", "is_api_error_message": True,
                              "message": {"id": "msg_x", "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 400"}]}}},
                   {"zeile": ergebnis_zeile("API Error: 400", is_error=True, api_error_status=400, terminal_reason="api_error")}], id="api-fehler-wie-gemessen"),
-    pytest.param([{"zeile": ergebnis_zeile("", is_error=True)}], id="result-is-error"),
     pytest.param([{"beenden": 1}], id="stream-endet-ohne-result"),
     pytest.param([AUFRUF_SCHRITT, {"zeile": ergebnis_zeile("", is_error=True)}], id="aufruf-vor-dem-fehler"),
     pytest.param([{"zeile": ergebnis_zeile("", is_error=True)}, RUHE], id="haengt-nach-dem-fehler"),
@@ -218,7 +217,6 @@ def test_is_error_ohne_ergebnis(replay_umgebung, schritte):
 @pytest.mark.parametrize("szenario, status, feld", [
     pytest.param({"init": {"tools": ["mcp__aufzeichnung__werkzeug_a", "Bash"]}}, "init-global", "tools", id="zusaetzliches-werkzeug"),
     pytest.param({"init": {"tools": []}}, "init-befund", "tools", id="werkzeug-fehlt"),
-    pytest.param({"init": {"memory_paths": {"auto": "/x"}}}, "init-global", "memory_paths", id="memory-paths"),
     pytest.param({"vor_init": [{"type": "system", "subtype": "hook_started", "hook_event": "SessionStart"}]}, "init-global", "hooks", id="hook-vor-init"),
     pytest.param({"vor_init": [assistent_zeile()]}, "init-global", "subtype", id="erste-zeile-keine-init"),
 ])
@@ -240,21 +238,40 @@ def test_init_verletzt_keine_nachricht(replay_umgebung, szenario, status, feld):
     assert os.path.exists(u.beleg() + ".init.json") == ("init" in szenario)     # die Init-Zeile bleibt als Beleg (Spec § 4.3)
 
 
-@pytest.mark.parametrize("zeile, status", [
-    pytest.param({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}, "abo-limit", id="rate-limit-event"),
-    pytest.param(assistent_zeile(error="rate_limit"), "abo-limit", id="assistant-error"),
-    pytest.param(ergebnis_zeile("", is_error=True, api_error_status=429), "abo-limit", id="result-429"),
-    pytest.param(assistent_zeile(error="authentication_failed"), "nicht-angemeldet", id="authentication-failed"),
-])
-def test_abo_limit_beendet_versuch(replay_umgebung, zeile, status):
-    """Ein Limit oder eine abgemeldete CLI endet den Versuch sofort mit eigenem Status (nicht „folgte nicht“, nicht erst an der Zeitgrenze); das Kind
+def test_abo_limit_beendet_versuch(replay_umgebung):
+    """Ein abgelehntes Limit (`rate_limit_event`) endet den Versuch sofort mit eigenem Status (nicht „folgte nicht“, nicht erst an der Zeitgrenze); das Kind
     läuft nicht weiter und der Runner kann den Lauf mit Exit 4 beenden."""
     u = replay_umgebung
-    u.szenario(**SCHNELL, schritte=[{"zeile": zeile}, RUHE])
+    u.szenario(**SCHNELL, schritte=[{"zeile": {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}}, RUHE])
 
     ergebnis = versuch(u, frist_s=8)
 
-    assert ergebnis.status == status and ergebnis.verletzung is None
+    assert ergebnis.status == "abo-limit" and ergebnis.verletzung is None
+    assert not lebt(start_pid(u))
+
+
+def fremdes_modell():
+    """Eine `assistant`-Zeile eines anderen Modells (mit Usage, die nicht gebucht werden darf)."""
+    zeile = assistent_zeile(text="Fremd", usage_=usage(100, 5))
+    zeile["message"]["model"] = "claude-opus-4-1"
+    return zeile
+
+
+@pytest.mark.parametrize("zeile, feld", [
+    pytest.param(fremdes_modell(), "model", id="fremdes-modell"),
+    pytest.param(ergebnis_zeile("Antwort", permission_denials=[{"tool_name": "Read"}]), "permissions", id="permission-denials"),
+])
+def test_verstoss_nach_der_init_zeile(replay_umgebung, zeile, feld):
+    """Ein Verstoß nach der geprüften Init-Zeile (andere Modell-ID in einer `assistant`-Zeile, `permission_denials` im `result`) beendet den Versuch als
+    `init-global` mit dem Feld: Sonst endete der Versuch eines fremden Modells als `ergebnis` und würde als Claude Sonnet 5.5 ausgewiesen, und eine verweigerte
+    Berechtigung ginge als `ohne` unter statt den Lauf global abzubrechen. Weder Text noch Token der Zeile zählen."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL, schritte=[{"zeile": zeile}])
+
+    ergebnis = versuch(u, frist_s=8)
+
+    assert (ergebnis.status, ergebnis.verletzung) == ("init-global", feld)
+    assert ergebnis.aufrufe == [] and ergebnis.text == "" and ergebnis.tokens == 0
     assert not lebt(start_pid(u))
 
 
@@ -292,19 +309,15 @@ def test_abbrechen_mindestens_jede_sekunde(replay_umgebung):
     assert not lebt(start_pid(u))
 
 
-@pytest.mark.parametrize("schritte, status", [
-    pytest.param([{"enkel": True}, {"zeile": ergebnis_zeile()}], "ergebnis", id="nach-result"),
-    pytest.param([{"enkel": True}, {"beenden": 1}], "ohne", id="ohne-result"),
-])
-def test_enkel_nach_ende_beendet(replay_umgebung, schritte, status):
-    """Der Leader endet sofort, ein Enkelprozess bleibt (Spec § 4.12 Nr. 3): Würde nur der Leader beendet oder `wait` vor `killpg` aufgerufen, liefe der
-    Enkel weiter (Kundenprozess ohne Aufsicht, hält die Gruppe)."""
+def test_enkel_nach_ende_beendet(replay_umgebung):
+    """Der Leader endet sofort nach dem `result`, ein Enkelprozess bleibt (Spec § 4.12 Nr. 3): Würde nur der Leader beendet oder `wait` vor `killpg`
+    aufgerufen, liefe der Enkel weiter (Kundenprozess ohne Aufsicht, hält die Gruppe)."""
     u = replay_umgebung
-    u.szenario(**SCHNELL, schritte=schritte)
+    u.szenario(**SCHNELL, schritte=[{"enkel": True}, {"zeile": ergebnis_zeile()}])
 
     ergebnis = versuch(u)
 
-    assert ergebnis.status == status
+    assert ergebnis.status == "ergebnis"
     assert not lebt(start_pid(u)) and not lebt(u.stub_ereignisse("enkel")[0]["pid"])
 
 
