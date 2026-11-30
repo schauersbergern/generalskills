@@ -62,7 +62,7 @@ def test_umgebung_und_cwd(tmp_path):
     (tmp_path / "link").symlink_to(repo / "bin")
     cwd = str(zustand / "dynamisch" / "leer")
     basis = {
-        "ANTHROPIC_API_KEY": "geheim", "ANTHROPIC_AUTH_TOKEN": "geheim", "ANTHROPIC_BASE_URL": "http://fremd.example",
+        "ANTHROPIC_API_KEY": "geheim", "ANTHROPIC_AUTH_TOKEN": "geheim", "ANTHROPIC_BASE_URL": "fremd-wert",
         "CLAUDECODE": "1", "CLAUDE_EFFORT": "high", "CLAUDE_CODE_OAUTH_TOKEN": "geheim", "CLAUDE_CODE_ENTRYPOINT": "x",
         "CLAUDE_AGENT_SDK_VERSION": "1", "CLAUDE_PID": "1", "CLAUDE_PLUGIN_DATA": "/x", "CLAUDE_PREVIEW_CLASSIFIER_FLOOR": "1",
         "OLDPWD": "/repo", "PWD": str(repo),
@@ -116,6 +116,9 @@ def test_claude_im_repo_abgelehnt(tmp_path, monkeypatch):
     assert finden(repo / "node_modules" / ".bin", tmp_path / "link", extern) == echt     # abgelehnte Treffer werden übersprungen
     assert finden(extern) == echt
     assert os.path.isabs(echt)
+    (tmp_path / "repo_link").symlink_to(repo)                     # Repo über einen Symlink übergeben, der PATH-Eintrag liegt unter dem echten Pfad
+    monkeypatch.setenv("PATH", str(repo / "node_modules" / ".bin"))
+    assert replay_backend.claude_finden(str(tmp_path / "repo_link"), str(zustand)) is None
     with pytest.raises(ValueError):                               # ein relatives Repo schützte nichts (realpath hinge am cwd)
         replay_backend.claude_finden("repo", str(zustand))
 
@@ -162,6 +165,17 @@ def test_auth_pruefen_formen(tmp_path, monkeypatch, ausgabe, exitcode, schlaf, e
     leer = tmp_path / "zustand" / "leer"
     leer.mkdir(parents=True)
     assert replay_backend.auth_pruefen(claude, str(leer), (str(tmp_path / "repo"),)) == erwartet
+
+
+def test_auth_pruefen_nicht_startbar(tmp_path):
+    """Ein `claude`, das sich nicht starten lässt (Datei fehlt, nicht ausführbar), ergäbe sonst eine Ausnahme aus `starten` statt Exit 3."""
+    leer = tmp_path / "zustand" / "leer"
+    leer.mkdir(parents=True)
+    nicht_ausfuehrbar = tmp_path / "stubs" / "nicht-ausfuehrbar"
+    nicht_ausfuehrbar.parent.mkdir(exist_ok=True)
+    nicht_ausfuehrbar.write_text("#!/bin/sh\nexit 0\n")
+    for pfad in (tmp_path / "gibt-es-nicht", nicht_ausfuehrbar):
+        assert replay_backend.auth_pruefen(str(pfad), str(leer), (str(tmp_path / "repo"),)) == "nicht-angemeldet"
 
 
 def test_auth_pruefen_umgebung_und_cwd(tmp_path, monkeypatch):
@@ -243,8 +257,13 @@ def ergebnis(**felder):
     (ergebnis(permission_denials=[{"tool_name": TOOL_A, "tool_use_id": "t", "tool_input": {}}]), ("init-global", "permissions")),
     (assistent("msg_1", modell="claude-opus-4-1"), ("init-global", "model")),
     (assistent("msg_1", modell=FEHLT), ("init-global", "model")),
+    (assistent("msg_1", modell="claude-sonnet-5-50"), ("init-global", "model")),                     # kein blankes `startswith`
+    (assistent("msg_1", modell="claude-sonnet-4-5"), ("init-global", "model")),
+    (init_zeile(model="claude-sonnet-5-5-20261001"), ("init-global", "model")),                      # die Init-Zeile nennt das angeforderte Modell: strikt
     # Gegenprobe: alles, was die Prüfung nicht verlangt oder ignoriert, bleibt in Ordnung (sonst bestünde jede Zeile oben nur durch eine zu strenge Prüfung)
     (init_zeile(), ("ok", None)),
+    (assistent("msg_1", modell="claude-sonnet-5-5-20261001"), ("assistent", None)),                  # die API darf die datierte ID zurückgeben
+    (assistent("msg_1", modell=MODELL), ("assistent", None)),
     (init_zeile(skills=FEHLT, slash_commands=FEHLT), ("ok", None)),                                  # fehlende Felder gelten als []
     (init_zeile(plugins=[{"name": f"p{n}", "path": "builtin"} for n in range(9)], agents=["x"], permissionMode="plan", extra=1), ("ok", None)),
     (init_zeile(plugins=FEHLT, tools=[TOOL_B, TOOL_A]), ("ok", None)),                               # Reihenfolge egal
@@ -315,6 +334,7 @@ def test_cache_read_zaehlt_nicht():
     (assistent("m", error="authentication_failed"), "nicht-angemeldet"),
     # Gegenproben: jeder normale Lauf enthält `rate_limit_event` mit `allowed`, jeder Wiederholungsversuch der CLI eine `api_retry`-Zeile mit `error`
     ({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}}, "ignorieren"),
+    ({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}}, "ignorieren"),      # nur `rejected` ist ein Limit
     ({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 600, "error_status": None, "error": "unknown"},
      "ignorieren"),
     ({"type": "system", "subtype": "ui_invalidate"}, "ignorieren"),

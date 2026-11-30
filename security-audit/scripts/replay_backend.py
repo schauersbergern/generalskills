@@ -21,14 +21,15 @@ Alle Festlegungen stammen aus dem Messbericht `docs/superpowers/specs/2026-11-30
 - `init_pruefen(init, erwartet_tools)`: `("ok", None)`, `("init-global", feld)` oder `("init-befund", "tools")`. Global, weil die Konfiguration für alle
   Befunde gilt: zusätzliche Einträge in `tools`; `mcp_servers` ungleich genau einem verbundenen `aufzeichnung` (auch ein nicht verbundener Server);
   ein `plugins`-Eintrag mit `path` ≠ `builtin`; nicht leere `skills` oder `slash_commands` (fehlend = leer); `apiKeySource` ≠ `none`; `model` ≠
-  `claude-sonnet-5-5`; `memory_paths` vorhanden. Gemeldet wird das erste verletzte Feld in dieser Reihenfolge.
+  `claude-sonnet-5-5` (strikt); `memory_paths` vorhanden. Gemeldet wird das erste verletzte Feld in dieser Reihenfolge.
   Nur wenn nichts Globales verletzt ist und App-Werkzeuge in `tools` fehlen: `init-befund` (nur dieser Befund ist `nicht_replaybar: format`).
   `init` muss eine Zeile sein, die `zeile_einordnen` als `init` erkannt hat.
   Nicht geprüft: `agents`, `permissionMode`, `capabilities`, Namen und Zahl der eingebauten Plugins; unbekannte Felder werden ignoriert.
 - `zeile_einordnen(zeile)`: ordnet eine Stream-Zeile ein (`Ereignis`). Arten: `init` (die Zeile geht an `init_pruefen`; dass die erste Zeile keine
   Init-Zeile ist, meldet der Kindprozess als `init-global`, Feld `subtype`), `assistent` (Text, `nachricht_id`, `tokens`), `ende` (`result` mit
   `is_error: false`; Text und `tokens` aus `result.usage`), `init-global` (Feld `hooks` bei `system/hook_*`; `permissions` bei `system/permission_denied`
-  oder nicht leerem `result.permission_denials`; `model` bei einer Antwort eines anderen Modells), `abo-limit`, `nicht-angemeldet`, `fehler`,
+  oder nicht leerem `result.permission_denials`; `model` bei einer Antwort eines anderen Modells: `claude-sonnet-5-5` oder
+  `claude-sonnet-5-5-<datum>`, die Antwort darf die datierte ID tragen), `abo-limit`, `nicht-angemeldet`, `fehler`,
   `ignorieren` (`rate_limit_event` außer `rejected`, `api_retry`, `ui_invalidate`, `user`, alles Unbekannte). Reihenfolge bei `assistant`: Zeilen mit
   `error` oder `<synthetic>` als Modell zuerst als Limit, Anmeldung oder Fehler, erst danach die Modellprüfung (eine synthetische Zeile trägt kein
   Modell); `error` zählt nur bei `assistant`, nicht bei `api_retry`. Bei `result` gilt: Limit (429) vor `permissions` (eine verweigerte Berechtigung
@@ -216,13 +217,18 @@ def _fehlerart(fehler: object) -> str:
     return "nicht-angemeldet" if fehler in ANMELDE_FEHLER else "fehler"
 
 
+def _modell_ok(modell: object) -> bool:
+    """True für `claude-sonnet-5-5` und seine datierten IDs (`claude-sonnet-5-5-<datum>`); `claude-sonnet-5-50` ist ein anderes Modell."""
+    return isinstance(modell, str) and (modell == MODELL or modell.startswith(MODELL + "-"))
+
+
 def _assistent(zeile: dict) -> Ereignis:
     nachricht = zeile.get("message") if isinstance(zeile.get("message"), dict) else {}
     if zeile.get("error"):                                                  # Limit, Anmeldung oder API-Fehler: vor der Modellprüfung
         return Ereignis(_fehlerart(zeile["error"]))
     if nachricht.get("model") == SYNTHETISCH or zeile.get("is_api_error_message") is True:
         return Ereignis("fehler")
-    if nachricht.get("model") != MODELL:
+    if not _modell_ok(nachricht.get("model")):
         return Ereignis("init-global", "model")
     nachricht_id = nachricht.get("id")
     return Ereignis("assistent", None, _text(nachricht.get("content")), nachricht_id if isinstance(nachricht_id, str) else None,
