@@ -19,11 +19,15 @@ Exit-Codes: 0 ok, 2 ungültige Argumente, 3 Docker fehlt oder Daemon nicht errei
 und setzt in der App die Variablen der gewählten APIs (Dummy-Schlüssel). `--env`: jeder Wert läuft durch die Netzregel (Exit 2 bei
 fremdem Host, die Meldung nennt nie den Wert); mit `--modell-mock` sind die Namen in `MOCK_RESERVIERT` für `--env`, `--start-befehl` und `--seed` reserviert.
 
-`modell --lauf <id> --rolle <r> (--antworten-datei <datei> | --protokoll [--suche <marker>])` steuert den Modell-Mock der Rolle
+`modell --lauf <id> --rolle <r> (--antworten-datei <datei> | --protokoll [--suche <marker>] | --sichern --suche <marker> --mitschnitt-datei <pfad>)` steuert den Modell-Mock der Rolle
 (ein `docker exec` auf `<netz>-llm`, unter der geteilten Rollensperre, Budget 60 s, nur verkürzbar). `--antworten-datei` prüft die
 Antwortliste (höchstens 20 Einträge: `text` oder `werkzeug`, optional `wenn_enthaelt` nach `POCMARKER-…`, Netzregel über Rohtext und
 geparstes JSON) und setzt sie. `--protokoll` gibt das Protokoll aus; die Werte der `--env` der Rolle (ab 6 Zeichen) und die Mock-Schlüssel
 gehen per stdin an den Mock, der sie vor der Ausgabe durch `<ENV:NAME>` ersetzt. Ohne Modell-Mock in der Rolle Exit 1.
+`--sichern` schreibt den Request zum Marker (den, der den Antworteintrag zum Marker verbraucht hat, sonst den ersten mit dem Marker im Body) ungekürzt
+und maskiert als Mitschnitt nach `--mitschnitt-datei` (JSON, Rechte 0600, nur neu anlegen) und gibt auf stdout nur `{mitschnitt, nr, format, bytes}` aus, nie den
+Body. Das Ziel liegt unter `SECURITY_AUDIT_AUSGABE` (sonst `~/.claude/security-reviews/`), nie im Zustandsordner; die Prüfung läuft vor dem Docker-Aufruf (Exit 2).
+Kein Request mit dem Marker im Ring: Exit 1.
 
 `SECURITY_AUDIT_OHNE` (kommagetrennt): `docker` lässt `pruefen`, `bauen`, `starten` und `neustart` mit Exit 3 `docker-fehlt` enden.
 `bauen` verlangt den Schwärzungs-Marker (`schwaerz_marker`, gesetzt von `lieferkette.py secrets`; `vorbereiten` löscht ihn),
@@ -96,6 +100,8 @@ MASKIER_WERT_MAX = 4096          # Grenze des Mocks je Wert (Zeichen)
 MASKIER_NAME_MAX = 64            # Grenze des Mocks für den Namen
 STDIN_MAX_MOCK = 64 * 1024       # Grenze des Mocks für stdin (Bytes)
 MARKER_RE = re.compile(r"POCMARKER-[a-z0-9-]{1,40}")
+MITSCHNITT_VERSION = 1           # `version` der Mitschnitt-Datei (`modell --sichern`)
+MITSCHNITT_FORMATE = {"/chat/completions": "openai-chat", "/messages": "anthropic-messages", "/responses": "openai-responses"}
 WERKZEUG_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 MOCK_PORT = 4010                 # API des Modell-Mocks im Netz der Rolle (Alias `llm`)
 MOCK_STEUER_PORT = 4011          # Steuerung: lauscht im Container nur auf 127.0.0.1
@@ -1436,8 +1442,122 @@ def _ohne_werte(text: str, z: dict) -> str:
     return text
 
 
+def _ausgabe_stamm() -> str:
+    """Stamm der Berichtsordner (dieselbe Quelle wie `bericht.py kontext`): `SECURITY_AUDIT_AUSGABE`, sonst `~/.claude/security-reviews/`; als realpath."""
+    basis = os.environ.get("SECURITY_AUDIT_AUSGABE")
+    return os.path.realpath(basis if basis else os.path.join(os.path.expanduser("~"), ".claude", "security-reviews"))
+
+
+def _liegt_in(pfad: str, ordner: str) -> bool:
+    """True, wenn `pfad` der Ordner selbst ist oder darunter liegt (beide realpath)."""
+    return os.path.commonpath([pfad, ordner]) == ordner
+
+
+def _mitschnitt_ziel(lauf: str, pfad: str) -> str:
+    """Prüft `--mitschnitt-datei` vor jedem Docker-Aufruf und gibt das Ziel als `<realpath des Elternordners>/<name>` zurück (das Schreiben nutzt genau
+    diesen Pfad). Exit 2 mit dem Grund, nie mit dem Pfad: nicht `.json`; Elternordner fehlt, ist ein Symlink oder gehört einem anderen Benutzer; liegt im
+    Zustandsordner (verschwindet bei `neustart` und `aufraeumen`) oder nicht unter dem Ausgabeordner; das Ziel existiert (auch als Symlink)."""
+    def falsch(grund: str) -> PocFehler:
+        return PocFehler(f"--mitschnitt-datei: {grund}")
+
+    name = os.path.basename(pfad)
+    if not name.endswith(".json") or name == ".json":
+        raise falsch("muss auf .json enden")
+    eltern = os.path.dirname(pfad) or "."
+    try:
+        st = os.lstat(eltern)                                      # lstat: ein Symlink als Elternordner ist kein echter Ordner
+    except OSError:
+        raise falsch("Elternordner ist kein echter Ordner (fehlt)") from None
+    if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+        raise falsch("Elternordner ist kein echter Ordner des Users (Symlink oder fremder Besitzer)")
+    echt = os.path.realpath(eltern)
+    if _liegt_in(echt, os.path.realpath(zustand_ordner(lauf))):
+        raise falsch("liegt im Zustandsordner (er verschwindet bei neustart und aufraeumen)")
+    if not _liegt_in(echt, _ausgabe_stamm()):
+        raise falsch("liegt nicht unter dem Ausgabeordner (SECURITY_AUDIT_AUSGABE, sonst ~/.claude/security-reviews/)")
+    ziel = os.path.join(echt, name)
+    if os.path.lexists(ziel):
+        raise falsch("existiert bereits")
+    return ziel
+
+
+def _mitschnitt_format(pfad: str) -> str:
+    """API-Art aus dem Pfad der Request-Zeile, normalisiert wie im Mock (ohne Query und Fragment, ohne ein abschließendes `/`, ohne führendes `/v1`)."""
+    p = re.split(r"[?#]", pfad, maxsplit=1)[0]
+    if len(p) > 1 and p.endswith("/"):
+        p = p[:-1]
+    if p == "/v1":
+        p = "/"
+    elif p.startswith("/v1/"):
+        p = p[3:]
+    return MITSCHNITT_FORMATE.get(p, "andere")
+
+
+def _json_ohne_nan(text: str) -> object:
+    """`json.loads` ohne NaN, Infinity und Überläufe (`1e999`): was sich nicht als gültiges JSON wieder ausgeben lässt (`allow_nan=False`), ist kein JSON."""
+    wert = json.loads(text)
+    json.dumps(wert, allow_nan=False)
+    return wert
+
+
+def _mitschnitt_lesen(roh: bytes) -> dict:
+    """Ausgabe von `llm-mock.mjs --mitschnitt` prüfen (`nr`, `pfad`, `body`, `antwort`); Exit 1 ohne Inhalt der Ausgabe, wenn sie nicht passt."""
+    try:
+        m = _json_ohne_nan(roh.decode("utf-8"))
+    except (ValueError, RecursionError):
+        m = None
+    antwort = m.get("antwort") if isinstance(m, dict) else None
+    if not (isinstance(m, dict) and type(m.get("nr")) is int and isinstance(m.get("pfad"), str) and isinstance(m.get("body"), str)
+            and (antwort is None or (isinstance(antwort, dict) and set(antwort) in ({"text"}, {"werkzeug"})))):
+        raise PocFehler("modell: Ausgabe des Modell-Mocks ist kein gültiger Mitschnitt", code=1)
+    return m
+
+
+def _mitschnitt_schreiben(ziel: str, daten: bytes) -> None:
+    """Temp-Datei im Zielordner (0600, `O_EXCL`), dann `os.link(tmp, ziel)` und `os.unlink(tmp)`: `link` scheitert, wenn das Ziel existiert
+    (auch als Symlink), und überschreibt nichts. Exit 2, wenn das Ziel inzwischen existiert, sonst Exit 1 mit dem Grund (ohne Pfad)."""
+    ordner, name = os.path.split(ziel)
+    tmp = os.path.join(ordner, f".{name}.{secrets.token_hex(4)}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:
+        raise PocFehler(f"Mitschnitt nicht schreibbar: {e.strerror}", code=1) from None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(daten)
+        os.link(tmp, ziel)
+    except FileExistsError:
+        raise PocFehler("--mitschnitt-datei: existiert bereits") from None
+    except OSError as e:
+        raise PocFehler(f"Mitschnitt nicht schreibbar: {e.strerror}", code=1) from None
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def _mitschnitt_sichern(a: argparse.Namespace, ziel: str, r: Ergebnis) -> int:
+    """Antwort des Mocks in die Mitschnitt-Datei schreiben (Spec § 4.1) und das Schema `{mitschnitt, nr, format, bytes}` ausgeben: nie `pfad`, nie der Body."""
+    if r.gekuerzt:
+        raise PocFehler(f"modell: Mitschnitt zu groß (die Ausgabe des Modell-Mocks überschreitet {LESE_MAX // 1024 // 1024} MiB)", code=1)
+    m = _mitschnitt_lesen(r.out)
+    try:
+        body = _json_ohne_nan(m["body"])
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        body = None
+    format_ = _mitschnitt_format(m["pfad"])
+    datei = {"version": MITSCHNITT_VERSION, "lauf": a.lauf, "rolle": a.rolle, "marker": a.suche, "nr": m["nr"], "pfad": m["pfad"], "format": format_,
+             "body": body, "body_fehlt": None if body is not None else "kein-json", "antwort_eintrag": m["antwort"]}
+    roh = (json.dumps(datei, ensure_ascii=True, allow_nan=False, indent=2) + "\n").encode("ascii")   # ASCII: auch ein einzelnes Surrogat aus dem Body bleibt darstellbar
+    _mitschnitt_schreiben(ziel, roh)
+    print(json.dumps({"mitschnitt": ziel, "nr": m["nr"], "format": format_, "bytes": len(roh)}))
+    return 0
+
+
 def cmd_modell(a: argparse.Namespace) -> int:
     antworten = _antworten_lesen(a.antworten_datei) if a.antworten_datei else None
+    ziel = _mitschnitt_ziel(a.lauf, a.mitschnitt_datei) if a.sichern else None      # vor jedem Docker-Aufruf
     _frist_setzen("SECURITY_AUDIT_MODELL_BUDGET", MODELL_BUDGET, verkuerzbar=True)
     with _rollen_sperre(a.lauf, a.rolle, exklusiv=False):
         z = _lade_rolle(a.lauf, a.rolle)
@@ -1445,6 +1565,8 @@ def cmd_modell(a: argparse.Namespace) -> int:
             raise PocFehler(f"Rolle {a.rolle} läuft ohne Modell-Mock (`starten --modell-mock`)", code=1)
         if antworten is not None:
             modus, eingabe = ["--setzen"], _antworten_serialisieren(antworten).encode("utf-8")
+        elif a.sichern:
+            modus, eingabe = ["--mitschnitt", "--suche", a.suche], _maskier_werte(z)
         else:
             modus = ["--protokoll"] + (["--suche", a.suche] if a.suche else [])
             eingabe = _maskier_werte(z)
@@ -1453,10 +1575,15 @@ def cmd_modell(a: argparse.Namespace) -> int:
     if r.rc is None:
         print("modell: Zeitüberschreitung (Modell-Mock antwortet nicht)", file=sys.stderr)
         return 1
+    if a.sichern and r.rc == 3:                                    # Exit 3 des Mocks: kein Treffer (Exit 1 wäre „Steuerung nicht erreichbar“)
+        print("modell: kein Request mit dem Marker im Ring", file=sys.stderr)
+        return 1
     if r.rc != 0:
         auszug = _tail(_ohne_werte(r.err.decode("utf-8", "replace"), z), 5)
         print(f"modell: Modell-Mock endete mit Exit {r.rc}" + (f": {auszug}" if auszug else ""), file=sys.stderr)
         return 1
+    if a.sichern:
+        return _mitschnitt_sichern(a, ziel, r)
     if antworten is not None:
         print(f"modell: {len(antworten)} Antworten gesetzt (Rolle {a.rolle})")
     else:
@@ -1715,7 +1842,9 @@ def _parser() -> argparse.ArgumentParser:
     betriebsart = s.add_mutually_exclusive_group(required=True)
     betriebsart.add_argument("--antworten-datei", help="Antwortliste (JSON) für den Modell-Mock setzen")
     betriebsart.add_argument("--protokoll", action="store_true", help="Protokoll der Requests an den Modell-Mock ausgeben")
-    s.add_argument("--suche", type=_typ_marker, help="mit --protokoll: nur Requests, deren Body den Marker POCMARKER-… enthält")
+    betriebsart.add_argument("--sichern", action="store_true", help="den Request zum Marker (--suche) als Mitschnitt nach --mitschnitt-datei schreiben")
+    s.add_argument("--suche", type=_typ_marker, help="mit --protokoll: nur Requests, deren Body den Marker POCMARKER-… enthält; bei --sichern Pflicht")
+    s.add_argument("--mitschnitt-datei", type=_typ_text, help="nur mit --sichern: neue .json-Datei unter dem Ausgabeordner (nicht im Zustandsordner)")
     neu("aufraeumen", cmd_aufraeumen)
     neu("auflisten", cmd_auflisten, lauf=False)
     return p
@@ -1734,8 +1863,13 @@ def main(argv: list[str]) -> int:
         a.kommando = befehl
     if a.unterbefehl == "anfrage" and a.daten is not None and a.daten_datei:
         parser.error("anfrage: --daten und --daten-datei schließen sich aus")
-    if a.unterbefehl == "modell" and a.suche is not None and not a.protokoll:
-        parser.error("modell: --suche gehört zu --protokoll")
+    if a.unterbefehl == "modell":
+        if a.suche is not None and not (a.protokoll or a.sichern):
+            parser.error("modell: --suche gehört zu --protokoll oder --sichern")
+        if a.sichern and a.suche is None:
+            parser.error("modell: --sichern braucht --suche")
+        if a.sichern != (a.mitschnitt_datei is not None):
+            parser.error("modell: --sichern und --mitschnitt-datei gehören zusammen")
     try:
         return a.fn(a)
     except DockerFehlt as e:

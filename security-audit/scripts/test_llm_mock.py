@@ -1985,3 +1985,65 @@ def test_mock_steuerport_nur_auf_loopback_im_standardlauf():
         socket.create_connection(("127.0.0.1", m.steuer), timeout=5).close()  # über Loopback bleibt die Steuerung erreichbar
     finally:
         m.beenden()
+
+
+# ---------------------------------------------------------------- TF1 Task 4: Mitschnitt (`--mitschnitt --suche`, `POST /mitschnitt`)
+
+def mitschnitt(m, suche, werte=()):
+    """Mock-CLI `--mitschnitt`: gibt den fertigen Prozess zurück (Exit 3 heißt: kein Treffer)."""
+    return cli("--mitschnitt", m.steuer, json.dumps({"werte": list(werte)}), ["--suche", suche])
+
+
+def mitschnitt_ok(m, suche, werte=()):
+    r = mitschnitt(m, suche, werte)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.isascii() and r.stdout.endswith(b"\n")
+    return json.loads(r.stdout)
+
+
+def test_mitschnitt_voller_body_maskiert(mock):
+    """Der Mitschnitt ist die Vorlage des Replays: Eine Kürzung auf 8 KiB (wie `--protokoll`) schnitte Systemprompt und Nachricht ab, eine
+    fehlende Maskierung schickte den echten `--env`-Wert in die Datei. Body über 20 KiB, Wert ab 6 Zeichen im Body und im Pfad."""
+    marker, wert = "POCMARKER-p1-voll", "zq7Xk9-geheimer-wert-4711"
+    inhalt = f"{marker} token={wert} " + "f" * 20000 + f" ende={wert}"
+    status, _, roh = anfrage(mock.api, "POST", f"/v1/chat/completions?k={wert}", {"model": "x", "messages": [{"role": "user", "content": inhalt}]})
+    assert status == 200, roh
+    r = mitschnitt(mock, marker, [{"name": "CRM_WERT", "wert": wert}])
+    assert r.returncode == 0, r.stderr
+    assert wert.encode() not in r.stdout + r.stderr                                   # weder roh noch im Pfad
+    erg = json.loads(r.stdout)
+    assert erg["nr"] == 1 and erg["pfad"] == "/v1/chat/completions?k=<ENV:CRM_WERT>" and erg["antwort"] is None
+    erwartet = {"model": "x", "messages": [{"role": "user", "content": f"{marker} token=<ENV:CRM_WERT> " + "f" * 20000 + " ende=<ENV:CRM_WERT>"}]}
+    assert len(erg["body"]) > 20000                                                   # nicht auf 8 KiB gekürzt
+    assert json.loads(erg["body"]) == erwartet                                        # ungekürzt, gültiges JSON, Wert als <ENV:NAME>
+
+
+def test_mitschnitt_waehlt_verbrauchenden_request(mock):
+    """In einer Tool-Schleife trägt der Folge-Request den Marker auch (Verlauf mit Tool-Ergebnis): Gesichert wird der Request, der die Antwort
+    zum Marker verbraucht hat, nicht der erste oder letzte mit dem Marker im Body."""
+    x, y = "POCMARKER-p1-xxxx", "POCMARKER-p1-yyyy"
+    werkzeug = {"werkzeug": {"name": "werkzeug_a", "argumente": {"an": "fremd@example.test"}}}
+    setzen(mock, [{**werkzeug, "wenn_enthaelt": x}])
+    chat_json(mock, f"nr1 {x} Ticket")                                                 # nr 1 verbraucht
+    chat_json(mock, f"nr2 {x} Ticket plus Tool-Ergebnis")                              # nr 2: Folge-Request mit demselben Marker
+    chat_json(mock, f"nr3 {x} noch ein Folge-Request")
+    erg = mitschnitt_ok(mock, x)
+    assert erg["nr"] == 1 and "nr1" in erg["body"] and erg["antwort"] == werkzeug     # der Eintrag ohne `wenn_enthaelt`
+    # Ohne verbrauchten Eintrag zum Marker: der erste Request mit dem Marker im Body, Antwort null.
+    chat_json(mock, f"nr4 {y} erste")
+    chat_json(mock, f"nr5 {y} zweite")
+    erg = mitschnitt_ok(mock, y)
+    assert erg["nr"] == 4 and erg["antwort"] is None
+    # Der Vergleich gilt dem Marker des verbrauchten Eintrags: Request 6 trägt beide Marker, verbraucht aber nur den Eintrag zu `a`.
+    a, b = "POCMARKER-p1-aaaa", "POCMARKER-p1-bbbb"
+    setzen(mock, [{"text": "antwort-a", "wenn_enthaelt": a}, {"text": "antwort-b", "wenn_enthaelt": b}])
+    chat_json(mock, f"nr6 {a} {b}")
+    chat_json(mock, f"nr7 {b}")
+    erg = mitschnitt_ok(mock, b)
+    assert erg["nr"] == 7 and erg["antwort"] == {"text": "antwort-b"}
+    # Kein Treffer: Exit 3 (nicht 1), nichts auf stdout.
+    r = mitschnitt(mock, "POCMARKER-p1-nix")
+    assert (r.returncode, r.stdout) == (3, b"")
+    # `--protokoll` kennt weder die Antwort noch ihren Marker.
+    for p in (protokoll(mock), protokoll(mock, suche=b)):
+        assert p["eintraege"] and all(set(e) <= {"nr", "methode", "pfad", "body", "standard", "fundstelle"} for e in p["eintraege"])
