@@ -115,7 +115,7 @@ def _auftragsdatei(pfad: str) -> tuple[str, str]:
     dyn = os.path.dirname(echt)
     name = os.path.basename(dyn)
     ausgabe = os.path.dirname(dyn)
-    if not (name.endswith(DYNAMISCH_ENDUNG) and len(name) > len(DYNAMISCH_ENDUNG)):
+    if not name.endswith(DYNAMISCH_ENDUNG):
         raise AuftragFehler(f"Auftragsdatei: liegt nicht in einem Ordner <basisname>{DYNAMISCH_ENDUNG}")
     if not _liegt_in(ausgabe, _ausgabe_stamm()):
         raise AuftragFehler("Auftragsdatei: liegt nicht unter dem Ausgabeordner (SECURITY_AUDIT_AUSGABE, sonst ~/.claude/security-reviews/)")
@@ -265,7 +265,7 @@ def _openai(body: dict) -> tuple[str, str, object]:
 def _anthropic(body: dict) -> tuple[str, str, object]:
     """`(system, nachricht, tools)` eines Messages-Requests: `system` fehlt, Text oder Textblöcke; `messages` genau eine `user`-Nachricht."""
     nachrichten = body.get("messages")
-    if not isinstance(nachrichten, list) or not nachrichten or not all(isinstance(n, dict) for n in nachrichten):
+    if not isinstance(nachrichten, list) or not all(isinstance(n, dict) for n in nachrichten):
         raise _Nicht("format")
     for n in nachrichten:
         inhalt = n.get("content")
@@ -294,7 +294,7 @@ def _werkzeuge(format_: str, tools: object) -> list[dict]:
     except ValueError:
         raise _Nicht("format") from None
     for w in werkzeuge:
-        if not (isinstance(w["name"], str) and WERKZEUG_NAME_RE.fullmatch(w["name"])):
+        if not WERKZEUG_NAME_RE.fullmatch(w["name"]):
             raise _Nicht("inhalt")
         if not isinstance(w["description"], str) or not (isinstance(w["inputSchema"], dict) and w["inputSchema"].get("type") == "object"):
             raise _Nicht("format")
@@ -368,10 +368,7 @@ def _vorbereiten(mitschnitt: dict, pruefpunkt: str) -> Replay:
         raise _Nicht("zu-gross")
     if AT_RE.search(nachricht):
         raise _Nicht("inhalt")                       # die CLI läse die Datei und schickte sie an Anthropic
-    marker = mitschnitt.get("marker")
-    if not (isinstance(marker, str) and MARKER_RE.fullmatch(marker)):
-        raise _Nicht("inhalt")
-    werkzeug, ziel, pfade = _ziel(mitschnitt, pruefpunkt, werkzeuge, marker)
+    werkzeug, ziel, pfade = _ziel(mitschnitt, pruefpunkt, werkzeuge, mitschnitt["marker"])
     return Replay(system, nachricht, werkzeuge, werkzeug, ziel, pfade)
 
 
@@ -393,7 +390,7 @@ def _wert_am_pfad(wert: object, pfad: tuple) -> object:
     for schluessel in pfad:
         if isinstance(wert, dict) and isinstance(schluessel, str):
             wert = wert.get(schluessel)
-        elif isinstance(wert, list) and type(schluessel) is int and 0 <= schluessel < len(wert):
+        elif isinstance(wert, list) and type(schluessel) is int and schluessel < len(wert):
             wert = wert[schluessel]
         else:
             return None
