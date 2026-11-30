@@ -20,7 +20,7 @@
 - Nie `--bare`, `--permission-mode bypassPermissions`, `--dangerously-skip-permissions`.
 - Feste Werte: Modell-ID `claude-sonnet-5-5`, Anzeige „Claude Sonnet 5.5“; 3 Versuche je Befund; Zeitgrenze je Versuch 180 s (`SECURITY_AUDIT_REPLAY_VERSUCH_BUDGET`), Runner gesamt 2700 s (`SECURITY_AUDIT_REPLAY_BUDGET`), Herzschlag 900 s (`SECURITY_AUDIT_REPLAY_HERZSCHLAG`), Token gesamt 2 000 000 (`SECURITY_AUDIT_TOKEN_BUDGET`), Replay 500 000 (`SECURITY_AUDIT_REPLAY_TOKEN_BUDGET`) — alle Umgebungswerte nur verkürzbar; `warten` höchstens 540 s; Auftrag höchstens 24 Befunde; Systemprompt+Nutzernachricht höchstens 256 KiB; MCP-Aufrufgrenze 20 je Versuch.
 - Feste Texte und Gründe exakt wie Spec § 4.2, § 4.11 Nr. 13, § 4.12 Nr. 4/10 (Hinweise ohne das Wort „Zeitbudget“, Kategorie `zeitgrenze`).
-- Testumfang je Task: Typecheck entfällt (Python); nur die Testdateien des Tasks und die abhängigen Tests (`pytest <testdateien>`). Ganze Suite nur in der Verifikation. Ausnahme: Task 10 (Vertragstests) lässt `scripts/test_skill_text.py` ganz laufen.
+- Testumfang je Task: Typecheck entfällt (Python); nur die Testdateien des Tasks und die abhängigen Tests (`pytest <testdateien>`). Ganze Suite nur in der Verifikation. Ausnahme: Task 11 (Vertragstests) lässt `scripts/test_skill_text.py` ganz laufen.
 
 ## Review Focus
 
@@ -89,7 +89,7 @@ Tests: „Schema-Umsetzung OpenAI/Anthropic/fehlend“ – fehlendes oder falsch
 
 **Interfaces:**
 - Consumes: `scripts/replay_mcp.py` (Task 1).
-- Produces: Messbericht, den Task 6 und Task 10 als Quelle der Erwartungswerte nutzen. Je Punkt: Befehl, beobachtetes Ergebnis (nur Feldnamen und Werte ohne persönliche Daten: keine E-Mail, Org, Pfade unter `$HOME` gekürzt), Entscheidung.
+- Produces: Messbericht, den Task 6 und Task 11 als Quelle der Erwartungswerte nutzen. Je Punkt: Befehl, beobachtetes Ergebnis (nur Feldnamen und Werte ohne persönliche Daten: keine E-Mail, Org, Pfade unter `$HOME` gekürzt), Entscheidung.
 
 Tests: keine – Messung ohne Produktivcode; ihre Ergebnisse fließen als Konstanten in Task 6 und als Text in Task 11.
 
