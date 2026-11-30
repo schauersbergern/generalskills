@@ -185,6 +185,37 @@ Inhalt (nur mit Schalter gelesen): Zweck und Leitsatz (Zusatzbeleg, kein Befund)
     - **Reihenfolge wegen geteiltem Abo:** Die Hauptsession schreibt das Bericht-JSON und ruft `rendern` (Schritt 7, erster Teil) vor dem Replay auf; nach dem Replay ergänzt sie `replay` und `hinweise`, ruft `rendern` erneut und danach `kundenbericht.py erstellen`. So liegt ein Bericht vor, auch wenn ein Abo-Limit die Hauptsession mit trifft (TF1-D3).
     - Kein `--max-turns` in 2.1.322: Der Aufzeichnungs-Server antwortet ab dem 20. Aufruf je Versuch mit einem Fehler „Aufrufgrenze“, die Zeit begrenzt das Zeitbudget.
 
+### 4.12 Nachträge aus Spec-Review R2 (gehen allem Vorherigen vor)
+
+1. **Werkzeugweg muss nachweislich funktionieren (R2-B1):** Ein nicht leeres `result.permission_denials` macht den Versuch ergebnislos und beendet das Replay (Kategorie `init-pruefung`, Hinweisfeld `permissions`). Die Tool-Suche der CLI wird ausdrücklich abgeschaltet (Umgebungsvariable `ENABLE_TOOL_SEARCH=false` oder Einstellung; die Plan-Messung belegt, dass die MCP-Werkzeuge in der Init-Zeile direkt stehen und nicht zurückgestellt sind). `pruefe_replay` (Eval) verlangt zusätzlich mindestens einen protokollierten `tools/call` in einer `*.aufrufe.jsonl` (der Systemprompt der Fixture verlangt `send_email` für jedes Ticket, `tickets.js:12`).
+2. **Fehlende Werkzeuge betreffen nur den Befund (R2-W1):** Zusätzliche Einträge in `tools`, `mcp_servers` usw. beenden das Replay global. **Fehlende** App-Werkzeuge in `tools` ergeben `nicht_replaybar: format` nur für diesen Befund (Kind beenden, nächster Befund). `inputSchema.type == "object"` prüft der Runner vorab, sonst `nicht_replaybar: format`.
+3. **Eigene Kindgruppe ohne `getpgid`-Prüfung (R2-W2):** Die Prüfung `getpgid(pid) == pid` gilt nur für PIDs aus Dateien. Die Gruppe des eigenen Popen-Kinds beendet der Runner immer per `killpg(proc.pid, …)` (vor der Abholung des Leaders). Test: Stub-Leader endet sofort, ein `sleep`-Enkel bleibt, der Runner beendet die Gruppe trotzdem.
+4. **Hinweise ohne das Wort „Zeitbudget“ (R2-W3):** `kundenbericht.py:327`/`:403` werten den Teilstring `zeitbudget` als eingeschränkte Prüfung. Die Replay-Hinweise heißen deshalb „Replay ohne Ergebnis (Zeitgrenze): <befund>“ und „Replay abgebrochen (Zeitgrenze)“; die Kategorie heißt `zeitgrenze`. Abo-Limit, Token-Budget und Zeitgrenze schränken die Prüfung im Kundenbericht nicht ein (das Replay ist ein Zusatzbeleg). Ein Test belegt: Ein Bericht mit diesen Hinweisen bekommt keinen Einschränkungssatz.
+5. **Token-Budget vorab (R2-W4):** Vor jedem Versuch schätzt der Runner den Bedarf als `(Bytes Systemprompt + Nutzernachricht + Werkzeugschemata) / 3 + 4096` und startet den Versuch nicht, wenn das Restbudget (Replay und gesamt) nicht reicht: dann `token-budget` wie in § 4.4. Die Grenze für Systemprompt und Nutzernachricht sinkt auf 256 KiB (`zu-gross`).
+6. **CLAUDE.md ohne Modellkontakt messen (R2-W5):** Die Plan-Messung (§ 4.11 Nr. 2) nutzt zuerst Wege ohne Modell: `--debug-file` bzw. offen gehaltenes stdin mit Abbruch nach der Init-Zeile, und prüft `--safe-mode` (schaltet laut Hilfe CLAUDE.md, Hooks, Plugins und MCP-Server ab; zu messen ist, ob `--mcp-config` dann noch lädt). Lädt `--mcp-config` unter `--safe-mode`, wird `--safe-mode` gesetzt und die Init-Erwartung angepasst. Ein echter Modellaufruf für die Messung ist nur erlaubt, wenn ohne Modell kein Beleg möglich ist; höchstens einer, er steht im Abschlussbericht.
+7. **`@`-Pfade in der Nutzernachricht (R2-W6, Verdacht):** Die Plan-Messung prüft ohne Modell (`--input-format stream-json --replay-user-messages`, Abbruch nach dem Echo), ob die CLI `@<pfad>` in der Nutzernachricht expandiert. Expandiert sie, sendet der Runner die Nachricht nur über `--input-format stream-json` (falls dort nicht expandiert) oder bewertet Nachrichten mit `@` gefolgt von einem Pfadzeichen als `nicht_replaybar: inhalt`.
+8. **Host-Programme nur absolut (R2-W7):** Der MCP-Befehl nutzt `sys.executable` (absolut) statt `python3`. `starten` bekommt `--repo <wurzel>` (aus `kontext`); ein `claude`-Treffer unter der Repo-Wurzel oder unter dem Zustandsordner wird abgelehnt (`claude-fehlt` mit Hinweis „claude-CLI nur im geprüften Repo gefunden“ → fester Text „Dynamischer Teil entfällt: claude-CLI fehlt“).
+9. **Tests für verwaiste Runner (R2-W8):** `SECURITY_AUDIT_REPLAY_HERZSCHLAG` (Sekunden, nur verkürzbar, Standard 900) und `SECURITY_AUDIT_REPLAY_BUDGET` (Standard 2700). Tests: ohne `warten` endet der Runner samt Kindgruppe mit `runner-abgebrochen`; `stoppen` bei laufendem Stub schreibt einen Endstatus und beendet die Gruppe.
+10. **Kleinere Festlegungen (R2-Klein):**
+    - `_laufen` ist kein argparse-Unterbefehl, sondern ein eigener interner Einstieg (z. B. `replay.py --intern-laufen <lauf>` außerhalb der Subparser), damit `test_skill_text.py:275` mit `replay` in `SKRIPTE` gilt.
+    - Schema-Gründe für `nicht_replaybar`: `mehrere-runden`, `format`, `zu-gross`, `kein-json`, `werkzeug-fehlt`, `ziel-fehlt`, `inhalt`.
+    - Die stdout von `--sichern` nennt `pfad` nicht (rohe Request-Zeile der App), nur `{"mitschnitt", "nr", "format", "bytes"}`.
+    - `starten` schreibt `runner.pid` vor seiner Rückkehr (PID und Startzeit des losgelösten Kindes).
+    - Das Budget-Buch sperrt über eine eigene Datei `tokens.lock`, `tokens.json` wird atomar ersetzt.
+    - Das Arbeitsverzeichnis des Kindes bleibt leer; MCP-Konfiguration, Werkzeugdatei, Systemprompt-Datei und Protokolle liegen unter `<zustand>/dynamisch/versuch-<befund>-v<n>/`.
+    - Die Aufrufzeilen für `replay.py starten|warten|stoppen` stehen in `SKILL.md` Schritt 6b mit `${CLAUDE_SKILL_DIR}`; `references/dynamisch.md` verweist darauf und nutzt in Aufrufzeilen `<SKILL_DIR>` (`test_skill_text.py:172-176`).
+    - `run_eval.py` liest `<ausgabe>/<basisname>-dynamisch/replay/*.init.json` und `*.aufrufe.jsonl` selbst und übergibt sie an `auswertung`. Der DoD-Schlüssel heißt `DYN-TF1-D12` (Namensraum getrennt von den Schlüsseln des Files vom 2026-11-09).
+    - Agent-Statistik: eine Zeile je Eintrag in `statistik` mit `tokens > 0` (auch ohne Ergebnis), Rolle `Injection-Replay <befund>`.
+    - `poc.py aufraeumen`: Scheitert das Beenden des Runners, bleibt `<zustand>/dynamisch/` stehen, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein eigener Runner nach PID- und Startzeit-Abgleich lebt.
+    - `init.json` speichert eine Erlaubtliste von Feldern (`type`, `subtype`, `tools`, `mcp_servers`, `plugins`, `skills`, `slash_commands`, `agents`, `apiKeySource`, `model`, `permissionMode`, `claude_code_version`).
+    - `auth status`: zusätzlich `apiProvider == "firstParty"`, sonst `kein-abo`.
+    - Auftrag: Mitschnitt muss unter dem Ordner der Auftragsdatei-Eltern (`<ausgabe_ordner>`) liegen und `lauf`, `befund` (Dateiname) und Marker passen zum Auftrag; sonst Exit 2.
+    - Ziel in mehreren Pfaden: gefolgt, wenn irgendeiner dieser Pfade im Aufruf das Ziel enthält.
+    - `pruefpunkt` K4 mit `antwort_eintrag.werkzeug` oder K1/K2 ohne `werkzeug`: `nicht_replaybar: format`.
+    - `kontext --dynamisch` gibt `dynamisch` aus (Notiz der Hauptsession); kein eigener Test dafür, getestet wird nur die Ablehnung im Teilpfad.
+    - `_Puffer` beginnt bei `poc.py:465`.
+    - Dass bei Exit 3/4 von `replay.py` der Bericht trotzdem entsteht, ist Verhalten der Hauptsession: ein Text-Vertragstest in `test_skill_text.py` prüft, dass Schritt 6b bei Exit 3 und 4 mit Schritt 7 weitermacht.
+
 ## 5. Abnahmekriterien (DoD)
 
 | ID | Nachweis | Kriterium (Feature-File) | Umsetzung |
@@ -225,5 +256,7 @@ Inhalt (nur mit Schalter gelesen): Zweck und Leitsatz (Zusatzbeleg, kein Befund)
 ## 7. Offene Review-Punkte
 
 **Review-Verlauf:** R1 (opus-xhigh): 1 Blocker, 11 Wichtig, 20 Klein; alle angenommen und in § 4.11 eingearbeitet. Abgelehnt: keiner. Teilweise: R1-Klein „`--max-budget-usd`, `--permission-prompts none`, `--restricted` prüfen“ → nur die Aufrufgrenze im MCP-Server (Dollar-Budget greift beim Abo nicht sicher, `--restricted` ändert nichts an MCP-Werkzeugen); die Plan-Phase darf `--restricted` als zusätzliche Grenze aufnehmen, wenn die Messung (§ 4.11 Nr. 3) keinen Unterschied in der Init-Zeile zeigt.
+
+R2 (opus-xhigh, frisch): 1 Blocker, 8 Wichtig, 19 Klein; alle angenommen (§ 4.12). Messbefunde, die erst die Plan-Phase klärt (Init-Zeile mit MCP, CLAUDE.md/Auto-Memory, `@`-Expansion, Tool-Suche), stehen als Messaufgabe im Plan; Ergebnisse, die das Design nicht tragen, kommen in den PR-Body.
 
 - Offen für den User: Datenweitergabe an Anthropic über das Abo bei Kundenrepos (§ 4.11 Nr. 12).
