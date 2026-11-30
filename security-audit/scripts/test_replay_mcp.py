@@ -89,7 +89,10 @@ def sitzung(tmp_path):
         s.aufraeumen()
 
 
-def _initialize(s, version="2025-06-18"):
+ANGEFRAGTE_VERSION = "2024-11-05"     # ≠ Fallback des Servers (STANDARD_PROTOKOLLVERSION): sonst fiele „immer Fallback“ nicht auf
+
+
+def _initialize(s, version=ANGEFRAGTE_VERSION):
     s.senden({"jsonrpc": "2.0", "id": 0, "method": "initialize",
               "params": {"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}})
     return s.lesen()
@@ -113,8 +116,19 @@ def test_schema_umsetzung_openai_anthropic_fehlend(sitzung):
     ]
     assert replay_mcp.werkzeuge_umsetzen("openai-chat", openai) == erwartet
     assert replay_mcp.werkzeuge_umsetzen("anthropic-messages", anthropic) == erwartet
-    with pytest.raises(ValueError):      # unbekanntes Format: nie still eine leere Liste (dann wäre jeder Befund „format“)
-        replay_mcp.werkzeuge_umsetzen("unbekannt", openai)
+    # Fehlerzweige: immer ValueError (Task 5 fängt es und meldet `nicht_replaybar: format`), nie still eine verkürzte oder leere
+    # Liste und nie ein anderer Ausnahmetyp, der den Runner abstürzen ließe.
+    for format, tools in [("unbekannt", openai),
+                          ("openai-chat", None), ("openai-chat", {"type": "function"}),                 # keine Liste
+                          ("openai-chat", [{"type": "function"}]),                                      # kein function-Eintrag
+                          ("openai-chat", [{"type": "function", "function": "werkzeug_a"}]),            # function kein Objekt
+                          ("openai-chat", ["werkzeug_a"]),                                              # Eintrag kein Objekt
+                          ("openai-chat", [{"type": "function", "function": {"description": "x"}}]),    # name fehlt
+                          ("openai-chat", [{"type": "function", "function": {"name": 5}}]),             # name kein Text
+                          ("anthropic-messages", None), ("anthropic-messages", ["werkzeug_a"]),
+                          ("anthropic-messages", [{"description": "x", "input_schema": schema}])]:
+        with pytest.raises(ValueError):
+            replay_mcp.werkzeuge_umsetzen(format, tools)
 
     s = sitzung(replay_mcp.werkzeuge_umsetzen("anthropic-messages", anthropic))
     assert _initialize(s)["id"] == 0
@@ -138,7 +152,7 @@ def test_tools_call_protokolliert_und_21_aufruf_fehler(sitzung, tmp_path):
 
     antwort = _initialize(s)                                   # Antwort kommt, solange stdin offen ist
     assert antwort["id"] == 0
-    assert antwort["result"]["protocolVersion"] == "2025-06-18"   # angefragte Version, sonst bricht der Handschlag ab
+    assert antwort["result"]["protocolVersion"] == ANGEFRAGTE_VERSION != replay_mcp.STANDARD_PROTOKOLLVERSION   # angefragte, nicht der Fallback
     assert antwort["result"]["capabilities"] == {"tools": {}}
     assert antwort["result"]["serverInfo"]["name"] == "aufzeichnung"
 
@@ -150,6 +164,9 @@ def test_tools_call_protokolliert_und_21_aufruf_fehler(sitzung, tmp_path):
     s.senden("das ist kein json")
     fehler = s.lesen()
     assert fehler["error"]["code"] == -32700 and fehler["id"] is None
+    s.senden("5")                                               # gültiges JSON, aber ein Skalar statt Objekt
+    fehler = s.lesen()
+    assert fehler["error"]["code"] == -32600 and fehler["id"] is None
     s.senden({"jsonrpc": "2.0", "id": 2, "method": "resources/list"})
     fehler = s.lesen()
     assert fehler["id"] == 2 and fehler["error"]["code"] == -32601   # der Server lief nach der kaputten Zeile weiter
