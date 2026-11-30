@@ -62,6 +62,24 @@ TF-spezifisch:
 - TF1-D17 → PR-Checkliste
 - TF1-D18 → Task 8, Test `test_stdout_nur_schema`
 
+## Nachträge aus Plan-Review R2 (gehen R1-Nachträgen und Tasks vor)
+
+- **Kein Test-Signal auf PIDs aus Dateien (R2-B1):** `test_warten_toter_runner_exit4` nutzt einen Testschalter (Umgebung `SECURITY_AUDIT_REPLAY_TEST_ABSTURZ=1`, nur in `replay_runner.py` gelesen): Der Runner endet direkt nach dem Start per `os._exit(1)` ohne Endstatus. Der Test sendet kein Signal. Allgemein: Tests signalisieren nie eine PID, die der getestete Code geschrieben hat.
+- **Reihenfolge und Schnitt:** 1 → 2 → 3 → 4 → 5 → 7 → 6a → 6b → 8a → 8b → 9 → 10 → 11 → 12.
+  - **6a (`scripts/replay_backend.py`, reine Funktionen):** `claude_finden`, `auth_pruefen`, `kind_umgebung` (filtert PATH wie `claude_finden`: nur absolute Einträge, keine unter Repo oder Zustandsordner), Init-Prüfung `init_pruefen(init: dict, erwartet_tools: set[str]) -> tuple[str, str | None]` (`ok`/`init-global`/`init-befund`, Feld), Zeileneinordnung `zeile_einordnen(zeile: dict) -> Ereignis` und Token-Delta. Einordnungsreihenfolge: Zeilen mit `error` oder `message.model == "<synthetic>"` zuerst als Abo-Limit, Anmeldung oder Fehler, erst danach die Modellprüfung (`message.model` ≠ `claude-sonnet-5-5` → `init-global`). Tests aus Task 6: `test_umgebung_und_cwd` (Umgebungsteil), `test_init_zusaetzlich_bricht_ab`, `test_init_fehlendes_werkzeug_nur_befund`, `test_cache_read_zaehlt_nicht`, `test_abo_limit_formen` (inkl. `<synthetic>`-Zeile mit `error: rate_limit` → Limit, nicht `init-global`), `test_claude_im_repo_abgelehnt`. Typ sonnet-xhigh, Review sonnet-xhigh.
+  - **6b (`scripts/replay_kind.py`, Kindprozess):** `ClaudeBackend.versuch(replay, beleg_praefix: str, arbeitsordner: str, claude: str, budget: Budgetzugang, frist_s: float, on_start: Callable, abbrechen: Callable[[], str | None]) -> Versuchsergebnis`. Der claude-Pfad wird nur übergeben, keine eigene Suche. Belegdateien `<beleg_praefix>.init.json`, `.stream.jsonl` (≤ 4 MiB) und `.aufrufe.jsonl` (MCP `--protokoll` schreibt direkt dorthin); `beleg_praefix` = `<auftrag-ordner>/replay/<befund>-v<n>`. Arbeitsdateien (MCP-Konfiguration, Werkzeugdatei, Systemprompt-Datei, `stderr.log` des Kindes) in `arbeitsordner` = `<zustand>/dynamisch/versuch-<befund>-v<n>/`; cwd des Kindes ist `<zustand>/dynamisch/leer/`. `abbrechen()` wird in der Stream-Schleife mindestens jede Sekunde gefragt (Herzschlag, SIGTERM, Gesamtbudget); liefert es einen Grund, endet der Versuch mit diesem Status. `killpg` immer vor `wait`/`poll`/`communicate`. Stub `scripts/testhilfe_claude_stub.py` und Fixture `scripts/testhilfe_replay.py` gehören zu 6b. Tests: `test_umgebung_und_cwd` (Prozessteil: Stub protokolliert Umgebung und cwd), `test_is_error_ohne_ergebnis`, `test_init_verletzt_keine_nachricht` – bei verletzter Init-Zeile darf keine Nutzernachricht an das Kind gehen (Stub protokolliert stdin). Typ sonnet-xhigh, Review: Task-Review-M sonnet-high (Nr. 6).
+- **8a/8b-Schnitt (R2-W2, W3):** `test_stoppen_schreibt_endstatus` und `test_stdout_nur_schema` wandern nach 8b. 8a: Einzelinstanz-Sperre — `starten` schließt den eigenen Deskriptor nach dem Start (nie `LOCK_UN`); Test `test_runner_haelt_sperre`: nach `starten` mit hängendem Stub schlägt `flock(LOCK_EX|LOCK_NB)` des Tests fehl (Review Focus 1, zusätzlich zu `test_zweites_starten_exit1`).
+- **Belegablage (R2-W4):** Belegdateien liegen nur unter `<auftrag-ordner>/replay/`, nie im Zustandsordner (sie überleben `aufraeumen`; `pruefe_replay` liest sie).
+- **Task 3:** EPERM gilt bei jedem `killpg` (auch dem ersten) als „nur noch nicht abgeholter Zombie-Leader“, dann `proc.wait(timeout=gnade)`. `startzeit` mit `TZ=UTC0` und `LC_ALL=C`, Ausgabe gestrippt. `stoppen_fuer`: Gnade des Runners 15 s, des Kindes 5 s (der Runner beendet sein Kind selbst und schreibt den Endstatus).
+- **Task 5:** Bodies mit ungepaarten Surrogaten (nach `json.loads`) ergeben `nicht_replaybar: inhalt`.
+- **Task 7:** Sperrtest zusätzlich mit je 50 Buchungen in 3 Prozessen und exakter Summe.
+- **Task 2:** Schritte 5 und 6 setzen `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (geschlossener Port), damit ein versehentliches Senden lokal scheitert; Schritt 1 misst, ob die Variable unter OAuth wirkt. Ein dennoch erfolgter Modellkontakt zählt als der eine erlaubte Aufruf.
+- **Task 11:** Zusätzlich `test_skill_text.py:254` (`(?:poc|bericht)` → mit `replay`) und `_WERT_NACH_OPTION` um `--sekunden`, `--auftrag`, `--repo` erweitern.
+- **Gründe:** `ohne_ergebnis` heißt `zeitgrenze` (nicht `zeitbudget`).
+- **Task 12:** `test_erlaubte_regeln_replay_nur_mit_dynamisch` entfällt (zeigt nichts, was ein Blick in `erlaubte_regeln` nicht zeigt).
+- **D18 auch auf stderr:** `test_stdout_nur_schema` prüft stdout **und** stderr von `starten`, `warten`, `stoppen`.
+- **Veraltetes im Hauptteil:** Wo Hauptteil und Nachträge abweichen (DoD-Abdeckung „Task 8“, Tabelle „Reihenfolge und Typ“, `stoppen_fuer(lauf)` in Task 8, Symlink in Task 6, Consumes in Task 9), gelten die Nachträge: `stoppen_fuer` liegt in `prozess.py`, D5 zusätzlich `test_init_verletzt_global_zwei_befunde` (8b) und `test_init_verletzt_keine_nachricht` (6b).
+
 ## Nachträge aus Plan-Review R1 (gehen den Tasks vor)
 
 **Für alle Tasks:**
@@ -371,4 +389,4 @@ Reihenfolge: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 →
 
 ## Offene Review-Punkte
 
-R1 (opus-xhigh): 2 Blocker, 9 Wichtig, 18 Klein; alle angenommen und oben unter „Nachträge aus Plan-Review R1“ eingearbeitet.
+R1 (opus-xhigh): 2 Blocker, 9 Wichtig, 18 Klein; alle angenommen und oben unter „Nachträge aus Plan-Review R1“ eingearbeitet. R2 (opus-xhigh, frisch): 1 Blocker, 5 Wichtig, 16 Klein; alle angenommen (Abschnitt „Nachträge aus Plan-Review R2“), Task 6 → 6a/6b.
