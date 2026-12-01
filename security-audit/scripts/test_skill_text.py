@@ -2645,13 +2645,22 @@ def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
     kategorien = (set(re.findall(r'_Abbruch\(\d, "([a-z-]+)"', _lies(os.path.join(HIER, "pentest.py")))) | set(pentest.ABBRUCH_KATEGORIEN)
                   | set(pentest_eingabe.VORPRUEFUNG_KATEGORIEN) | set(pentest_eingabe.HINWEISE))
     assert {"argumente", "auftrag", "lauf", "laeuft-bereits", "bereits-gelaufen", "intern", "kein-runner", "laeuft", "stoppen-fehlgeschlagen", "claude-fehlt", "keine-instanz", "maskierung",
-            "agent-fehler", "init-pruefung", "runner-abgebrochen"} <= kategorien
+            "agent-fehler", "init-pruefung", "runner-abgebrochen",
+            "ziel-nicht-freigegeben", "ziele-fehlt", "ziele-ungueltig", "ziele-rechte", "ziel-abgelaufen"} <= kategorien          # TF3: Staging-Ziel (Task 3b)
     fehlt = sorted(k for k in kategorien if f"`{k}`" not in abschnitt)
     assert not fehlt, fehlt
     texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE.values()]
     texte += [pentest_eingabe.HINWEIS_ZEITGRENZE, pentest_eingabe.HINWEIS_REQUEST_BUDGET, "Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)", "Pentest-Agent: ungültige Kandidaten verworfen (<m>)"]
     assert pentest_eingabe.zaehlhinweis(3, 41) == "Pentest-Agent: 3 Kandidaten, 41 Requests (Docker-Instanz)"
     assert pentest_eingabe.ungueltig_hinweis(2) == "Pentest-Agent: ungültige Kandidaten verworfen (2)"
+    # Staging-Lauf (TF3): Zählhinweis, Hinweis ohne Route und `keine-instanz` stehen wörtlich da, jeder andere Hinweis nach der Regel „Pentest-Agent (Staging)“ statt „Pentest-Agent“ aus einem Docker-Text
+    assert pentest_eingabe.zaehlhinweis(3, 41, staging=True) == "Pentest-Agent (Staging): 3 Kandidaten, 41 Requests"
+    assert pentest_eingabe.ungueltig_hinweis(2, staging=True) == "Pentest-Agent (Staging): ungültige Kandidaten verworfen (2)"
+    texte += ["Pentest-Agent (Staging): <n> Kandidaten, <r> Requests", pentest_eingabe.HINWEIS_OHNE_ROUTE_STAGING, pentest_eingabe.HINWEISE_STAGING["keine-instanz"],
+              "„Pentest-Agent (Staging)“ statt „Pentest-Agent“"]
+    staging_texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE_STAGING.values()] + [pentest_eingabe.HINWEIS_ZEITGRENZE_STAGING, pentest_eingabe.HINWEIS_REQUEST_BUDGET_STAGING,
+                                                                                                    "Pentest-Agent (Staging): ungültige Kandidaten verworfen (<m>)"]
+    texte += [t for t in staging_texte if t.replace("Pentest-Agent (Staging)", "Pentest-Agent", 1) not in texte]
     nicht_da = [t for t in texte if t not in abschnitt]
     assert not nicht_da, nicht_da
     assert "Zeitbudget" not in "".join(texte)

@@ -155,12 +155,12 @@ Kandidaten (`titel`, `beobachtung`, Pfad), der Stream, die Init-Zeile, das Aufru
 | Befehl | Exit | `kategorie` | Bedeutung |
 |---|---|---|---|
 | `starten` | 0 | – | gestartet; kehrt nach den Prüfungen zurück (Anmeldeprüfung bis 30 s, Probe der Instanz bis 210 s), nie erst mit dem Ende des Agenten |
-| `starten` | 2 | `argumente`, `auftrag`, `lauf` | ungültige Argumente, Auftrag oder Zustandsordner |
-| `starten` | 3 | `claude-fehlt`, `nicht-angemeldet`, `kein-abo`, `token-budget`, `keine-instanz`, `maskierung` | der Agent entfällt (fester Hinweis) |
+| `starten` | 2 | `argumente`, `auftrag`, `lauf`; mit `--ziel` auch `ziel-nicht-freigegeben` | ungültige Argumente, Auftrag oder Zustandsordner; der Host ist nicht freigegeben |
+| `starten` | 3 | `claude-fehlt`, `nicht-angemeldet`, `kein-abo`, `token-budget`, `keine-instanz`, `maskierung`; mit `--ziel` auch `ziele-fehlt`, `ziele-ungueltig`, `ziele-rechte`, `ziel-abgelaufen` | der Agent entfällt (fester Hinweis) |
 | `starten` | 1 | `bereits-gelaufen`, `laeuft-bereits`, `intern` | im Lauf lief schon ein Agent bzw. er läuft noch, oder interner Fehler |
 | `warten` | 0 | – | fertig: der Agent beendete die Sitzung, oder die Zeitgrenze bzw. das Request-Budget beendete sie (normale Enden, Zusatz im Hinweis) |
 | `warten` | 5 | `laeuft` | läuft noch, `warten` erneut aufrufen |
-| `warten` | 4 | `agent-fehler`, `token-budget`, `abo-limit`, `nicht-angemeldet`, `init-pruefung`, `modell-abgelehnt`, `runner-abgebrochen` | vorzeitig beendet: fester Hinweis, dann das Ergebnis-JSON mit allem, was schon erhoben war |
+| `warten` | 4 | `agent-fehler`, `token-budget`, `abo-limit`, `nicht-angemeldet`, `init-pruefung`, `modell-abgelehnt`, `ziel-abgelaufen` (nur im Staging-Lauf), `runner-abgebrochen` | vorzeitig beendet: fester Hinweis, dann das Ergebnis-JSON mit allem, was schon erhoben war |
 | `warten` | 2 | `kein-runner` | für den Lauf wurde kein Runner gestartet |
 | `kandidaten` | 0 | – | Kandidaten und Hinweise; ohne Datei (der Agent lief nicht oder meldete nichts) eine leere Liste |
 | `kandidaten` | 2 | `kein-runner`, `auftrag` | kein Runner gestartet, Auftrag verschwunden oder ungültig |
@@ -184,8 +184,21 @@ Die festen Hinweistexte gehen **unverändert** in `bericht.hinweise` (nie umform
 | `init-pruefung` | Pentest-Agent abgebrochen: Kindprozess nicht wie erwartet isoliert (<feld>) |
 | `modell-abgelehnt` | Pentest-Agent abgebrochen: Sicherheitsfilter des Modells hat den Auftrag abgelehnt (kein Ausweichmodell zugelassen) |
 | `runner-abgebrochen` | Pentest-Agent abgebrochen (Runner beendet ohne Ergebnis) |
+| `ziel-nicht-freigegeben` | Pentest-Agent (Staging) entfällt: Ziel nicht freigegeben |
+| `ziele-fehlt` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele fehlt |
+| `ziele-ungueltig` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele ungültig |
+| `ziele-rechte` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele mit unzulässigen Rechten |
+| `ziel-abgelaufen` | Pentest-Agent (Staging) entfällt: Ziel abgelaufen |
 
 Dazu in den `hinweise` des Ergebnis-JSON von `warten`, in dieser Reihenfolge: bei **jedem gestarteten Agenten** (auch bei Exit 4) „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ (daran erkennt der Kundenbericht, dass der Agent lief), dann bei einem normalen Ende „Pentest-Agent nach Zeitgrenze beendet“ bzw. „Pentest-Agent: Request-Budget erschöpft“ (nach dem 100. Request bleibt `kandidat_melden` noch 60 s offen, dann beendet der Runner den Agenten) bzw. der Text der Kategorie, zuletzt „Pentest-Agent: ungültige Kandidaten verworfen (<m>)“, wenn Kandidaten verworfen wurden. Ohne gestarteten Agenten (etwa bei Abbruch vor dem Start der Sitzung) entfällt der Zählhinweis. Feste Texte der Hauptsession: „Pentest-Agent entfällt: keine Docker-Instanz“, „pentest.py <unterbefehl> fehlgeschlagen (Exit <n>)“, „Instanz p1 nach Pentest-Agent nicht zurückgesetzt“, „außerhalb des Teilpfads: <METHODE> <Routenmuster>“. Sie schränken die Prüfung im Kundenbericht nicht ein; nur „Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)“ im Zwischen-JSON tut es, und aus dem entsteht nie ein Kundenbericht. `<feld>` bei `init-pruefung` ist das erste verletzte Feld der Init-Prüfung (Liste oben beim Replay).
+
+**Kategorien des Staging-Ziels** (`starten … --ziel <host>`; `warten`, `stoppen` und `kandidaten` wählen den Staging-Lauf mit `--staging`). Der Staging-Lauf hat einen eigenen Rahmen (`<zustand>/pentest-staging/` mit eigenem `gelaufen`, Status und Runner, Belege unter `<basisname>-dynamisch/pentest-staging/`); keine der folgenden Kategorien berührt den Docker-Lauf, jede beendet nur den Staging-Lauf. Alle Hinweise des Staging-Laufs haben den Wortlaut des Docker-Laufs mit „Pentest-Agent (Staging)“ statt „Pentest-Agent“ (stehen sie in einer Tabelle oben, gilt die Regel für die Zeile; `init-pruefung` mit dem Feld wie dort), der Zählhinweis lautet „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“, `keine-instanz` „Pentest-Agent (Staging) entfällt: keine Docker-Instanz zum Nachprüfen“ (Staging liefert nur Kandidaten, die in der Docker-Instanz nachgeprüft werden), und `kandidaten --staging` meldet „Pentest-Agent (Staging): Kandidaten ohne Route in pentest-staging/kandidaten.jsonl“, wenn es Kandidaten mit `route: null` gibt (sie bleiben `verdacht`). Kein Hinweis, keine Ausgabe und kein Status nennt den Host oder einen Zugangswert. Was der User bei den neuen Kategorien tun kann (du nennst es ihm, ohne die Liste selbst zu lesen oder zu ändern):
+- `ziel-nicht-freigegeben` (Exit 2): Der Host steht nicht in der Erlaubtliste oder der Eintrag gilt für ein anderes Repo. Kein zweiter Versuch und keine andere Schreibweise des Hosts; der User gibt das Ziel selbst in `~/.claude/security-audit/ziele.json` frei.
+- `ziele-fehlt`: Die Erlaubtliste `~/.claude/security-audit/ziele.json` gibt es nicht; der User legt sie selbst an (der Skill legt sie nie an).
+- `ziele-ungueltig`: Die Datei ist kein gültiges JSON im vorgesehenen Format; der User korrigiert sie (stderr nennt höchstens die Nummer des Eintrags und den Namen des Feldes).
+- `ziele-rechte`: Die Datei gehört nicht dem User oder ist für Gruppe oder Welt zugänglich; der User setzt die Rechte auf `0600`.
+- `ziel-abgelaufen`: Der Eintrag gilt nicht mehr (Exit 3 vor dem Start; läuft er mitten im Lauf ab, endet der Lauf mit Exit 4 und die bis dahin gemeldeten Kandidaten bleiben); der User verlängert `ablauf`, wenn das Ziel weiter getestet werden soll.
+- `maskierung` (mit `--ziel`): Der Host oder ein Zugangswert der Liste hat weniger als 6 Zeichen und ließe sich nicht maskieren; der User verwendet einen längeren Zugangswert.
 
 ### Ablage und Aufräumen
 
