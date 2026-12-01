@@ -22,11 +22,12 @@ import pytest
 HIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HIER)
 import prozess  # noqa: E402
+import replay_backend  # noqa: E402
 import replay_budget  # noqa: E402
 import replay_eingabe  # noqa: E402
 import replay_kind  # noqa: E402
 from testhilfe_replay import (MARKER, SCHNELL, assistent_zeile, ergebnis_zeile, lebt, replay_bauen, replay_umgebung,  # noqa: E402,F401
-                              usage)
+                              usage, werkzeug_a)
 
 AUFRUF = {"name": "werkzeug_a", "arguments": {"an": f"{MARKER.lower()}@example.invalid", "text": "Hallo"}}
 AUFRUF_SCHRITT = {"aufruf": AUFRUF}
@@ -51,6 +52,13 @@ def versuch(u, replay=None, befund="S-1", n=1, budget=None, frist_s=20.0, on_sta
     return backend.versuch(replay or replay_bauen(), u.beleg(befund, n), u.arbeit(befund, n), u.claude,
                            budget or replay_budget.Budget(u.dynamisch, "replay"), frist_s,
                            on_start or (lambda proc: None), abbrechen or (lambda: None))
+
+
+def sitzung_ausfuehren(u, sitzung, ordner="pentest", n=1, budget=None, frist_s=20.0):
+    """Eine Sitzung (TF2) mit dem Stub laufen lassen; Teil `agent` des Budget-Buchs im Zustandsordner, keine Abbruchgründe."""
+    backend = replay_kind.ClaudeBackend(u.repo, u.zustand, ordner)
+    return backend.sitzung_ausfuehren(sitzung, u.beleg("A-1", n), u.arbeit("A-1", n), u.claude, budget or replay_budget.Budget(u.dynamisch, "agent"), frist_s,
+                                      lambda proc: None, lambda: None)
 
 
 def start_pid(u):
@@ -470,6 +478,122 @@ def test_ausnahme_vor_dem_start_laesst_kein_kind_zurueck(replay_umgebung, monkey
         for proc in gestartet:                                     # nur ein Prozess, den dieser Test über seinen Rekorder kennt (Rotphase)
             proc.kill()
             proc.wait()
+
+
+# ------------------------------------------------------------------------------------ Sitzung (TF2)
+
+ENV_SERVER = r'''
+import json, os, sys
+with open(sys.argv[1], "w") as f:                  # die Umgebung, die dieser Serverprozess tatsächlich bekommen hat
+    json.dump(dict(os.environ), f)
+antworten = {"initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "x", "version": "1"}},
+             "tools/list": {"tools": []}}
+for roh in sys.stdin:
+    nachricht = json.loads(roh)
+    if "id" in nachricht:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": nachricht["id"], "result": antworten.get(nachricht["method"], {})}) + "\n")
+        sys.stdout.flush()
+'''
+
+
+def sitzung_bauen(**felder):
+    """Eine Sitzung für den Agenten (Server `pentest`, echter `replay_mcp.py` als Ersatzserver, ein App-Werkzeug); `felder` überschreiben."""
+    standard = {"system": "Du bist ein Prüfer.", "nachricht": "Starte.", "mcp_name": "pentest",
+                "mcp_befehl": [sys.executable, "-I", replay_kind.MCP_SERVER], "werkzeuge": [werkzeug_a()]}
+    return replay_kind.Sitzung(**{**standard, **felder})
+
+
+def test_sitzung_agent_ordner_server_stream(replay_umgebung, monkeypatch):
+    """TF2: `sitzung_ausfuehren` darf weder den Servernamen `aufzeichnung`, noch den Ordner `dynamisch`, noch die 4-MiB-Grenze des Stream-Belegs, noch die Umgebung
+    des Replays fest verdrahten. Sonst scheiterte der Agent in der Init-Prüfung (`mcp_servers`) oder an `--allowedTools` (verweigerte Werkzeuge), sein `kind.pid` und
+    `leer/` lägen im Ordner des Replay-Runners (`stoppen` des einen beendete das Kind des anderen), der Beleg der 15-min-Sitzung bräche bei 4 MiB ab, und ein
+    `MCP_TOOL_TIMEOUT` des Hosts (ms) verkürzte den Werkzeugaufruf unter die Frist von `poc.py anfrage` (210 s); ohne die Vorabschätzung der Sitzung startete der
+    Agent mit zu wenig Budget und schickte Daten an Anthropic."""
+    u = replay_umgebung
+    monkeypatch.setenv("MCP_TOOL_TIMEOUT", "1000")
+    ordner = os.path.join(u.zustand, "pentest")
+    kind_pid = os.path.join(ordner, "kind.pid")
+    sitzung = sitzung_bauen(stream_max=8 * 1024 * 1024, kind_env=replay_backend.AGENT_UMGEBUNG)
+    schaetzung = replay_eingabe.schaetzung_sitzung(sitzung)
+    assert schaetzung == replay_eingabe.schaetzung_tokens(replay_bauen(nachricht="Starte.", system="Du bist ein Prüfer."))     # Replay unverändert
+
+    monkeypatch.setenv("SECURITY_AUDIT_AGENT_TOKEN_BUDGET", str(schaetzung - 1))             # Teil `agent` reicht für die Vorabschätzung nicht
+    ergebnis = sitzung_ausfuehren(u, sitzung)
+    assert ergebnis.status == "token-budget" and u.stub_ereignisse("start") == []
+    monkeypatch.delenv("SECURITY_AUDIT_AGENT_TOKEN_BUDGET")
+
+    u.szenario(**SCHNELL, datei_pruefen=kind_pid, schritte=[{"fuellen": {"anzahl": 5, "bytes": 1_000_000}}, {"zeile": ergebnis_zeile("Ende")}])
+    ergebnis = sitzung_ausfuehren(u, sitzung, n=2)
+
+    assert (ergebnis.status, ergebnis.verletzung) == ("ergebnis", None)
+    start = u.stub_ereignisse("start")[0]
+    assert os.path.realpath(start["cwd"]) == os.path.realpath(os.path.join(ordner, "leer"))
+    assert not os.path.exists(os.path.join(u.dynamisch, "leer")) and not os.path.exists(os.path.join(u.dynamisch, "kind.pid"))
+    assert u.stub_ereignisse("stdin")[0]["datei_vorhanden"] is True and not os.path.exists(kind_pid)    # da, solange das Kind lief; danach entfernt
+    argv = start["argv"]
+    assert wert_nach(argv, "--allowedTools") == "mcp__pentest"
+    with open(wert_nach(argv, "--mcp-config"), encoding="utf-8") as f:
+        server = json.load(f)["mcpServers"]
+    assert list(server) == ["pentest"] and server["pentest"]["args"][:2] == ["-I", replay_kind.MCP_SERVER]
+    assert wert_nach(server["pentest"]["args"], "--protokoll") == u.beleg("A-1", 2) + ".aufrufe.jsonl"
+    with open(u.beleg("A-1", 2) + ".init.json", encoding="utf-8") as f:
+        assert json.load(f)["tools"] == ["mcp__pentest__werkzeug_a"]
+    assert start["env"]["MCP_TOOL_TIMEOUT"] == "240000"
+    assert 4 * 1024 * 1024 < os.path.getsize(u.beleg("A-1", 2) + ".stream.jsonl") <= 8 * 1024 * 1024
+    assert replay_budget.Budget(u.dynamisch, "agent").stand() == {"replay": 0, "agent": ergebnis.tokens} and ergebnis.tokens > 0
+
+
+def test_stub_mcp_env(replay_umgebung, monkeypatch):
+    """Der Stub gibt dem MCP-Server nur eine Minimalbasis (`PATH=/usr/bin:/bin`) plus den `env`-Block der `mcp.json`, nie die geerbte Umgebung (strenger als die CLI,
+    gewollt): Ohne Übernahme des Blocks sähen die Tests des Pentest-Runners die Umgebung des Servers nie (ein fehlendes `TMPDIR` oder `PATH` fiele erst mit der
+    echten CLI auf), und mit geerbter Umgebung bestünde ein Block, dem die Einträge fehlen, trotzdem; ein Blockwert gewinnt über die Basis (wie bei der CLI).
+    Das Backend schreibt den Block nur, wenn er nicht leer ist, und lässt `$` allein, `$$` und `%` unverändert durch (nur `${` erweitert die CLI)."""
+    u = replay_umgebung
+    monkeypatch.setenv("GEERBT_VOM_RUNNER", "ja")
+    u.szenario(**SCHNELL)
+    gesehen = os.path.join(u.basis, "server-env.json")
+    block = {"TMPDIR": "/block/tmp", "BLOCK_ZAHL": "42", "ZEICHEN": "50% $HOME x$$y"}
+
+    def lauf(n, mcp_env):
+        sitzung = sitzung_bauen(mcp_befehl=[sys.executable, "-I", "-c", ENV_SERVER, gesehen], werkzeuge=[], mcp_env=mcp_env)
+        assert sitzung_ausfuehren(u, sitzung, n=n).status == "ergebnis"
+        with open(gesehen, encoding="utf-8") as f:
+            env = json.load(f)
+        with open(os.path.join(u.arbeit("A-1", n), "mcp.json"), encoding="utf-8") as f:
+            return env, json.load(f)["mcpServers"]["pentest"]
+
+    env, eintrag = lauf(1, block)
+    assert eintrag["env"] == block
+    assert env["PATH"] == "/usr/bin:/bin"                                    # Basis, nicht der PATH des Runners (mit dem Stub-Ordner)
+    assert {k: env[k] for k in block} == block                               # der Block gewinnt, auch über das `TMPDIR` des Runners
+    assert "GEERBT_VOM_RUNNER" not in env and "HOME" not in env              # nichts von der geerbten Umgebung
+
+    env, eintrag = lauf(2, {"PATH": "/block/bin"})
+    assert env["PATH"] == "/block/bin"                                       # auch `PATH` überschreibt die Basis
+
+    for n, leer in ((3, {}), (4, None)):                                     # leerer und fehlender Block verhalten sich gleich
+        env, eintrag = lauf(n, leer)
+        assert "env" not in eintrag and env["PATH"] == "/usr/bin:/bin" and "TMPDIR" not in env
+
+
+@pytest.mark.parametrize("mcp_env", [
+    pytest.param({"ZAHL": 42}, id="zahl-als-wert"),
+    pytest.param({1: "a"}, id="zahl-als-name"),
+    pytest.param({"PFAD": "/x/${HOME}/y"}, id="ausdruck-mit-klammer"),
+    pytest.param({"PFAD": "${NICHT_GESETZT:-/tmp}"}, id="ausdruck-mit-vorgabe"),
+])
+def test_mcp_env_ungueltig_kein_start(replay_umgebung, mcp_env):
+    """Ein Nicht-String-Wert lässt die CLI den ganzen MCP-Server still verwerfen (`mcp_servers: []`, Exit 0; die Init-Prüfung merkte es erst nach dem Senden der Nachricht,
+    als Verstoß der Isolation), und `${…}` erweitert sie aus ihrer eigenen Umgebung (ein anderer Wert als im Block, auch aus dem Host). Das Backend lehnt beides vor dem
+    Start ab: Fehler des Laufs, kein Kind, keine Konfiguration."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL)
+
+    ergebnis = sitzung_ausfuehren(u, sitzung_bauen(mcp_env=mcp_env))
+
+    assert (ergebnis.status, ergebnis.verletzung) == ("fehler", "mcp_env")
+    assert u.stub_ereignisse("start") == []
+    assert not os.path.exists(os.path.join(u.arbeit("A-1", 1), "mcp.json"))
 
 
 # ------------------------------------------------------------------------------------ Token-Budget

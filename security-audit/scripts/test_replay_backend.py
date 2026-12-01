@@ -285,6 +285,28 @@ def test_init_fehlendes_werkzeug_nur_befund():
     assert replay_backend.init_pruefen(init_zeile(tools=[]), set()) == ("ok", None)                   # App ohne Werkzeuge
 
 
+def test_init_vertauschter_servername():
+    """TF2: Die Init-Prüfung gilt dem Server der Sitzung (`mcp_name`). Bliebe `aufzeichnung` fest verdrahtet, akzeptierte sie beim Pentest-Agenten genau den falschen
+    Server: eine Init-Zeile mit einem fremden verbundenen MCP-Server gälte als isoliert, der echte Server `pentest` fiele als Verstoß aus."""
+    pentest_tools = replay_backend.erwartete_tools(WERKZEUGE, "pentest")
+    assert pentest_tools == {"mcp__pentest__werkzeug_a", "mcp__pentest__werkzeug_b"}
+    assert replay_backend.erwartete_tools(WERKZEUGE) == ERWARTET == replay_backend.erwartete_tools(WERKZEUGE, "aufzeichnung")
+    pentest = init_zeile(tools=sorted(pentest_tools), mcp_servers=[{"name": "pentest", "status": "connected", "source": "dynamic"}])
+    aufzeichnung = init_zeile()
+
+    assert replay_backend.init_pruefen(pentest, pentest_tools, "pentest") == ("ok", None)
+    assert replay_backend.init_pruefen(aufzeichnung, ERWARTET) == ("ok", None)                        # Vorgabe wie bei TF1
+    assert replay_backend.init_pruefen(aufzeichnung, ERWARTET, "aufzeichnung") == ("ok", None)
+    assert replay_backend.init_pruefen(aufzeichnung, ERWARTET, "pentest") == ("init-global", "mcp_servers")           # Server `aufzeichnung`, erwartet `pentest`
+    assert replay_backend.init_pruefen(pentest, pentest_tools) == ("init-global", "mcp_servers")                      # Server `pentest`, erwartet (Vorgabe) `aufzeichnung`
+    assert replay_backend.init_pruefen(init_zeile(tools=sorted(pentest_tools)), pentest_tools, "pentest") == ("init-global", "mcp_servers")  # Werkzeuge passen, Server nicht
+    assert replay_backend.init_pruefen(pentest, ERWARTET, "pentest") == ("init-global", "tools")                      # Werkzeuge eines anderen Servers
+    verbunden = [{"name": "pentest", "status": "connected"}, {"name": "aufzeichnung", "status": "connected"}]
+    assert replay_backend.init_pruefen(init_zeile(tools=sorted(pentest_tools), mcp_servers=verbunden), pentest_tools, "pentest") == ("init-global", "mcp_servers")
+    assert "mcp__pentest" in replay_backend.befehl("/x/claude", "/x/mcp.json", "/x/system.txt", "pentest")
+    assert "mcp__aufzeichnung" in replay_backend.befehl("/x/claude", "/x/mcp.json", "/x/system.txt")
+
+
 # ------------------------------------------------------------------------------------ Zeilen und Token
 
 def deltas(zeilen):

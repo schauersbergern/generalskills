@@ -5,7 +5,10 @@ Kein Skill-Werkzeug: Nur die Tests nutzen es (`testhilfe_replay.stub_anlegen` le
 ausführt; kein Symlink). Das Verhalten bildet nach, was der Messbericht (CLI 2.1.322, `docs/superpowers/specs/2026-11-30-tf1-messung-cli.md`) zeigt:
 - Die Nutzernachricht kommt als JSON-Zeile auf stdin (`--input-format stream-json`); die Init-Zeile folgt erst nach dem Lesen dieser Zeile
   (davor höchstens die Zeilen aus `vor_init`, etwa ein Hook-Ereignis). Der Stub startet den MCP-Server aus `--mcp-config` (`initialize`,
-  `tools/list`) und meldet dessen Werkzeuge als `mcp__<server>__<name>` in der Init-Zeile.
+  `tools/list`) und meldet dessen Werkzeuge als `mcp__<server>__<name>` in der Init-Zeile. Umgebung des Servers: nur die Minimalbasis `PATH=/usr/bin:/bin`
+  plus der `env`-Block des Eintrags in `mcp.json` (der Block gewinnt, auch über `PATH`), nie die geerbte Umgebung: strenger als die echte CLI, die dem Server zusätzlich
+  ihre ganze Umgebung vererbt (Messbericht TF2), damit ein fehlender Eintrag im Block in den Tests auffällt. Eine Variablenerweiterung (`${…}`) gibt es nicht
+  (das Backend lehnt solche Werte ab).
 - Nach der Init-Zeile wartet er `anfrage_nach_s` (Standard 1,0 s; die echte CLI braucht 0,15 bis 0,27 s) und schreibt dann den Anfrage-Marker
   (`anfrage`) in seine Protokolldatei: ein Runner, der bei einem Init-Verstoß mit `SIGKILL` sofort die Gruppe beendet, lässt den Marker nie entstehen.
   Auf `SIGTERM` räumt er 0,8 s lang auf und schreibt dabei den Marker (die echte CLI sendet dabei die Anfrage); vorher schreibt er `sigterm`.
@@ -44,6 +47,7 @@ import time
 
 MODELL = "claude-sonnet-5-5"
 SIGTERM_AUFRAEUMEN_S = 0.8
+SERVER_BASIS = {"PATH": "/usr/bin:/bin"}     # Umgebung des MCP-Servers vor dem `env`-Block der `mcp.json` (Moduldoku)
 _STATE = {"init_gesendet": False, "anfrage": False}
 
 AUTH_STANDARD = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "team",
@@ -98,7 +102,7 @@ class _Mcp:
                 server = json.load(f)["mcpServers"]
             self.name, eintrag = next(iter(server.items()))
             self.proc = subprocess.Popen([eintrag["command"], *eintrag.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL)
+                                         stderr=subprocess.DEVNULL, env={**SERVER_BASIS, **eintrag.get("env", {})})
             _protokoll("mcp", pid=self.proc.pid)
             self._anfrage("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub", "version": "1"}})
             self.proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')

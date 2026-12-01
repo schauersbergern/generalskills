@@ -24,6 +24,7 @@ WARTEZEIT = 0.5       # Sekunden, die ein Kindprozess hinter der gehaltenen Sper
 BUCHUNGEN = 50        # Buchungen je Prozess im Parallel-Test
 GESAMT = 2_000_000
 REPLAY = 500_000
+AGENT = 1_500_000
 
 # Kindprozess des Wartetests: Marker „vor-sperre“ unmittelbar vor `buchen` (das als Erstes `flock` aufruft), danach „gebucht“.
 BUCHER_MIT_VERMERK = r'''
@@ -217,10 +218,18 @@ def test_grenze_teil_und_gesamt(tmp_path):
     with open(os.path.join(ordner, "tokens.json"), encoding="utf-8") as f:
         assert json.load(f) == {"replay": REPLAY + 7, "agent": 1}
 
-    # Gesamtgrenze: `agent` füllt sie, bevor `replay` seine eigene erreicht
+    # Teilgrenze `agent` (TF2): 1,5 Mio.; ohne sie verbrauchte der Agent die 0,5 Mio. Reserve des Replays, und `agent.buchen` meldete „weiter“ bis 2 Mio.
+    ordner = str(tmp_path / "agent-buch")
+    replay, agent = replay_budget.Budget(ordner, "replay"), replay_budget.Budget(ordner, "agent")
+    assert agent.rest() == AGENT
+    assert agent.buchen(AGENT - 1) is True
+    assert agent.buchen(1) is False and agent.rest() == 0
+    assert replay.rest() == REPLAY                                   # die Reserve des Replays bleibt unberührt
+
+    # Gesamtgrenze: ein Agent, der über seine Teilgrenze hinaus gebucht hat (gebucht wird immer), lässt dem Replay weniger als dessen eigene Grenze
     ordner = str(tmp_path / "zweites-buch")
     replay, agent = replay_budget.Budget(ordner, "replay"), replay_budget.Budget(ordner, "agent")
-    assert agent.buchen(1_700_000) is True
+    assert agent.buchen(1_700_000) is False
     assert replay.rest() == GESAMT - 1_700_000                       # Gesamtrest 300 000 < Replay-Rest 500 000
     assert replay.buchen(299_999) is True
     assert replay.buchen(1) is False                                 # Gesamtsumme 2 000 000, `replay` erst bei 300 000
@@ -232,13 +241,16 @@ def test_grenze_teil_und_gesamt(tmp_path):
 @pytest.mark.parametrize("variable, wert, teil, erwartet", [
     ("SECURITY_AUDIT_TOKEN_BUDGET", "1000", "agent", 1000),
     ("SECURITY_AUDIT_TOKEN_BUDGET", "1000", "replay", 1000),
-    ("SECURITY_AUDIT_TOKEN_BUDGET", "3000000", "agent", GESAMT),
-    ("SECURITY_AUDIT_TOKEN_BUDGET", "abc", "agent", GESAMT),
-    ("SECURITY_AUDIT_TOKEN_BUDGET", "0", "agent", GESAMT),
-    ("SECURITY_AUDIT_TOKEN_BUDGET", "-5", "agent", GESAMT),
+    ("SECURITY_AUDIT_TOKEN_BUDGET", "3000000", "agent", AGENT),
+    ("SECURITY_AUDIT_TOKEN_BUDGET", "abc", "agent", AGENT),
+    ("SECURITY_AUDIT_TOKEN_BUDGET", "0", "agent", AGENT),
+    ("SECURITY_AUDIT_TOKEN_BUDGET", "-5", "agent", AGENT),
     ("SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "300000", "replay", 300_000),
     ("SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "900000", "replay", REPLAY),
-    ("SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "300000", "agent", GESAMT),
+    ("SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "300000", "agent", AGENT),
+    ("SECURITY_AUDIT_AGENT_TOKEN_BUDGET", "300000", "agent", 300_000),
+    ("SECURITY_AUDIT_AGENT_TOKEN_BUDGET", "2000000", "agent", AGENT),
+    ("SECURITY_AUDIT_AGENT_TOKEN_BUDGET", "300000", "replay", REPLAY),
 ])
 def test_umgebung_nur_verkuerzbar(tmp_path, monkeypatch, variable, wert, teil, erwartet):
     """Eine hochgesetzte, kaputte oder nicht positive Umgebungsvariable hebt die Abo-Schutzgrenze nicht auf; `agent` kennt keine Replay-Grenze."""

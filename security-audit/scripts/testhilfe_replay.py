@@ -66,7 +66,7 @@ class Umgebung:
         monkeypatch.setenv("TMPDIR", os.path.join(self.basis, "tmp"))
         monkeypatch.setenv("SECURITY_AUDIT_AUSGABE", self.ausgabe)
         monkeypatch.setenv("REPLAY_STUB_PROTOKOLL", self.stub_protokoll)
-        for name in ("SECURITY_AUDIT_TOKEN_BUDGET", "SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "REPLAY_STUB_SZENARIO"):
+        for name in ("SECURITY_AUDIT_TOKEN_BUDGET", "SECURITY_AUDIT_REPLAY_TOKEN_BUDGET", "SECURITY_AUDIT_AGENT_TOKEN_BUDGET", "REPLAY_STUB_SZENARIO"):
             monkeypatch.delenv(name, raising=False)
         gefunden = shutil.which("claude", path=os.environ["PATH"])
         assert gefunden in (None, self.claude), "ein echtes claude liegt auf dem Test-PATH"

@@ -2,7 +2,7 @@
 """Budget-Buch für die Token-Zählung des Skills security-audit (nur Standardbibliothek; Bibliotheksmodul, kein Aufruf von Hand).
 
 Ein Buch je Lauf im Ordner `<zustand>/dynamisch/`: `tokens.json` (`{"replay": n, "agent": m}`) zählt die verbrauchten Token (Eingabe,
-Ausgabe, Cache-Schreiben; ohne Cache-Lesen), getrennt nach Teil: `replay` bucht der Replay-Runner, `agent` TF2. Mehrere Prozesse
+Ausgabe, Cache-Schreiben; ohne Cache-Lesen), getrennt nach Teil: `replay` bucht der Replay-Runner, `agent` der Pentest-Agent (TF2). Mehrere Prozesse
 schreiben dasselbe Buch; jeder Zugriff (Buchen wie Lesen) läuft deshalb unter einer exklusiven Sperre (`fcntl.flock` auf `tokens.lock`,
 einer eigenen Datei, die nie ersetzt wird: die Sperre bliebe an einer ersetzten `tokens.json` am alten Inode hängen). Wer die Sperre
 nicht bekommt, wartet (nicht blockierend in Schritten von 5 ms, damit ein Signal-Handler sofort unterbricht); jeder Halter hält sie nur
@@ -12,8 +12,9 @@ sie nie freigibt, etwa ein angehaltener Prozess, ließe den Runner sonst ohne Fr
 
 - `Budget(ordner, teil)`: `teil` ist `replay` oder `agent`. Der Ordner wird bei Bedarf angelegt (eine Ebene, 0700; der Elternordner muss
   existieren). Die Grenzen werden einmal beim Anlegen gelesen: gesamt 2 000 000 (`SECURITY_AUDIT_TOKEN_BUDGET`), `replay` 500 000
-  (`SECURITY_AUDIT_REPLAY_TOKEN_BUDGET`). Eine Umgebungsvariable darf die Grenze nur verkürzen: ungültig, 0, negativ oder größer als der
-  Standard ergibt den Standard. `agent` hat keine eigene Teilgrenze, nur die Gesamtgrenze (replay + agent).
+  (`SECURITY_AUDIT_REPLAY_TOKEN_BUDGET`), `agent` 1 500 000 (`SECURITY_AUDIT_AGENT_TOKEN_BUDGET`; ohne eigene Teilgrenze verbrauchte der Agent die
+  Reserve des Replays). Eine Umgebungsvariable darf die Grenze nur verkürzen: ungültig, 0, negativ oder größer als der Standard ergibt den Standard.
+  Die Teilgrenzen summieren sich auf die Gesamtgrenze; der Rest eines Teils ist nie größer als der Gesamtrest.
 - `buchen(delta)`: addiert `delta` (int >= 0) zum eigenen Teil und schreibt das Buch. Es bucht immer, auch über die Grenze hinaus (der Verbrauch
   ist schon geschehen). Rückgabe: `False`, sobald die Teilgrenze oder die Gesamtgrenze erreicht ist (`rest() == 0`), sonst `True`.
 - `rest()`: Token, die dem eigenen Teil noch bleiben, `min(Teilgrenze - Teil, Gesamtgrenze - Summe)`, nie negativ.
@@ -41,8 +42,10 @@ SPERR_ABSTAND = 0.005                   # Sekunden zwischen zwei Versuchen, die 
 TEILE = ("replay", "agent")
 GESAMT_STANDARD = 2_000_000
 REPLAY_STANDARD = 500_000
+AGENT_STANDARD = 1_500_000
 GESAMT_VARIABLE = "SECURITY_AUDIT_TOKEN_BUDGET"
 REPLAY_VARIABLE = "SECURITY_AUDIT_REPLAY_TOKEN_BUDGET"
+AGENT_VARIABLE = "SECURITY_AUDIT_AGENT_TOKEN_BUDGET"
 
 
 class BudgetFehler(Exception):
@@ -67,7 +70,8 @@ class Budget:
         self.ordner = ordner
         self.teil = teil
         self.gesamt_grenze = _nur_verkuerzt(GESAMT_VARIABLE, GESAMT_STANDARD)
-        self.teil_grenze = _nur_verkuerzt(REPLAY_VARIABLE, REPLAY_STANDARD) if teil == "replay" else self.gesamt_grenze
+        self.teil_grenze = (_nur_verkuerzt(REPLAY_VARIABLE, REPLAY_STANDARD) if teil == "replay"
+                            else _nur_verkuerzt(AGENT_VARIABLE, AGENT_STANDARD))
 
     def buchen(self, delta: int) -> bool:
         """`delta` Token auf den eigenen Teil buchen; False, sobald Teil- oder Gesamtgrenze erreicht ist (gebucht wird immer)."""
