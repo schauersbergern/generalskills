@@ -15,6 +15,7 @@ SKRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-stats.p
 
 def lauf(*args, home=None, stand=None, skript=SKRIPT, env_extra=None):
     env = dict(os.environ)
+    env.pop("AGENT_STATS_REPOS", None)  # R1-4: sonst lesen die Tests echte Statistikdateien
     env.update(env_extra or {})
     if home:
         env["HOME"] = home
@@ -806,6 +807,164 @@ class Import(Basis):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.zeilen()[1][11], "0/1/0")
+
+
+def zeile_add(datei, rolle, typ, tf="TF1", zeit="2026-12-02 10:00", *extra):
+    r = lauf("add", datei, "--rolle", rolle, "--typ", typ, "--tokens", "100000", "--tf", tf,
+             "--zeit", zeit, *extra)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+class Messphasen(Basis):
+    def test_impl_teiltasks_sind_eigene_tasks(self):  # R1-1, R1-9, R1-6b
+        for t in ("T6a", "T6b", "T6c"):
+            zeile_add(self.datei, f"Impl-M {t}", "sonnet-high")
+            zeile_add(self.datei, f"Task-Review {t}", "sonnet-high", "TF1", "2026-12-02 10:10", "--bwk", "0/1/0")
+        zeile_add(self.datei, "Impl-M T6d", "sonnet-high")  # ohne Review: zählt nicht
+        zeile_add(self.datei, "Impl-M T8", "sonnet-high")
+        zeile_add(self.datei, "Impl-M T8", "sonnet-high", "TF1", "2026-12-02 10:05")  # zweite Zeile desselben Tasks
+        zeile_add(self.datei, "Task-Review T8", "sonnet-high", "TF1", "2026-12-02 10:10", "--bwk", "0/2/0")
+        zeile_add(self.datei, "Impl-M T10", "sonnet-high")  # nur Re-Review bewertet: zählt nicht
+        zeile_add(self.datei, "Re-Review T10 R1", "sonnet-high", "TF1", "2026-12-02 10:10", "--bwk", "0/1/0")
+        zeile_add(self.datei, "Impl-M T12", "sonnet-high", "TF1", "Start")  # ohne gültiges Datum: zählt nicht
+        zeile_add(self.datei, "Task-Review T12", "sonnet-high", "TF1", "2026-12-02 10:10", "--bwk", "0/1/0")
+        r = lauf("summarize-all", "--root", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = next(z for z in r.stdout.splitlines() if z.startswith("| Implementierer | Impl-M"))
+        self.assertIn("| 4 (20) | 1,25 |", m)
+
+    def test_thread_zeile_mit_pfeil_im_betrieb_stuerzt_nicht_ab(self):  # R1-7
+        zeile_add(self.datei, "Spec-Review-H R1", "opus-high", "TF2", "2026-12-02 10:00", "--bwk", "0/1/0",
+                  "--betrieb", "1: Retry ↳ doppelte Buchung")
+        r = lauf("summarize-all", "--root", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_ie_trifft_normalisiertes_tf(self):  # R1-8
+        zeile_add(self.datei, "Spec-Review-H R1", "opus-high", "TF2A", "2026-12-02 10:00", "--bwk", "0/1/0")
+        zeile_add(self.datei, "Spec-Review-H R1", "opus-high", "TF6", "2026-12-02 10:00", "--bwk", "0/1/0")
+        with open(self.datei, "a", encoding="utf-8") as f:
+            f.write("\n## Threads\n\n| Thread | Modell | Input-Äquivalent |\n| --- | --- | --- |\n"
+                    "|   ↳ opus-high: TF2a Spec-Review-H R1 | opus-5-5 | 1.000.000 |\n"
+                    "|   ↳ opus-high: tf6: Spec-Review-H R1 | opus-5-5 | 3.000.000 |\n")
+        r = lauf("summarize-all", "--root", self.d)
+        a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
+        self.assertTrue(a.rstrip().endswith("| 2.000.000 |"), a)
+
+    def test_review_messphase_zaehlt_ab_beginn_und_meldet_ziel(self):
+        for i in range(20):
+            zeile_add(self.datei, "Spec-Review-H R1", "opus-high", f"TF{2 * i + 2}", "2026-12-02 10:00",
+                      "--bwk", "0/2/1", "--betrieb", "1: x")
+            zeile_add(self.datei, "Spec-Review R1", "opus-xhigh", f"TF{2 * i + 1}", "2026-12-02 10:00",
+                      "--bwk", "1/1/0", "--betrieb", "2: x; y")
+        # vor Beginn der Messphase: zählt nicht
+        zeile_add(self.datei, "Spec-Review R1", "opus-xhigh", "TF99", "2026-11-20 10:00", "--bwk", "9/9/9")
+        r = lauf("summarize-all", "--root", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
+        b = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review |"))
+        self.assertIn("| 20 (20) | 2,00 | 1,00 |", a)
+        self.assertIn("| 20 (20) | 2,00 | 2,00 |", b)
+        self.assertIn("Opus-Effort Spec-Review: Abbruchkriterium erreicht", r.stdout)
+        self.assertIn("Opus-Effort Plan-Review: läuft (0 und 0", r.stdout)
+
+    def test_impl_messphase_verbindet_task_review_und_fixer(self):
+        zeile_add(self.datei, "Impl-M T2", "sonnet-high", "TF1", "2026-12-02 10:00", "--fix-runden", "1")
+        zeile_add(self.datei, "Task-Review T2", "sonnet-high", "TF1", "2026-12-02 10:10",
+                  "--bwk", "0/2/1", "--betrieb", "1: x")
+        zeile_add(self.datei, "Fix T2", "sonnet-high", "TF1", "2026-12-02 10:20")
+        zeile_add(self.datei, "Re-Review T2 R1", "sonnet-high", "TF1", "2026-12-02 10:30", "--bwk", "0/1/0")
+        zeile_add(self.datei, "Impl-M T4", "sonnet-high", "TF1", "2026-12-02 11:00")  # ohne Review: zählt nicht
+        zeile_add(self.datei, "Impl-V T3", "sonnet-xhigh", "TF1", "2026-12-02 12:00")
+        zeile_add(self.datei, "Task-Review T3", "sonnet-high", "TF1", "2026-12-02 12:10", "--bwk", "0/0/2",
+                  "--betrieb", "0")
+        zeile_add(self.datei, "Task-Review T2", "sonnet-high", "TF2", "2026-12-02 12:20", "--bwk", "5/5/5")  # anderes TF
+        r = lauf("summarize-all", "--root", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        m = next(z for z in r.stdout.splitlines() if z.startswith("| Implementierer | Impl-M"))
+        v = next(z for z in r.stdout.splitlines() if z.startswith("| Implementierer | Impl-V"))
+        self.assertIn("| 1 (20) | 3,00 | 1,00 | 2,00 |", m)
+        self.assertIn("| 1 (20) | 0,00 | 0,00 | 0,00 |", v)
+
+    def test_ie_aus_threads_abschnitt(self):
+        zeile_add(self.datei, "Spec-Review-H R1", "opus-high", "TF2", "2026-12-02 10:00", "--bwk", "0/1/0")
+        with open(self.datei, "a", encoding="utf-8") as f:
+            f.write("\n## Threads\n\n| Thread | Modell | Input-Äquivalent |\n| --- | --- | --- |\n"
+                    "|   ↳ opus-high: TF2 Spec-Review-H R1 | opus-5-5 | 1.234.000 |\n")
+        r = lauf("summarize-all", "--root", self.d)
+        a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
+        self.assertTrue(a.rstrip().endswith("| 1.234.000 |"), a)
+
+
+class RepoSuche(Basis):
+    def git(self, *args, cwd):
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_worktree_kopien_und_ablage_zaehlen_einmal(self):
+        proj = os.path.join(self.d, "proj")
+        repo = os.path.join(proj, "app")
+        runs = os.path.join(repo, "docs", "superpowers", "runs")
+        os.makedirs(runs)
+        datei = os.path.join(runs, "2026-12-02-lauf-agent-stats.md")
+        zeile_add(datei, "Impl T1", "sonnet-xhigh")
+        zeile_add(datei, "Impl T2", "sonnet-xhigh")
+        self.git("init", "-q", cwd=repo)
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-qm", "x", cwd=repo)
+        self.git("worktree", "add", "-q", os.path.join(proj, "app-tf2"), cwd=repo)      # Geschwister-Worktree
+        self.git("worktree", "add", "-q", os.path.join(repo, ".claude", "worktrees", "w"), cwd=repo)
+        kopie = os.path.join(repo, "node_modules", "x")
+        os.makedirs(kopie)
+        shutil.copy(datei, kopie)
+        ablage = os.path.join(self.d, "ablage", "App")                                   # andere Schreibweise
+        os.makedirs(ablage)
+        shutil.copy(datei, ablage)
+        zeile_add(os.path.join(ablage, "2026-12-02-pr5-review.md"), "Review R1 Korrektheit", "opus-xhigh")
+        r = lauf("summarize-all", "--root", os.path.join(self.d, "ablage"), "--repos", proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 Dateien, 3 Läufe", r.stdout)
+        self.assertIn("3 Dubletten", r.stderr)
+        repos = [z for z in r.stdout.splitlines() if z.lower().startswith("| app |")]
+        self.assertEqual(len(repos), 1, r.stdout)
+        r = lauf("summarize-all", "--root", os.path.join(self.d, "leer"), env_extra={"AGENT_STATS_REPOS": proj})
+        self.assertIn("1 Dateien, 2 Läufe", r.stdout)
+
+    def repo_mit_datei(self, *rollen, **kw):
+        proj = os.path.join(self.d, "proj")
+        repo = os.path.join(proj, "app")
+        runs = os.path.join(repo, "docs", "runs")
+        os.makedirs(runs)
+        datei = os.path.join(runs, "2026-12-02-lauf-agent-stats.md")
+        for rolle in rollen:
+            zeile_add(datei, rolle, "opus-high", "TF2", "2026-12-02 10:00", *kw.get("extra", []))
+        self.git("init", "-q", cwd=repo)
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-qm", "x", cwd=repo)
+        return proj, repo, datei
+
+    def test_laengere_kopie_im_app_worktree_gewinnt(self):  # R1-3 a
+        proj, repo, datei = self.repo_mit_datei("Spec-Review-H R1")
+        wt = os.path.join(repo, ".claude", "worktrees", "x")
+        self.git("worktree", "add", "-q", wt, cwd=repo)
+        kopie = os.path.join(wt, "docs", "runs", os.path.basename(datei))
+        for i in (2, 3, 4):
+            zeile_add(kopie, f"Spec-Review-H R{i}", "opus-high", "TF2", "2026-12-02 10:00")
+        r = lauf("summarize-all", "--root", os.path.join(self.d, "leer"), "--repos", proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("1 Dateien, 4 Läufe", r.stdout)
+
+    def test_gleichstand_entscheidet_nach_urteilen_nicht_nach_mtime(self):  # R1-3 b
+        proj, repo, datei = self.repo_mit_datei("Spec-Review-H R1", "Spec-Review-H R2")
+        self.git("worktree", "add", "-q", os.path.join(proj, "app-tf2"), cwd=repo)  # neuer, ohne Urteile
+        os.remove(datei)
+        for rolle in ("Spec-Review-H R1", "Spec-Review-H R2"):
+            zeile_add(datei, rolle, "opus-high", "TF2", "2026-12-02 10:00", "--bwk", "0/1/0")
+        os.utime(datei, (1, 1))  # älteste mtime: darf nicht entscheiden
+        r = lauf("summarize-all", "--root", os.path.join(self.d, "leer"), "--repos", proj)
+        a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
+        self.assertIn("| 2 (20) |", a)
 
 
 if __name__ == "__main__":
