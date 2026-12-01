@@ -50,8 +50,9 @@ Dateien unter `<zustand>/dynamisch/` (der Zustandsordner heißt wie in `poc.py`:
   (`INIT_FELDER`). `<Ergebnis>` wie im Ergebnis-JSON; `replay.modell` ist optional und wird ignoriert (die Ausgabe nennt immer „Claude Sonnet 5.5“); `versuche` 1 bis 3,
   `gefolgt` 0 bis `versuche`; Gründe aus `NICHT_REPLAYBAR_GRUENDE` und `OHNE_ERGEBNIS_GRUENDE`; Befund-ID `S-[1-9][0-9]*`; höchstens 24 Einträge.
   `ergebnis_bauen(status)` baut daraus das Ergebnis-JSON (auch für `<auftrag-ordner>/replay/ergebnis.json`, „wie die Ausgabe von `warten`“).
-- Der Runner (Task 8b) nutzt von hier: `zustand_ordner`, `dynamisch_ordner`, `start_lesen`, `status_schreiben`, `status_lesen`, `ergebnis_bauen`, `herzschlag_pfad`, die
-  Dateinamen-Konstanten und `HINWEISE`. Er importiert dieses Modul als `replay` (beim Start über `--intern-laufen` ist das dasselbe Modul wie `__main__`).
+- Der Runner (`replay_runner.py`) nutzt von hier: `zustand_ordner`, `dynamisch_ordner`, `start_lesen`, `status_schreiben`, `ergebnis_schreiben`, `herzschlag_pfad`, die
+  Dateinamen-Konstanten, `MODELL_ANZEIGE`, `VERSUCHE_MAX` und `INIT_FELDER`. Er importiert dieses Modul als `replay` (beim Start über `--intern-laufen` ist das dasselbe Modul
+  wie `__main__`).
 """
 from __future__ import annotations
 
@@ -321,6 +322,14 @@ def ergebnis_bauen(status: dict) -> dict:
             hinweise.append(HINWEIS_KEIN_MITSCHNITT.format(befund=e["befund"]))
     return {"modell": MODELL_ANZEIGE, "ergebnisse": status["ergebnisse"], "hinweise": hinweise, "statistik": status["statistik"],
             "tokens_replay": status["tokens_replay"]}
+
+
+def ergebnis_schreiben(auftrag: str, status: dict) -> None:
+    """`<auftrag-ordner>/replay/ergebnis.json` (dieselbe Ausgabe wie `warten`, aus einem geprüften Status) atomar schreiben; der Auftrag-Ordner ist der Ordner der
+    Auftragsdatei (realpath). `OSError` bei Dateifehlern."""
+    ordner = os.path.join(os.path.dirname(os.path.realpath(auftrag)), "replay")
+    os.makedirs(ordner, 0o700, exist_ok=True)
+    _atomar_schreiben(os.path.join(ordner, "ergebnis.json"), ergebnis_bauen(status))
 
 
 # ------------------------------------------------------------------------------------ Einzelinstanz-Sperre

@@ -4,8 +4,8 @@ kein echtes claude, kein Modell.
 Aufruf: python3 -m pytest security-audit/scripts/test_replay.py -q
 Jeder Test ruft `python -I replay.py` als Kindprozess auf (Fixture `replay_lauf` aus `testhilfe_replay.py`, aufbauend auf `replay_umgebung`):
 `PATH=<stub-ordner>:/usr/bin:/bin`, eigenes HOME/TMPDIR/`SECURITY_AUDIT_AUSGABE`; `claude` ist der Stub `testhilfe_claude_stub.py` (nur `auth status` wird hier
-gebraucht). Die Runner-Schleife steht in `replay_runner.py` (Task 8b); bis dahin läuft dort ein Platzhalter, der Testschalter liest
-(`SECURITY_AUDIT_REPLAY_TEST_ABSTURZ=1`: endet sofort per `os._exit(1)`, `SECURITY_AUDIT_REPLAY_TEST_HAENGEN=1`: bleibt am Leben bis zum Beenden).
+gebraucht, und ein Stub, der nach der Anfrage hängt, wo ein laufender Runner gebraucht wird: `Lauf.haengender_stub()`). Die Runner-Schleife steht in `replay_runner.py`
+und hat ihre Tests in `test_replay_runner.py`; hier gilt ihr Testschalter `SECURITY_AUDIT_REPLAY_TEST_ABSTURZ=1` (endet sofort per `os._exit(1)`).
 Sicherheitsregeln (Vorfall 2026-11-10): Kein Test sendet ein Signal. Einen laufenden Runner beendet der Teardown ausschließlich über `replay.py stoppen`;
 PIDs aus Dateien werden nur mit `ps` beobachtet.
 """
@@ -160,8 +160,9 @@ def test_zweites_starten_exit1(replay_lauf):
 def test_runner_haelt_sperre(replay_lauf):
     """Review Focus 1 (R2-W2): Nach `starten` hält der Runner `runner.lock` (der Deskriptor ging per `pass_fds` an ihn, `starten` schloss seinen eigenen, ohne ihn
     mit `LOCK_UN` für alle freizugeben): `flock(LOCK_EX|LOCK_NB)` des Tests scheitert, obwohl `starten` längst beendet ist. Nach `stoppen` ist die Sperre frei:
-    kein anderer Prozess hat sie geerbt und behalten. (Bis Task 8b hält der Platzhalter des Runners per Testschalter an; 8b stellt den Test auf einen hängenden Stub um.)"""
-    r = replay_lauf.starten(SECURITY_AUDIT_REPLAY_TEST_HAENGEN="1")
+    kein anderer Prozess hat sie geerbt und behalten (ein hängender Stub hält den Runner am Leben)."""
+    replay_lauf.haengender_stub()
+    r = replay_lauf.starten()
     assert r.returncode == 0, r
     assert json.loads(r.stdout) == {"gestartet": True, "befunde": 1}
     runner = prozess.pid_datei_lesen(datei(replay_lauf, "runner.pid"))
@@ -181,10 +182,11 @@ def test_runner_haelt_sperre(replay_lauf):
 
 def test_starten_raeumt_alten_status(replay_lauf):
     """Ein zweites `starten` desselben Laufs räumt den Status des ersten weg: Bliebe ein alter Endstatus `fertig` liegen, lieferte `warten` sofort Exit 0 mit den
-    alten Ergebnissen, obwohl der neue Runner noch arbeitet; erwartet Exit 5 `laeuft`. (Der Runner hängt über den Testschalter, bis der Teardown ihn beendet.)"""
+    alten Ergebnissen, obwohl der neue Runner noch arbeitet; erwartet Exit 5 `laeuft`. (Der Runner hängt am Stub, bis der Teardown ihn beendet.)"""
     status_schreiben(replay_lauf, ENDE_FERTIG)
+    replay_lauf.haengender_stub()
 
-    r = replay_lauf.starten(SECURITY_AUDIT_REPLAY_TEST_HAENGEN="1")
+    r = replay_lauf.starten()
 
     assert r.returncode == 0, r
     assert not os.path.exists(datei(replay_lauf, STATUS))
@@ -217,7 +219,8 @@ def test_warten_toter_runner_exit4(replay_lauf):
 def test_warten_beruehrt_herzschlag(replay_lauf):
     """`warten` hält die Datei `herzschlag` frisch; ohne das beendete sich der Runner nach 15 min ohne Aufsicht mitten in der Arbeit (und `warten` auf einen
     laufenden Runner ist Exit 5 `laeuft`, nicht Exit 4)."""
-    r = replay_lauf.starten(SECURITY_AUDIT_REPLAY_TEST_HAENGEN="1")
+    replay_lauf.haengender_stub()
+    r = replay_lauf.starten()
     assert r.returncode == 0, r
     schlag = datei(replay_lauf, "herzschlag")
     alt = time.time() - 3600

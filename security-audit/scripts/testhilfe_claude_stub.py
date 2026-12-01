@@ -27,6 +27,8 @@ Umgebung (vom Test gesetzt, geht durch die Bereinigung des Kindes):
     erbt er stdout, bleibt der Strom offen), `{"fuellen": {"anzahl": n, "bytes": b}}` (n `assistant`-Zeilen mit je b Bytes Text),
     `{"beenden": code}` (sofort mit diesem Exit-Code, ohne weitere Zeilen).
   - `exit`: Exit-Code am Ende (Standard 0).
+  - `folge`: Liste von Szenario-Objekten für Läufe mit mehreren Versuchen (Runner-Tests): Der n-te Start als Modell-CLI (n ab 0, gezählt an den `start`-Ereignissen des
+    Protokolls ohne `auth status`) nimmt `folge[min(n, len(folge) - 1)]` und legt es über die übrigen Schlüssel (ersetzt sie, keine tiefe Mischung).
   - `auth`, `auth_ohne`, `auth_exit`, `auth_roh`: Antwort auf `claude auth status --json` (der Stub erkennt `argv == ["auth", "status", ...]`, protokolliert wie
     sonst `start` und beantwortet nur das): Standard ein Abo-Login (`loggedIn: true`, `authMethod: claude.ai`, `apiProvider: firstParty`, `subscriptionType:
     team`, dazu E-Mail und Organisation als „persönliche Felder“, die nie in einer Ausgabe von `replay.py` stehen dürfen); `auth` überschreibt Felder,
@@ -177,12 +179,25 @@ def _auth(szenario):
     return szenario.get("auth_exit", 0)
 
 
+def _versuch_nr():
+    """Zahl der bisherigen Starts als Modell-CLI laut Protokoll (ohne `auth status`)."""
+    pfad = os.environ.get("REPLAY_STUB_PROTOKOLL")
+    try:
+        with open(pfad, encoding="utf-8") as f:
+            return sum(1 for z in f if z.strip() and json.loads(z)["ereignis"] == "start" and json.loads(z)["argv"][:2] != ["auth", "status"])
+    except (OSError, TypeError):
+        return 0
+
+
 def _optionen(argv):
     return {a: argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("--mcp-config", "--system-prompt-file")}
 
 
 def main(argv):
     szenario = json.loads(os.environ.get("REPLAY_STUB_SZENARIO") or "{}")
+    if "folge" in szenario and argv[:2] != ["auth", "status"]:
+        folge = szenario.pop("folge")
+        szenario.update(folge[min(_versuch_nr(), len(folge) - 1)])
     _protokoll("start", pid=os.getpid(), argv=argv, cwd=os.getcwd(), env=dict(os.environ))
     if argv[:2] == ["auth", "status"]:
         return _auth(szenario)

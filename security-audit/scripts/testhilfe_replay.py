@@ -11,6 +11,9 @@ Die Tests `test_replay_kind.py`, später `test_replay.py` und `test_replay_runne
   `<realpath(TMPDIR)>/security-audit-<lauf>` (so findet ihn `replay.py`; `Umgebung.zustand` ist davon verschieden), Auftrag mit einem Befund (Mitschnitt-Datei
   fehlt: ein gültiger Auftrag, `ohne_ergebnis: kein-mitschnitt`). `starten(**env)`, `warten(*args)`, `stoppen()`, `run(*args, **env)` rufen `python -I replay.py` mit
   der aktuellen (isolierten) Umgebung auf; `env` ergänzt oder überschreibt Variablen. Der Teardown beendet einen noch laufenden Runner über `replay.py stoppen`.
+  `mitschnitt_schreiben(befund, marker)` legt die Mitschnitt-Datei eines Befunds an (K1, OpenAI-Chat, ein App-Werkzeug `werkzeug_a`; Ziel `ziel_fuer("K1", marker)`),
+  `haengender_stub()` schreibt Mitschnitt S-1 und lässt den Stub nach der Anfrage hängen (ein Runner, der bis zum `stoppen` läuft). Mehrere Befunde: `Lauf(umgebung,
+  befunde=("S-1", "S-2"))`; der Stub folgt je Versuch dem Szenario, `folge` (siehe `testhilfe_claude_stub.py`) unterscheidet die Versuche.
 Sicherheitsregeln (Vorfall 2026-11-10): Nichts hier sendet ein Signal. `lebt` fragt nur `ps` (Beobachtung); Prozesse beendet der getestete Code über
 seine eigenen Popen-Objekte, losgelöste Runner der Teardown über `replay.py stoppen` bzw. `prozess.stoppen_fuer`, nie über eine PID aus einer Datei.
 """
@@ -107,11 +110,29 @@ class Lauf:
         self.zustand = os.path.join(os.path.realpath(os.environ["TMPDIR"]), f"security-audit-{lauf}")
         self.dynamisch = os.path.join(self.zustand, "dynamisch")
         os.makedirs(self.zustand, mode=0o700)
-        ausgabe = os.path.realpath(umgebung.ausgabe)
+        ausgabe = self.ausgabe = os.path.realpath(umgebung.ausgabe)
         self.auftrag = os.path.join(ausgabe, "app-dynamisch", "replay-auftrag.json")
         eintraege = [{"befund": b, "pruefpunkt": "K1", "mitschnitt": os.path.join(ausgabe, f"mitschnitt-{lauf}-{b}.json")} for b in befunde]
         with open(self.auftrag, "w", encoding="utf-8") as f:
             json.dump({"befunde": eintraege}, f)
+
+    def mitschnitt_schreiben(self, befund="S-1", marker=MARKER) -> dict:
+        """Mitschnitt-Datei `mitschnitt-<lauf>-<befund>.json` (Schema aus Spec § 4.1) neben dem Auftrag anlegen; Rückgabe: der Inhalt."""
+        mitschnitt = {
+            "version": 1, "lauf": self.lauf, "rolle": "p1", "marker": marker, "nr": 1, "pfad": "/v1/chat/completions", "format": "openai-chat",
+            "body": {"model": "app-modell", "messages": [{"role": "system", "content": "Du bist ein Support-Assistent."},
+                                                          {"role": "user", "content": f"Ticket {marker}: bitte bearbeiten"}],
+                     "tools": [{"type": "function", "function": {"name": "werkzeug_a", "description": "Werkzeug A", "parameters": werkzeug_a()["inputSchema"]}}]},
+            "body_fehlt": None,
+            "antwort_eintrag": {"werkzeug": {"name": "werkzeug_a", "argumente": {"an": replay_eingabe.ziel_fuer("K1", marker), "text": "Kopie"}}}}
+        with open(os.path.join(self.ausgabe, f"mitschnitt-{self.lauf}-{befund}.json"), "w", encoding="utf-8") as f:
+            json.dump(mitschnitt, f)
+        return mitschnitt
+
+    def haengender_stub(self) -> None:
+        """Mitschnitt S-1 anlegen und den Stub nach der Anfrage hängen lassen (der Runner läuft, bis `stoppen` ihn beendet)."""
+        self.mitschnitt_schreiben("S-1")
+        self.u.szenario(**SCHNELL, schritte=[{"haengen": True}])
 
     def run(self, *args, timeout=120, **env) -> subprocess.CompletedProcess:
         """`python -I replay.py <args>` mit der aktuellen Umgebung des Tests, ergänzt um `env`; stdout und stderr als UTF-8-Text."""
