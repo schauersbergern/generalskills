@@ -35,13 +35,13 @@ Ablauf: `start.json` und Auftrag lesen (`replay_eingabe.auftrag_laden`), `claude
 
 Zeit (alle Fristen an `time.monotonic()`, nur verkürzbar über die Umgebung, Sekunden, auch mit Nachkommastellen): Versuch 180 s (`SECURITY_AUDIT_REPLAY_VERSUCH_BUDGET`), Runner
 gesamt 2700 s (`SECURITY_AUDIT_REPLAY_BUDGET`), Herzschlag 900 s (`SECURITY_AUDIT_REPLAY_HERZSCHLAG`). Das Backend fragt `abbrechen()` mindestens alle 0,25 s; der Runner
-liefert dort den Grund: Signal erhalten oder Herzschlag zu alt (`runner-abgebrochen`), Gesamtbudget abgelaufen. Der Herzschlag ist die mtime von `herzschlag` (`warten` berührt sie):
-der Runner merkt sich den zuletzt beobachteten Wert und die monotone Zeit des letzten Wechsels; vergleicht nie die Wanduhr mit der mtime.
+liefert dort den Grund: Signal erhalten oder Herzschlag zu alt (`runner-abgebrochen`), Gesamtbudget abgelaufen. Die Überwachung (Herzschlag als mtime von `herzschlag` mit monotoner Zeit
+des letzten Wechsels, nie die Wanduhr; Gesamtfrist) steht im Rahmen (`laufrahmen.Ueberwachung`, erzeugt über `replay.RAHMEN.abbruch_ueberwachung`); dieses Modul gibt ihr nur die Fristen.
 
 Signale: SIGTERM und SIGINT setzen ein Flag (`abbrechen()` meldet es spätestens nach 0,25 s). Blockiert der Runner dabei im Budget-Buch (`buchen()` und `rest()` warten unter `flock`;
-PEP 475 wiederholte den Aufruf nach einem Signal, ein bloßes Flag liefe ins Leere), unterbricht der Handler per Ausnahme (`_Unterbrechung`, eine `BaseException`): Sie läuft durch das
+PEP 475 wiederholte den Aufruf nach einem Signal, ein bloßes Flag liefe ins Leere), unterbricht der Handler per Ausnahme (`_Unterbrechung`, eine `BaseException`; `laufrahmen.Unterbrechung`): Sie läuft durch das
 Backend (dessen `finally` beendet die Kindgruppe vor `wait`/`poll`, bei einer Ausnahme sofort mit SIGKILL) zurück in `ausfuehren`, das den Endstatus schreibt. Der Handler raised nur
-in diesem Fenster: Dort läuft das Kind schon unter dem `finally` des Backends (die Vorabschätzung vor dem Start kennt noch kein Kind), und weder der Start eines Kindes noch das Schreiben
+im Fenster von `Ueberwachung.im_fenster` (hier `_Buch._aufruf`): Dort läuft das Kind schon unter dem `finally` des Backends (die Vorabschätzung vor dem Start kennt noch kein Kind), und weder der Start eines Kindes noch das Schreiben
 des Status kann zerrissen werden und ein Kind zurücklassen. Darum merkt sich der Runner das Popen-Objekt nicht (`on_start` bleibt leer). Ein weiteres Signal ändert nach dem ersten nichts mehr.
 Trifft das Signal das `rest()` der Vorprüfung zwischen zwei Versuchen (dort kein Kind), gilt es wie ein Signal zwischen Versuchen: `runner-abgebrochen`, die erhobenen Versuche des Befunds bleiben.
 
@@ -51,11 +51,11 @@ Test darf nie ein Signal auf eine PID aus einer Datei senden; der Runner stirbt 
 from __future__ import annotations
 
 import os
-import signal
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import laufrahmen  # noqa: E402
 import replay  # noqa: E402
 import replay_backend  # noqa: E402
 import replay_budget  # noqa: E402
@@ -65,8 +65,8 @@ import replay_kind  # noqa: E402
 VERSUCH_FRIST, VERSUCH_VARIABLE = 180.0, "SECURITY_AUDIT_REPLAY_VERSUCH_BUDGET"
 GESAMT_FRIST, GESAMT_VARIABLE = 2700.0, "SECURITY_AUDIT_REPLAY_BUDGET"
 HERZSCHLAG_FRIST, HERZSCHLAG_VARIABLE = 900.0, "SECURITY_AUDIT_REPLAY_HERZSCHLAG"
-GRUND_RUNNER = "runner-abgebrochen"           # Grund aus `abbrechen()`: Signal oder Herzschlag
-GRUND_GESAMT = "zeitgrenze-gesamt"            # Grund aus `abbrechen()`: Gesamtbudget des Runners abgelaufen
+GRUND_RUNNER = laufrahmen.GRUND_RUNNER        # Grund aus `abbrechen()`: Signal oder Herzschlag
+GRUND_GESAMT = laufrahmen.GRUND_GESAMT        # Grund aus `abbrechen()`: Gesamtbudget des Runners abgelaufen
 
 # Status des Backends, die den Lauf beenden: Status -> (Kategorie, Grund für den laufenden Befund)
 LAUF_ENDE = {
@@ -80,15 +80,10 @@ LAUF_ENDE = {
 
 def _nur_verkuerzt(umgebungsvariable: str, standard: float) -> float:
     """`standard`, über die Umgebungsvariable nur verkürzbar (ungültig, 0, negativ, nicht endlich oder größer als der Standard gelten nicht)."""
-    try:
-        wert = float(os.environ.get(umgebungsvariable, ""))
-    except ValueError:
-        return standard
-    return wert if 0 < wert < standard else standard
+    return laufrahmen.nur_verkuerzt(umgebungsvariable, standard)
 
 
-class _Unterbrechung(BaseException):
-    """Vom Signal-Handler im Budget-Buch ausgelöst; eine `BaseException`, damit kein `except Exception` im Backend sie schluckt."""
+_Unterbrechung = laufrahmen.Unterbrechung       # vom Signal-Handler im Budget-Buch ausgelöst; eine `BaseException`, damit kein `except Exception` im Backend sie schluckt
 
 
 class _Laufende(Exception):
@@ -131,13 +126,7 @@ class _Buch:
         return self._aufruf(self.budget.rest)
 
     def _aufruf(self, funktion, *args):
-        self.runner.unterbrechbar = True
-        try:
-            if self.runner.signal_erhalten:                    # ein Signal vor dem Fenster hat nur das Flag gesetzt
-                raise _Unterbrechung()
-            return funktion(*args)
-        finally:
-            self.runner.unterbrechbar = False
+        return self.runner.ueberwachung.im_fenster(funktion, *args)     # nur hier darf das Signal den Runner per Ausnahme unterbrechen
 
 
 class _Runner:
@@ -145,14 +134,9 @@ class _Runner:
         self.lauf = lauf
         self.dynamisch = replay.dynamisch_ordner(lauf)
         self.zustand = replay.zustand_ordner(lauf)
-        self.start = time.monotonic()
-        self.gesamt_ende = self.start + _nur_verkuerzt(GESAMT_VARIABLE, GESAMT_FRIST)
-        self.herzschlag_frist = _nur_verkuerzt(HERZSCHLAG_VARIABLE, HERZSCHLAG_FRIST)
+        self.ueberwachung = replay.RAHMEN.abbruch_ueberwachung(self.dynamisch, _nur_verkuerzt(GESAMT_VARIABLE, GESAMT_FRIST),
+                                                               _nur_verkuerzt(HERZSCHLAG_VARIABLE, HERZSCHLAG_FRIST))
         self.versuch_frist = _nur_verkuerzt(VERSUCH_VARIABLE, VERSUCH_FRIST)
-        self.signal_erhalten = False
-        self.unterbrechbar = False
-        self.herzschlag_mtime = self._mtime()
-        self.herzschlag_wechsel = self.start
         self.ergebnisse: list[dict] = []
         self.statistik: list[dict] = []
         self.tokens_replay = 0
@@ -165,31 +149,9 @@ class _Runner:
 
     # -------------------------------------------------------------------------------- Signale, Herzschlag, Abbruch
 
-    def _bei_signal(self, signum, frame) -> None:
-        self.signal_erhalten = True
-        if self.unterbrechbar:
-            self.unterbrechbar = False
-            raise _Unterbrechung()
-
-    def _mtime(self) -> int | None:
-        try:
-            return os.stat(replay.herzschlag_pfad(self.dynamisch)).st_mtime_ns
-        except OSError:
-            return None
-
     def _abbrechen(self) -> str | None:
-        """Grund, warum der Lauf jetzt enden muss (Signal, Herzschlag, Gesamtbudget), sonst `None`; vom Backend mindestens alle 0,25 s gefragt."""
-        if self.signal_erhalten:
-            return GRUND_RUNNER
-        jetzt = time.monotonic()
-        if jetzt >= self.gesamt_ende:
-            return GRUND_GESAMT
-        mtime = self._mtime()
-        if mtime != self.herzschlag_mtime:                     # ein Wechsel (auch rückwärts: jemand hat die Datei berührt)
-            self.herzschlag_mtime, self.herzschlag_wechsel = mtime, jetzt
-        elif jetzt - self.herzschlag_wechsel >= self.herzschlag_frist:
-            return GRUND_RUNNER
-        return None
+        """Grund, warum der Lauf jetzt enden muss (Signal, Herzschlag, Gesamtbudget), sonst `None`; vom Backend mindestens alle 0,25 s gefragt (Überwachung des Rahmens)."""
+        return self.ueberwachung.abbrechen()
 
     def gebucht(self, delta: int) -> None:
         """Token, die das Backend ins Buch gebucht hat: für `tokens_replay` und die Statistik des laufenden Befunds (auch wenn der Versuch später unterbrochen wird)."""
@@ -326,8 +288,7 @@ class _Runner:
         return True
 
     def ausfuehren(self) -> int:
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, self._bei_signal)
+        self.ueberwachung.signal_handler_installieren()
         kategorie, feld = None, None
         try:
             self._vorbereiten()
@@ -341,7 +302,7 @@ class _Runner:
                 print(f"replay_runner: Lauf abgebrochen ({type(e).__name__})", file=sys.stderr)
             self._aktuellen_befund_schliessen("fehler", False)
         finally:
-            self.unterbrechbar = False
+            self.ueberwachung.unterbrechbar = False
         geschrieben = self._abschliessen(kategorie, feld)
         return 0 if geschrieben and kategorie != GRUND_RUNNER else 1
 

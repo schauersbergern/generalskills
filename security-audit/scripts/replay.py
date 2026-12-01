@@ -35,11 +35,10 @@ Ergebnis-JSON (eine Zeile, UTF-8): `{"modell": "Claude Sonnet 5.5", "ergebnisse"
 Kategorie steht zuerst in `hinweise`, danach je ein Hinweis für jeden Befund mit `ohne_ergebnis` `zeitgrenze`, `fehler` oder `kein-mitschnitt` (die übrigen Gründe
 `abo-limit`, `token-budget`, `init-pruefung` und `nicht-angemeldet` beenden den ganzen Lauf und stehen im Hinweis der Kategorie).
 
-Einzelinstanz (Review Focus 1): `<zustand>/dynamisch/runner.lock`. `starten` nimmt `flock(LOCK_EX | LOCK_NB)` (Sperre schon gehalten: Exit 1), vererbt den Deskriptor per
-`pass_fds` an den Runner und schließt seinen eigenen nach dem Start; nie `LOCK_UN` (es gäbe die Sperre auch für den Runner frei: beide teilen die Dateibeschreibung). Der
-Runner hält die Sperre bis zu seinem Ende; `--intern-laufen` verweigert den Start, wenn niemand sie hält. Die Sperre ist zugleich der Lebensbeweis des Runners für `warten`
-(sie ist frei, sobald der Prozess endet, auch als Zombie oder nach `SIGKILL`; die PID-Datei dient nur `stoppen`): `warten` prüft sie zuerst, liest danach den Status; ein
-Runner, der seinen Endstatus schreibt und endet, wird so nie als abgebrochen gemeldet.
+Prozessrahmen: Sperre, PID-Datei, losgelöster Start, `warten`-Schleife, Status-I/O, Signal-, Herzschlag- und Gesamtfrist-Überwachung des Runners stehen in `laufrahmen.py` (dort die
+Moduldoku mit den Härtungen); dieses Modul stellt ihn als `RAHMEN` (Ordner `dynamisch`) bereit und behält seine bisherigen Namen als dünne Hüllen und Re-Exporte, die zur Laufzeit
+nachschlagen (die Tests patchen `replay._sperre_gehalten` und rufen `replay.cmd_warten`). Einzelinstanz (Review Focus 1): `<zustand>/dynamisch/runner.lock`; `starten` nimmt `flock(LOCK_EX | LOCK_NB)`
+(schon gehalten: Exit 1 `laeuft-bereits`) und vererbt den Deskriptor per `pass_fds` an den Runner; die Sperre ist zugleich der Lebensbeweis des Runners für `warten`.
 
 Dateien unter `<zustand>/dynamisch/` (der Zustandsordner heißt wie in `poc.py`: `<realpath(tmp)>/security-audit-<lauf>`):
 - `runner.lock`, `runner.pid` (`prozess.pid_datei_schreiben`, Befehl `replay`), `runner.log`, `herzschlag` (mtime: `starten` und `warten` berühren sie; der Runner misst
@@ -59,36 +58,30 @@ Dateien unter `<zustand>/dynamisch/` (der Zustandsordner heißt wie in `poc.py`:
 from __future__ import annotations
 
 import argparse
-import fcntl
-import json
+import contextlib
 import os
-import re
-import stat
-import subprocess
 import sys
-import tempfile
-import time
 
 SKRIPT = os.path.abspath(__file__)                 # vor dem `chdir` festhalten: ein relativer Aufruf liefe danach ins Leere
 sys.path.insert(0, os.path.dirname(SKRIPT))
-import prozess  # noqa: E402
+import laufrahmen  # noqa: E402
 import replay_backend  # noqa: E402
 import replay_budget  # noqa: E402
 import replay_eingabe  # noqa: E402
 
-LAUF_RE = re.compile(r"[0-9a-f]{8}")
+LAUF_RE = laufrahmen.LAUF_RE
 BEFUND_RE = replay_eingabe.BEFUND_RE
 MODELL_ANZEIGE = "Claude Sonnet 5.5"
 WARTEN_MAX = 540                                   # Sekunden; die Bash-Zeitgrenze der Hauptsession ist 600
-HERZSCHLAG_ABSTAND = 30.0                          # `warten` berührt `herzschlag` mindestens so oft (Frist des Runners 900 s)
-POLL = 0.25
-STATUS_MAX = 1024 * 1024
+HERZSCHLAG_ABSTAND = laufrahmen.HERZSCHLAG_ABSTAND  # `warten` berührt `herzschlag` mindestens so oft (Frist des Runners 900 s)
+POLL = laufrahmen.POLL
+STATUS_MAX = laufrahmen.STATUS_MAX
 VERSUCHE_MAX = 3
 EINTRAEGE_MAX = replay_eingabe.BEFUNDE_MAX
-SPERR_DATEI, PID_DATEI, LOG_DATEI, HERZSCHLAG_DATEI = "runner.lock", "runner.pid", "runner.log", "herzschlag"
-START_DATEI, STATUS_DATEI = "start.json", "replay-status.json"
+SPERR_DATEI, PID_DATEI, LOG_DATEI, HERZSCHLAG_DATEI = laufrahmen.SPERR_DATEI, laufrahmen.PID_DATEI, laufrahmen.LOG_DATEI, laufrahmen.HERZSCHLAG_DATEI
+START_DATEI, STATUS_DATEI = laufrahmen.START_DATEI, "replay-status.json"
 
-ZUSTAENDE = ("laeuft", "fertig", "abgebrochen")
+ZUSTAENDE = laufrahmen.ZUSTAENDE
 ABBRUCH_KATEGORIEN = ("abo-limit", "token-budget", "init-pruefung", "nicht-angemeldet", "zeitgrenze", "runner-abgebrochen")
 INIT_FELDER = ("tools", "mcp_servers", "plugins", "skills", "slash_commands", "hooks", "apiKeySource", "model", "memory_paths", "permissions", "subtype")
 NICHT_REPLAYBAR_GRUENDE = ("mehrere-runden", "format", "zu-gross", "kein-json", "werkzeug-fehlt", "ziel-fehlt", "inhalt")
@@ -113,25 +106,33 @@ LEERER_STATUS = {"version": 1, "zustand": "laeuft", "kategorie": None, "feld": N
 
 # ------------------------------------------------------------------------------------ Meldungen und Abbruch
 
-class _Abbruch(Exception):
-    """Ende mit Exit-Code: `kategorie` und `hinweis` gehen auf stdout, `meldung` (ohne Werte) auf stderr."""
-
-    def __init__(self, code: int, kategorie: str, hinweis: str | None = None, meldung: str | None = None):
-        super().__init__(kategorie)
-        self.code, self.kategorie, self.hinweis, self.meldung = code, kategorie, hinweis, meldung
+_Abbruch = laufrahmen.Abbruch                      # dieselbe Klasse wie im Rahmen: Ende mit Exit-Code, `kategorie` und `hinweis` auf stdout, `meldung` (ohne Werte) auf stderr
 
 
 def _melden(e: _Abbruch) -> int:
-    print(f"kategorie: {e.kategorie}")
-    if e.hinweis:
-        print(f"hinweis: {e.hinweis}")
-    if e.meldung:
-        print(f"replay.py: {e.meldung}", file=sys.stderr)
-    return e.code
+    return laufrahmen.melden(e, "replay.py")
 
 
 def _ausgeben(daten: dict) -> None:
-    print(json.dumps(daten, ensure_ascii=False))
+    laufrahmen.ausgeben(daten)
+
+
+@contextlib.contextmanager
+def _als_abbruch():
+    """Hülle um Aufrufe des Rahmens: übersetzt `RahmenFehler` in `_Abbruch`. Exit-Code und Kategorie wählt dieses CLI (Moduldoku); die Kategorien stehen wörtlich hier,
+    `test_skill_text.py` liest sie aus dem Quelltext."""
+    try:
+        yield
+    except laufrahmen.RahmenFehler as e:
+        if e.grund == "lauf":
+            raise _Abbruch(2, "lauf", meldung=e.meldung) from None
+        if e.grund == "laeuft-bereits":
+            raise _Abbruch(1, "laeuft-bereits", meldung=e.meldung) from None
+        if e.grund == "kein-runner":
+            raise _Abbruch(2, "kein-runner", meldung=e.meldung) from None
+        if e.grund == "stoppen-fehlgeschlagen":
+            raise _Abbruch(1, "stoppen-fehlgeschlagen", meldung=e.meldung) from None
+        raise _Abbruch(1, "intern", meldung=e.meldung) from None
 
 
 class _Parser(argparse.ArgumentParser):
@@ -159,66 +160,34 @@ def _sekunden_typ(text: str) -> int:
 
 def zustand_ordner(lauf: str) -> str:
     """`<realpath(tmp)>/security-audit-<lauf>` wie `poc.zustand_ordner`; `ValueError` bei ungültiger Lauf-ID."""
-    if not isinstance(lauf, str) or not LAUF_RE.fullmatch(lauf):
-        raise ValueError("ungültige Lauf-ID")
-    basis = os.path.realpath(tempfile.gettempdir())
-    pfad = os.path.join(basis, f"security-audit-{lauf}")
-    if os.path.commonpath([basis, pfad]) != basis or os.path.dirname(pfad) != basis:
-        raise ValueError("Zustandsordner liegt nicht unter dem Temp-Ordner")
-    return pfad
+    return laufrahmen.zustand_ordner(lauf)
 
 
 def dynamisch_ordner(lauf: str) -> str:
-    return os.path.join(zustand_ordner(lauf), "dynamisch")
+    return RAHMEN.ordner(lauf)
 
 
 def herzschlag_pfad(dynamisch: str) -> str:
-    return os.path.join(dynamisch, HERZSCHLAG_DATEI)
+    return RAHMEN.herzschlag_pfad(dynamisch)
 
 
 def herzschlag_beruehren(dynamisch: str) -> None:
     """`herzschlag` anlegen, falls nötig, und seine mtime auf jetzt setzen."""
-    fd = os.open(herzschlag_pfad(dynamisch), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        os.utime(fd)
-    finally:
-        os.close(fd)
+    RAHMEN.herzschlag_beruehren(dynamisch)
 
 
 def _atomar_schreiben(pfad: str, daten: dict) -> None:
     """JSON atomar schreiben (Temp-Datei im selben Ordner, `fsync`, `os.replace`), Modus 0600."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(pfad)), prefix=".tmp-replay-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(daten, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, pfad)
-    except BaseException:
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
-        raise
+    laufrahmen.atomar_schreiben(pfad, daten, ".tmp-replay-")
 
 
 def _klein_lesen(pfad: str, maximum: int) -> bytes | None:
     """Inhalt einer kleinen regulären Datei ohne Symlink und ohne auf ein FIFO zu warten; `None`, wenn sie fehlt, irregulär oder zu groß ist."""
-    try:
-        fd = os.open(pfad, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        roh = os.read(fd, maximum + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    return roh if len(roh) <= maximum else None
+    return laufrahmen.klein_lesen(pfad, maximum)
 
 
 def _ganzzahl(wert: object, hoechstens: int | None = None) -> bool:
-    return type(wert) is int and wert >= 0 and (hoechstens is None or wert <= hoechstens)
+    return laufrahmen.ganzzahl(wert, hoechstens)
 
 
 def _ergebnis_pruefen(e: object) -> dict | None:
@@ -272,38 +241,22 @@ def status_pruefen(daten: object) -> dict | None:
 
 def status_schreiben(dynamisch: str, status: dict) -> None:
     """`replay-status.json` atomar schreiben; `ValueError`, wenn `status` nicht zum Schema passt (ein Fehler des Runners soll nicht erst `warten` überraschen)."""
-    if status_pruefen(status) is None:
-        raise ValueError("Status passt nicht zum Schema")
-    _atomar_schreiben(os.path.join(dynamisch, STATUS_DATEI), status)
+    RAHMEN.status_schreiben(dynamisch, status)
 
 
 def status_lesen(dynamisch: str) -> dict | None:
     """Geprüfter Status (siehe `status_pruefen`) oder `None`, wenn die Datei fehlt oder nicht passt."""
-    roh = _klein_lesen(os.path.join(dynamisch, STATUS_DATEI), STATUS_MAX)
-    if roh is None:
-        return None
-    try:
-        return status_pruefen(json.loads(roh.decode("utf-8")))
-    except (ValueError, RecursionError):
-        return None
+    return RAHMEN.status_lesen(dynamisch)
 
 
 def start_lesen(dynamisch: str) -> dict:
     """`{"lauf", "auftrag", "repo"}` aus `start.json` (geschrieben von `starten`); `ValueError`, wenn sie fehlt oder nicht passt."""
-    roh = _klein_lesen(os.path.join(dynamisch, START_DATEI), 64 * 1024)
-    try:
-        daten = json.loads(roh.decode("utf-8")) if roh is not None else None
-    except (ValueError, RecursionError):
-        daten = None
-    if not (isinstance(daten, dict) and daten.get("version") == 1 and isinstance(daten.get("lauf"), str) and LAUF_RE.fullmatch(daten["lauf"])
-            and all(isinstance(daten.get(k), str) and os.path.isabs(daten[k]) for k in ("auftrag", "repo"))):
-        raise ValueError("start.json fehlt oder ist ungültig")
-    return {"lauf": daten["lauf"], "auftrag": daten["auftrag"], "repo": daten["repo"]}
+    return RAHMEN.start_lesen(dynamisch)
 
 
 def hinweis_text(kategorie: str, feld: str | None = None) -> str:
     """Fester Hinweistext zu einer Kategorie (bei `init-pruefung` mit dem Feld)."""
-    return HINWEISE[kategorie].format(feld=feld) if kategorie == "init-pruefung" else HINWEISE[kategorie]
+    return RAHMEN.hinweis_text(kategorie, feld)
 
 
 def ergebnis_bauen(status: dict) -> dict:
@@ -328,72 +281,44 @@ def ergebnis_schreiben(auftrag: str, status: dict) -> None:
     _atomar_schreiben(os.path.join(ordner, "ergebnis.json"), ergebnis_bauen(status))
 
 
+# ------------------------------------------------------------------------------------ der Rahmen (Ordner `dynamisch`)
+
+# Die Funktionen des Rahmens schlagen zur Laufzeit im Modul nach (Lambdas): Patches auf `replay.status_pruefen`, `replay.ergebnis_bauen` und `replay._sperre_gehalten` greifen weiter.
+RAHMEN = laufrahmen.Rahmen("dynamisch", skript=SKRIPT, befehl="replay", status_datei=STATUS_DATEI, status_pruefen=lambda daten: status_pruefen(daten),
+                           ergebnis_bauen=lambda status: ergebnis_bauen(status), kategorien=ABBRUCH_KATEGORIEN, hinweise=HINWEISE, leerer_status=LEERER_STATUS,
+                           sperre_gehalten=lambda dynamisch: _sperre_gehalten(dynamisch))
+
+
 # ------------------------------------------------------------------------------------ Einzelinstanz-Sperre
 
 def _sperre_nehmen(dynamisch: str) -> int:
     """`runner.lock` nicht blockierend sperren; der Deskriptor bleibt offen (der Aufrufer schließt ihn, nie mit `LOCK_UN`). Exit 1, wenn schon gehalten."""
-    fd = os.open(os.path.join(dynamisch, SPERR_DATEI), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise _Abbruch(1, "laeuft-bereits", meldung="für diesen Lauf läuft schon ein Runner") from None
-    except BaseException:
-        os.close(fd)
-        raise
-    return fd
+    with _als_abbruch():
+        return RAHMEN.sperre_nehmen(dynamisch)
 
 
 def _sperre_gehalten(dynamisch: str) -> bool:
-    """Hält irgendein Prozess `runner.lock`? Eine eigene Dateibeschreibung versucht eine geteilte Sperre nicht blockierend (sie scheitert an der exklusiven des
-    Halters) und gibt sie beim Schließen wieder frei. Fehlt die Datei, hält sie niemand."""
-    try:
-        fd = os.open(os.path.join(dynamisch, SPERR_DATEI), os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    finally:
-        os.close(fd)
-    return False
+    """Hält irgendein Prozess `runner.lock`? (`laufrahmen.sperre_gehalten`; `warten` und `--intern-laufen` fragen über den Rahmen hierher zurück.)"""
+    return laufrahmen.sperre_gehalten(dynamisch)
 
 
 # ------------------------------------------------------------------------------------ starten
 
 def _dynamisch_betreten(lauf: str) -> str:
     """Der Ordner `<zustand>/dynamisch/` (wird bei Bedarf angelegt, 0700) wird Arbeitsverzeichnis, bevor irgendetwas anderes geschieht."""
-    zustand = zustand_ordner(lauf)
-    dynamisch = os.path.join(zustand, "dynamisch")
-    if not prozess.eigener_ordner(zustand):
-        raise _Abbruch(2, "lauf", meldung="Zustandsordner des Laufs fehlt oder ist unbrauchbar (poc.py neu)")
-    try:
-        os.mkdir(dynamisch, 0o700)
-    except FileExistsError:
-        pass
-    if not prozess.eigener_ordner(dynamisch):
-        raise _Abbruch(2, "lauf", meldung="Ordner dynamisch/ ist unbrauchbar")
-    os.chdir(dynamisch)
-    return dynamisch
+    with _als_abbruch():
+        return RAHMEN.ordner_betreten(lauf)
 
 
 def _kind_eines_frueheren_runners_beenden(dynamisch: str) -> None:
-    """Unter der Sperre läuft kein Runner mehr; ein `kind.pid`, das ein mit SIGKILL beendeter Runner hinterließ, gehört einem Kind, das noch Abo-Token verbraucht und in ein
-    `*.aufrufe.jsonl` schreiben kann, das der neue Runner gleich neu anlegt. Es wird vorher beendet (nur wenn PID und Startzeit stimmen, `prozess.beenden_wenn_eigen`); ließe
-    es sich nicht erkennen oder beenden, startet nichts (Exit 1 `intern`): Der neue Runner überschriebe sonst die einzige Spur."""
-    if prozess.beenden_wenn_eigen(os.path.join(dynamisch, "kind.pid"), gnade=prozess.KIND_GNADE) == "fehler":
-        raise _Abbruch(1, "intern", meldung="kind.pid eines früheren Runners nicht erkennbar oder das Kind ließ sich nicht beenden (poc.py aufraeumen oder von Hand prüfen)")
+    """Ein Kind, das ein früherer, abgebrochener Runner hinterließ (`kind.pid`), beenden; lässt es sich nicht erkennen oder beenden: Exit 1 `intern`."""
+    with _als_abbruch():
+        RAHMEN.kind_eines_frueheren_runners_beenden(dynamisch)
 
 
 def _zuruecksetzen(dynamisch: str) -> None:
     """Zustand eines früheren Starts entfernen (unter der Sperre: kein Runner lebt) und eine frische `herzschlag`-Datei anlegen."""
-    for name in (STATUS_DATEI, PID_DATEI, START_DATEI):
-        try:
-            os.unlink(os.path.join(dynamisch, name))
-        except FileNotFoundError:
-            pass
-    herzschlag_beruehren(dynamisch)
+    RAHMEN.zuruecksetzen(dynamisch)
 
 
 def _voraussetzungen(repo: str, zustand: str, dynamisch: str) -> None:
@@ -414,21 +339,8 @@ def _voraussetzungen(repo: str, zustand: str, dynamisch: str) -> None:
 
 def _runner_starten(lauf: str, dynamisch: str, sperre: int) -> None:
     """Runner losgelöst starten (der Deskriptor der Sperre geht per `pass_fds` an ihn) und `runner.pid` schreiben."""
-    env = dict(os.environ)
-    env["PWD"] = dynamisch
-    log = os.open(os.path.join(dynamisch, LOG_DATEI), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        proc = subprocess.Popen([sys.executable, "-I", SKRIPT, "--intern-laufen", lauf], stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=dynamisch,
-                                env=env, pass_fds=(sperre,), start_new_session=True, close_fds=True)
-    except OSError:
-        raise _Abbruch(1, "intern", meldung="Runner nicht startbar") from None
-    finally:
-        os.close(log)
-    try:
-        prozess.pid_datei_schreiben(os.path.join(dynamisch, PID_DATEI), proc.pid, "replay")
-    except OSError:
-        prozess.gruppe_beenden(proc.pid, proc=proc)
-        raise _Abbruch(1, "intern", meldung="runner.pid nicht schreibbar") from None
+    with _als_abbruch():
+        RAHMEN.runner_starten(lauf, dynamisch, sperre)
 
 
 def cmd_starten(a: argparse.Namespace) -> int:
@@ -442,15 +354,9 @@ def cmd_starten(a: argparse.Namespace) -> int:
         eintraege = replay_eingabe.auftrag_laden(a.auftrag, a.lauf)
     except replay_eingabe.AuftragFehler as e:
         raise _Abbruch(2, "auftrag", meldung=str(e)) from None
-    sperre = _sperre_nehmen(dynamisch)
-    try:
-        _kind_eines_frueheren_runners_beenden(dynamisch)
-        _zuruecksetzen(dynamisch)
-        _voraussetzungen(a.repo, os.path.dirname(dynamisch), dynamisch)
-        _atomar_schreiben(os.path.join(dynamisch, START_DATEI), {"version": 1, "lauf": a.lauf, "auftrag": a.auftrag, "repo": a.repo})
-        _runner_starten(a.lauf, dynamisch, sperre)
-    finally:
-        os.close(sperre)                           # nur schließen, nie `LOCK_UN`: der Runner hält dieselbe Sperre
+    with _als_abbruch():                           # Sperre, früheres Kind, Zurücksetzen, Vorprüfungen, `start.json`, Runner: die Schritte stehen im Rahmen
+        RAHMEN.starten(a.lauf, dynamisch, auftrag=a.auftrag, repo=a.repo,
+                       voraussetzungen=lambda: _voraussetzungen(a.repo, os.path.dirname(dynamisch), dynamisch))
     _ausgeben({"gestartet": True, "befunde": len(eintraege)})
     return 0
 
@@ -459,60 +365,36 @@ def cmd_starten(a: argparse.Namespace) -> int:
 
 def _vorzeitig(status: dict, kategorie: str) -> int:
     """Exit 4: Kategorie, fester Hinweis, danach das Ergebnis-JSON mit allem, was schon erhoben wurde."""
-    feld = status["feld"] if kategorie == "init-pruefung" else None
-    ergebnis = ergebnis_bauen({**status, "kategorie": kategorie, "feld": feld})
-    print(f"kategorie: {kategorie}")
-    print(f"hinweis: {hinweis_text(kategorie, feld)}")
-    _ausgeben(ergebnis)
-    return 4
+    return RAHMEN.vorzeitig(status, kategorie)
 
 
 def cmd_warten(a: argparse.Namespace) -> int:
-    dynamisch = dynamisch_ordner(a.lauf)
-    if not os.path.lexists(os.path.join(dynamisch, PID_DATEI)) and not os.path.lexists(os.path.join(dynamisch, STATUS_DATEI)):
-        raise _Abbruch(2, "kein-runner", meldung="für diesen Lauf wurde kein Runner gestartet")
-    ende = time.monotonic() + a.sekunden
-    letzter_schlag = None
-    while True:
-        jetzt = time.monotonic()
-        if letzter_schlag is None or jetzt - letzter_schlag >= HERZSCHLAG_ABSTAND:
-            herzschlag_beruehren(dynamisch)
-            letzter_schlag = jetzt
-        lebt = _sperre_gehalten(dynamisch)         # zuerst die Sperre, dann der Status: was der Runner vor seinem Ende schrieb, sieht der Leser sicher
-        status = status_lesen(dynamisch)
-        if status is not None and status["zustand"] == "fertig":
-            _ausgeben(ergebnis_bauen(status))
-            return 0
-        if status is not None and status["zustand"] == "abgebrochen":
-            return _vorzeitig(status, status["kategorie"])
-        if not lebt:
-            return _vorzeitig(status or LEERER_STATUS, "runner-abgebrochen")
-        if jetzt >= ende:
-            raise _Abbruch(5, "laeuft")
-        time.sleep(min(POLL, max(ende - jetzt, 0.0)))
+    with _als_abbruch():
+        code = RAHMEN.warten(dynamisch_ordner(a.lauf), a.sekunden)
+    if code == 5:
+        raise _Abbruch(5, "laeuft")
+    return code
 
 
 def cmd_stoppen(a: argparse.Namespace) -> int:
-    ergebnis = prozess.stoppen_fuer(dynamisch_ordner(a.lauf))
-    if ergebnis == "fehler":
-        raise _Abbruch(1, "stoppen-fehlgeschlagen", meldung="Runner oder Kindprozess ließ sich nicht beenden")
+    with _als_abbruch():
+        ergebnis = RAHMEN.stoppen(dynamisch_ordner(a.lauf))
     _ausgeben({"gestoppt": ergebnis})
     return 0
 
 
 # ------------------------------------------------------------------------------------ interner Einstieg und main
 
-def _intern(lauf: str) -> int:
-    """Einstieg des Runners (`--intern-laufen <lauf>`, nur von `starten` gestartet): `chdir`, prüfen, dass jemand die Einzelinstanz-Sperre hält (der Runner erbt sie
-    von `starten`; ohne sie sähe `warten` ihn als tot), dann `replay_runner.laufen(lauf)`."""
-    dynamisch = dynamisch_ordner(lauf)
-    os.chdir(dynamisch)
-    if not _sperre_gehalten(dynamisch):
-        print("replay.py: --intern-laufen gehört zu `starten` (die Sperre runner.lock wird nicht gehalten)", file=sys.stderr)
-        return 1
+def _runner_laufen(lauf: str) -> int:
     sys.modules.setdefault("replay", sys.modules[__name__])
     import replay_runner
     return replay_runner.laufen(lauf)
+
+
+def _intern(lauf: str) -> int:
+    """Einstieg des Runners (`--intern-laufen <lauf>`, nur von `starten` gestartet): `chdir`, prüfen, dass jemand die Einzelinstanz-Sperre hält (der Runner erbt sie
+    von `starten`; ohne sie sähe `warten` ihn als tot), dann `replay_runner.laufen(lauf)`."""
+    return RAHMEN.runner_einstieg(lauf, _runner_laufen)
 
 
 def _parser() -> argparse.ArgumentParser:
