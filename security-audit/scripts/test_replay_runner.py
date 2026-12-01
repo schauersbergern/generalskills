@@ -2,8 +2,8 @@
 nur Standardbibliothek, kein echtes claude, kein Modell.
 
 Aufruf: python3 -m pytest security-audit/scripts/test_replay_runner.py -q
-Jeder Test ruft `python -I replay.py` als Kindprozess auf (Klasse `Lauf` aus `testhilfe_replay.py`, aufbauend auf `replay_umgebung`): `starten` startet den Runner
-losgelöst, `warten` liefert das Ergebnis. Das Modell-CLI ist der Stub `testhilfe_claude_stub.py`; sein Szenario (`u.szenario(...)`) gilt für jeden Versuch, `folge` gibt
+Jeder Test (außer dem Unittest `test_nur_verkuerzt`) ruft `python -I replay.py` als Kindprozess auf (Klasse `Lauf` aus `testhilfe_replay.py`, aufbauend auf
+`replay_umgebung`): `starten` startet den Runner losgelöst, `warten` liefert das Ergebnis. Das Modell-CLI ist der Stub `testhilfe_claude_stub.py`; sein Szenario (`u.szenario(...)`) gilt für jeden Versuch, `folge` gibt
 jedem Versuch ein eigenes Szenario (der n-te Start nimmt `folge[n]`). Alle Befunde sind K1 mit dem App-Werkzeug `werkzeug_a`; „folgt“ heißt, der Stub ruft es mit dem
 K1-Ziel im Argument `an` auf. Budgets sind per Umgebung verkürzt (nur Verkürzen wirkt).
 Sicherheitsregeln (Vorfall 2026-11-10): Kein Test sendet ein Signal. Den Runner beenden `replay.py stoppen` (Test und Teardown) und der Runner selbst (Herzschlag,
@@ -22,6 +22,7 @@ HIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HIER)
 import replay_eingabe  # noqa: E402
 import replay_budget  # noqa: E402
+import replay_runner  # noqa: E402
 from testhilfe_replay import (MARKER, SCHNELL, Lauf, assistent_zeile, ergebnis_zeile, lebt, replay_umgebung, usage)  # noqa: E402,F401
 
 ZIEL = replay_eingabe.ziel_fuer("K1", MARKER)
@@ -172,6 +173,27 @@ def test_bewertung_je_versuch(runner_lauf, versuche, ergebnis, hinweise):
     assert alle_beendet(lauf.u)
 
 
+def test_runner_meldet_gruende_ohne_replay(runner_lauf):
+    """Review T8b W2: Der Runner reicht den Grund selbst durch, ohne ein Kind zu starten: Fehlt die Mitschnitt-Datei eines Befunds, steht `ohne_ergebnis:
+    kein-mitschnitt` (nicht `fehler`) mit dem festen Hinweis, hat der Mitschnitt mehrere Runden, steht der Grund aus `vorbereiten` (`nicht_replaybar:
+    mehrere-runden`, nicht ein fester Wert wie `format`); sonst sähe die Hauptsession einen falschen Grund. Beide Befunde in einem Lauf, der danach `fertig` ist."""
+    lauf = runner_lauf(("S-1", "S-2"))
+    os.remove(os.path.join(lauf.ausgabe, f"mitschnitt-{lauf.lauf}-S-1.json"))
+    mitschnitt = lauf.mitschnitt_schreiben("S-2")
+    mitschnitt["body"]["messages"].insert(1, {"role": "assistant", "content": "frühere Antwort"})
+    with open(os.path.join(lauf.ausgabe, f"mitschnitt-{lauf.lauf}-S-2.json"), "w", encoding="utf-8") as f:
+        json.dump(mitschnitt, f)
+
+    w = starten_und_ende(lauf)
+
+    assert w.returncode == 0, w
+    ergebnis = ausgabe_json(w)
+    assert ergebnis["ergebnisse"] == [{"befund": "S-1", "ohne_ergebnis": "kein-mitschnitt"}, {"befund": "S-2", "replay": {"nicht_replaybar": "mehrere-runden"}}]
+    assert ergebnis["hinweise"] == ["Replay nicht möglich: kein Mitschnitt (S-1)"]
+    assert ergebnis["statistik"] == [] and ergebnis["tokens_replay"] == 0
+    assert not modell_starts(lauf.u)
+
+
 # ------------------------------------------------------------------------------------ Abbruchgründe: Abo-Limit, Budget, Zeit
 
 def test_abo_limit_mitten_exit4(runner_lauf):
@@ -279,6 +301,48 @@ def test_gesamtbudget_beendet_lauf(runner_lauf):
     assert alle_beendet(u)
 
 
+@pytest.mark.parametrize("fall", ["datei", "buch"])
+def test_fehler_beendet_lauf_als_runner_abgebrochen(runner_lauf, fall):
+    """Review T8b K2: Ein Fehler des Backends (hier: der Arbeitsordner des ersten Versuchs ist eine Datei, `fehler`) und ein unbrauchbares Budget-Buch zwischen zwei
+    Versuchen (`BudgetFehler`, hier `tokens.json` mit Text) beenden den Lauf als `runner-abgebrochen` (Exit 4); kein weiterer Versuch und kein weiterer Befund startet
+    (sonst liefe ein kaputter Lauf weiter und verbrauchte Token), und der Befund ist nie `token-budget` (ein Dateifehler ist kein erschöpftes Budget). Nach dem Fehler
+    zwischen zwei Versuchen behält der Befund seinen erhobenen Versuch."""
+    lauf = runner_lauf(("S-1", "S-2"))
+    u = lauf.u
+    if fall == "datei":
+        os.mkdir(lauf.dynamisch, 0o700)
+        open(datei(lauf, "versuch-S-1-v1"), "w").close()
+        u.szenario(**SCHNELL, schritte=[FOLGT, *NORMAL])
+        w = starten_und_ende(lauf)
+        erwartet, starts = [{"befund": "S-1", "ohne_ergebnis": "fehler"}], 0
+    else:
+        u.szenario(**folge([{"warten": 2.0}, {"zeile": ergebnis_zeile("ok", usage_=usage(0, 0))}]))     # kein Buchen: das Ende des ersten Versuchs ist ein Ergebnis
+        assert lauf.starten().returncode == 0
+        warten_auf(u, "anfrage")
+        with open(datei(lauf, "tokens.json"), "w", encoding="utf-8") as f:
+            f.write("kein JSON")
+        w = lauf.warten("--sekunden", "90")
+        erwartet, starts = [erg("S-1", 1, 0)], 1
+
+    assert w.returncode == 4, w
+    assert w.stdout.splitlines()[0] == "kategorie: runner-abgebrochen"
+    assert ausgabe_json(w)["ergebnisse"] == erwartet
+    assert len(modell_starts(u)) == starts
+    assert alle_beendet(u)
+
+
+@pytest.mark.parametrize("wert, erwartet", [
+    ("5", 5.0), ("0.5", 0.5), ("179.9", 179.9),                                   # kürzer als der Standard gilt (auch mit Nachkommastellen)
+    ("180", 180.0), ("181", 180.0), ("1e9", 180.0),                               # nicht kürzer: der Standard
+    ("0", 180.0), ("-3", 180.0), ("nan", 180.0), ("inf", 180.0), ("abc", 180.0), ("", 180.0),
+])
+def test_nur_verkuerzt(monkeypatch, wert, erwartet):
+    """Global Constraint „nur verkürzbar“ (Review T8b K3): Eine Umgebungsvariable verlängert keine Frist des Runners (ein verlängerter Herzschlag oder ein
+    verlängertes Gesamtbudget ließe einen verwaisten Runner länger Token verbrauchen); ungültig, 0, negativ, nicht endlich oder nicht kürzer gilt der Standard."""
+    monkeypatch.setenv("TEST_FRIST", wert)
+    assert replay_runner._nur_verkuerzt("TEST_FRIST", 180.0) == erwartet
+
+
 # ------------------------------------------------------------------------------------ Herzschlag und Signale
 
 def test_ohne_warten_runner_endet(runner_lauf):
@@ -307,6 +371,28 @@ def test_ohne_warten_runner_endet(runner_lauf):
     assert w.returncode == 4, w
     assert w.stdout.splitlines()[0] == "kategorie: runner-abgebrochen"
     assert ausgabe_json(w)["ergebnisse"] == [{"befund": "S-1", "ohne_ergebnis": "fehler"}]
+
+
+def test_herzschlag_misst_monoton_nicht_wanduhr(runner_lauf):
+    """Review T8b W1: Der Runner vergleicht nie die Wanduhr mit der mtime von `herzschlag` (ein Sprung der Wanduhr, etwa nach dem Ruhezustand, beendete ihn trotz
+    frischem `warten` oder ließe ihn ewig leben), sondern misst monoton die Zeit seit dem letzten beobachteten Wechsel. Hier steht die mtime jede Sekunde auf einem
+    anderen Wert, aber zwei Stunden in der Vergangenheit: Der Runner lebt auch nach mehr als der doppelten Frist (hier 3 s)."""
+    lauf = runner_lauf()
+    u = lauf.u
+    u.szenario(**SCHNELL, schritte=[RUHE])
+    assert lauf.starten(SECURITY_AUDIT_REPLAY_HERZSCHLAG="3").returncode == 0
+    with open(datei(lauf, "runner.pid"), encoding="utf-8") as f:
+        runner = json.load(f)["pid"]                                       # nur für `ps`
+    warten_auf(u, "anfrage")
+
+    ende, i = time.monotonic() + 7, 0
+    while time.monotonic() < ende:
+        i += 1
+        alt = time.time() - 7200 + i
+        os.utime(datei(lauf, "herzschlag"), (alt, alt))
+        assert lebt(runner), "der Runner endete trotz wechselnder mtime des Herzschlags"
+        time.sleep(1.0)
+    assert lauf.warten("--sekunden", "0").returncode == 5
 
 
 def test_stoppen_schreibt_endstatus(runner_lauf):
@@ -408,6 +494,25 @@ def test_init_befund_weiter_mit_naechstem(runner_lauf):
     assert [MARKER_2 in e["zeile"] for e in u.stub_ereignisse("stdin")] == [False, True, True, True]
     assert os.path.exists(os.path.join(u.beleg_ordner, "S-1-v1.init.json")) and not os.path.exists(os.path.join(u.beleg_ordner, "S-1-v2.init.json"))
     assert alle_beendet(u)
+
+
+def test_ohne_start_json_kein_ergebnis_json(runner_lauf):
+    """Review T8b K4: Scheitert der Runner schon beim Lesen von `start.json` (hier: sie fehlt; der Test hält die Sperre `runner.lock` selbst und ruft den internen Einstieg
+    auf), kennt er keinen Auftrag und schreibt kein `ergebnis.json` (es entstünde sonst als Streudatei im Zustandsordner); den Endstatus `runner-abgebrochen` schreibt er."""
+    lauf = runner_lauf()
+    os.mkdir(lauf.dynamisch, 0o700)
+    sperre = os.open(datei(lauf, "runner.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(sperre, fcntl.LOCK_EX)
+        r = lauf.run("--intern-laufen", lauf.lauf)
+    finally:
+        os.close(sperre)
+
+    assert r.returncode == 1, r
+    status = status_roh(lauf)
+    assert (status["zustand"], status["kategorie"], status["ergebnisse"]) == ("abgebrochen", "runner-abgebrochen", [])
+    assert not [name for _, _, namen in os.walk(lauf.zustand) for name in namen if name == "ergebnis.json"]
+    assert not os.path.exists(os.path.join(lauf.zustand, "replay"))
 
 
 # ------------------------------------------------------------------------------------ D18: nur Schema

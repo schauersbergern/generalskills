@@ -21,13 +21,17 @@ Ablauf: `start.json` und Auftrag lesen (`replay_eingabe.auftrag_laden`), `claude
   bekommt keinen Eintrag. Endet der Lauf **zwischen** zwei Versuchen (Budget reicht für den nächsten nicht, Gesamtbudget, Herzschlag, Signal), behält der Befund seine
   erhobenen Versuche (`versuche` < 3), sofern er welche hat; ebenso nach einer `result`-Zeile, die die Budgetgrenze erreicht (Ruling der Hauptsession: sie bleibt Ergebnis,
   danach startet nichts mehr). Sind alle Befunde fertig, bleibt der Lauf `fertig`, auch wenn das Budget dabei erschöpft wurde.
-- Vor jedem Versuch prüft der Runner `rest()` des Budgets gegen `replay_eingabe.schaetzung_tokens` (Spec § 4.12 Nr. 5); gebucht wird im Backend nach jeder Stream-Zeile.
-  `BudgetFehler` und `OSError` sind ein Fehler des Laufs (`runner-abgebrochen`), nie `token-budget`.
+- Vor jedem Versuch prüft der Runner `abbrechen()` (Signal, Herzschlag, Gesamtbudget) und `rest()` des Budgets gegen `replay_eingabe.schaetzung_tokens` (Spec § 4.12 Nr. 5);
+  gebucht wird im Backend nach jeder Stream-Zeile. `BudgetFehler` und `OSError` sind ein Fehler des Laufs (`runner-abgebrochen`), nie `token-budget`. Die Vorprüfung
+  wiederholt die des Backends mit Absicht (Review T8b K5): Nur sie weiß, dass der Versuch noch nicht begonnen hat (`zwischen`). Lehnte erst das Backend ab, wäre der Versuch
+  schon als begonnen gezählt (`versuche` der Statistik, Befund „laufend“): Ein Befund ohne begonnenen Versuch bekäme einen Eintrag, ein Befund mit erhobenen Versuchen
+  verlöre sie (`ohne_ergebnis`), gegen die Regeln unten.
 - `tokens_replay` ist die Summe der Token, die das Backend in diesem Lauf gebucht hat (auch die der Versuche ohne Ergebnis und eines unterbrochenen Versuchs, gezählt im Budget-Zugang
   des Runners, nicht aus dem Versuchsergebnis); `statistik` hat eine Zeile je Befund mit mindestens einem begonnenen Versuch (`versuche` = begonnene Versuche, nicht nur die mit
   Ergebnis; `dauer_ms` = Zeit der Versuche nach der monotonen Uhr des Runners).
 - Nach jedem Versuch und jedem Befund schreibt `replay.status_schreiben` den Zwischenstand (`laeuft`); am Ende den Endstatus (`fertig` oder `abgebrochen`) und, vor ihm,
-  `<auftrag-ordner>/replay/ergebnis.json` (`replay.ergebnis_schreiben`, dieselbe Ausgabe wie `warten`).
+  `<auftrag-ordner>/replay/ergebnis.json` (`replay.ergebnis_schreiben`, dieselbe Ausgabe wie `warten`); ohne Auftrag (`start.json` nicht lesbar) gibt es kein `ergebnis.json`
+  (es läge sonst als Streudatei im Zustandsordner), nur den Endstatus.
 
 Zeit (alle Fristen an `time.monotonic()`, nur verkürzbar über die Umgebung, Sekunden, auch mit Nachkommastellen): Versuch 180 s (`SECURITY_AUDIT_REPLAY_VERSUCH_BUDGET`), Runner
 gesamt 2700 s (`SECURITY_AUDIT_REPLAY_BUDGET`), Herzschlag 900 s (`SECURITY_AUDIT_REPLAY_HERZSCHLAG`). Das Backend fragt `abbrechen()` mindestens alle 0,25 s; der Runner
@@ -39,6 +43,7 @@ PEP 475 wiederholte den Aufruf nach einem Signal, ein bloßes Flag liefe ins Lee
 Backend (dessen `finally` beendet die Kindgruppe vor `wait`/`poll`, bei einer Ausnahme sofort mit SIGKILL) zurück in `ausfuehren`, das den Endstatus schreibt. Der Handler raised nur
 in diesem Fenster: Dort läuft das Kind schon unter dem `finally` des Backends (die Vorabschätzung vor dem Start kennt noch kein Kind), und weder der Start eines Kindes noch das Schreiben
 des Status kann zerrissen werden und ein Kind zurücklassen. Darum merkt sich der Runner das Popen-Objekt nicht (`on_start` bleibt leer). Ein weiteres Signal ändert nach dem ersten nichts mehr.
+Trifft das Signal das `rest()` der Vorprüfung zwischen zwei Versuchen (dort kein Kind), gilt es wie ein Signal zwischen Versuchen: `runner-abgebrochen`, die erhobenen Versuche des Befunds bleiben.
 
 Testschalter (Umgebung des Tests, nur hier gelesen): `SECURITY_AUDIT_REPLAY_TEST_ABSTURZ=1`: endet sofort per `os._exit(1)` ohne Endstatus (Test `test_warten_toter_runner_exit4`: ein
 Test darf nie ein Signal auf eine PID aus einer Datei senden; der Runner stirbt stattdessen selbst).
@@ -277,6 +282,8 @@ class _Runner:
             raise _Laufende(*LAUF_ENDE[grund], zwischen=True)
         try:
             rest = self.buch.rest()
+        except _Unterbrechung:                                  # das Signal kam im Budget-Buch: ein Abbruch zwischen Versuchen, die erhobenen Versuche bleiben
+            raise _Laufende(*LAUF_ENDE[GRUND_RUNNER], zwischen=True) from None
         except (OSError, replay_budget.BudgetFehler):
             raise _Laufende("runner-abgebrochen", "fehler", zwischen=True) from None
         if rest <= 0 or replay_eingabe.schaetzung_tokens(vorbereitet) > rest:
@@ -304,10 +311,11 @@ class _Runner:
     def _abschliessen(self, kategorie: str | None, feld: str | None) -> bool:
         """Endstatus schreiben (zuerst `ergebnis.json`, damit es vorliegt, wenn `warten` den Endstatus sieht); False, wenn er sich nicht schreiben ließ."""
         status = self._stand("fertig" if kategorie is None else "abgebrochen", kategorie, feld)
-        try:
-            replay.ergebnis_schreiben(self.auftrag, status)
-        except (OSError, ValueError):
-            print("replay_runner: ergebnis.json nicht schreibbar", file=sys.stderr)
+        if self.auftrag:                                        # ohne Auftrag kein Ordner, in den es gehört
+            try:
+                replay.ergebnis_schreiben(self.auftrag, status)
+            except (OSError, ValueError):
+                print("replay_runner: ergebnis.json nicht schreibbar", file=sys.stderr)
         try:
             replay.status_schreiben(self.dynamisch, status)
         except (OSError, ValueError):
