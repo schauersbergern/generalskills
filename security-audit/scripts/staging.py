@@ -2,7 +2,7 @@
 """Staging-Anfragen des Pentest-Agenten im Skill security-audit (TF3; nur Standardbibliothek; Bibliotheksmodul ohne `__main__`, kein Aufruf von Hand, Spec § 4.9 Nr. 1).
 
 Der **Prüfteil** (Task 2a) ist rein: keine Datei, kein Prozess, kein Netz. Der **Aufrufteil** (Task 2b, `anfrage` unten) startet den Wegwerf-Container mit dem Client `docker/staging-anfrage.mjs`; davor nimmt
-`anfrage` den Takt je Host (Task 2c, `takt_abwarten`); die Maskierung kommt in 4a dazu. `pentest_mcp.py` ruft die Prüfungen im MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` importiert `pentest_mcp` nie auf Modulebene (`pentest_mcp` importiert
+`anfrage` den Takt je Host (Task 2c, `takt_abwarten`); die Maskierung (Task 4a, `maskierung`) baut die Fabrik am Ende des Moduls. `pentest_mcp.py` ruft die Prüfungen im MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` importiert `pentest_mcp` nie auf Modulebene (`pentest_mcp` importiert
 `_lesarten` von hier; `anfrage` holt sich `POC_UMGEBUNG` per Funktions-Import).
 
 API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, Wert)`, `body` als `str`, `eintrag` ein `ziele.Eintrag`):
@@ -23,6 +23,11 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
   (der Host steht nie im Namen; `O_NOFOLLOW`, normale Datei, Besitzer = aktueller User, sonst Ablehnung; Rechte 0600), `flock` exklusiv mit Frist `frist_s` (Standard 30 s, danach `Ablehnung(TEXT_TAKT)`), darunter `TAKT_SCHLAF`
   (0,5 s, gemessen mit `time.monotonic()` im sperrenden Prozess; kein Zeitstempel in der Datei, kein Zeitvergleich über Prozesse), dann Freigabe. Erst danach darf der Request starten: Request-Starts je Host liegen
   mindestens 0,5 s auseinander (2 Requests/s). `None` heißt Takt erhalten. Auch die Staging-Probe (3c) ruft diese Funktion auf, bevor sie einen Request stellt.
+- `maskierung(ziel, zugaenge, weitere=()) -> pentest_mcp.Maskierung` (Task 4a): die gemeinsame Fabrik für MCP-Server (Antworten, Protokolle, Kandidatendatei) und Runner (Stream). `ziel` ist ein `ziele.Eintrag` oder das `ziel`-Objekt
+  des MCP-Auftrags (`host`), `zugaenge` die Liste `{name, header_name, header_wert}`, `weitere` zusätzliche Paare `(Name, Wert)` (die `--env`-Werte der Rolle; sie haben Vorrang bei gleicher Schreibweise). Paare: `ZIEL` für den
+  Host (ohne Beachtung der Groß-/Kleinschreibung, Ersatz `<ENV:ZIEL>`), `ZUGANG_1` … je Zugang in der Reihenfolge der Liste (Ersatz `<ZUGANG:name>`, auch für den Teil nach dem letzten Leerzeichen des Werts: `Bearer <token>`).
+  Schreibweisen je Wert: roh, JSON, URL und Base64 (normal und URL-sicher, ohne Auffüllzeichen, in allen drei Ausrichtungen, die ein Base64-Text im Fließtext haben kann; je Ausrichtung nur der Teil, der allein vom Wert abhängt).
+  Werte unter `poc.MASKIER_WERT_MIN` Zeichen werden nicht maskiert (`starten` und `pentest_mcp.auftrag_lesen` lehnen sie vorher ab).
 - `Ablehnung(text)`: `NamedTuple` mit dem festen Text (für `isError` des MCP-Werkzeugs; zählt nicht als Request).
 - `_lesarten(text)`: der Text roh und dekodiert (URL, JSON-Escapes, beides hintereinander, bis zu drei Runden). Aus `pentest_mcp.py` hierher verschoben (Plan N5/M3); Verhalten unverändert.
 
@@ -44,6 +49,7 @@ Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`
 from __future__ import annotations
 
 import argparse
+import base64
 import errno
 import fcntl
 import hashlib
@@ -477,3 +483,33 @@ def anfrage(eintrag, methode: str, pfad: str, header: list, body: str, lauf: str
     host_ok = exit_ in (0, 1) and CLIENT_HOST_OK in err.decode("utf-8", "replace").splitlines()
     text = poc._entschaerfen(out[:poc.AUSGABE_MAX].decode("utf-8", "replace"))[:poc.AUSGABE_MAX]
     return exit_, text.encode("utf-8"), host_ok
+
+
+# ------------------------------------------------------------------------------------ Maskierung (Task 4a)
+
+def _base64_formen(wert: str) -> list:
+    """Base64-Schreibweisen eines Werts (normal und URL-sicher, ohne `=`): je Ausrichtung 0, 1, 2 (Zahl der Bytes, die im Fließtext davor kodiert sind) nur die Zeichen, die allein von den Bytes des Werts
+    abhängen (die Randzeichen tragen Bits der Nachbarbytes). Zu kurze Stücke filtert `Maskierung` (unter `poc.MASKIER_WERT_MIN`)."""
+    daten = wert.encode("utf-8")
+    formen = []
+    for versatz in range(3):
+        roh = base64.b64encode(b"\0" * versatz + daten).decode("ascii").rstrip("=")
+        stueck = roh[-(-versatz * 8 // 6):(versatz + len(daten)) * 8 // 6]
+        if stueck:
+            formen += [stueck, stueck.replace("+", "-").replace("/", "_")]
+    return formen
+
+
+def maskierung(ziel, zugaenge: list, weitere=()):
+    """Die `Maskierung` des Staging-Laufs (Moduldoku). Funktions-Import von `pentest_mcp` (es importiert beim Laden `_lesarten` von hier)."""
+    import pentest_mcp
+    host = ziel["host"] if isinstance(ziel, dict) else ziel.host
+    quellen = [("ZIEL", host, None)] + [(f"ZUGANG_{i}", z["header_wert"], z["name"]) for i, z in enumerate(zugaenge, 1)]
+    paare = [tuple(p) for p in weitere]
+    ersatztexte = {}
+    for name, wert, zugang in quellen:
+        for variante in [wert] + ([wert.rsplit(" ", 1)[1]] if zugang is not None and " " in wert else []):         # `Bearer <token>`: auch das Token allein
+            paare += [(name, form) for form in [variante] + _base64_formen(variante)]
+        if zugang is not None:
+            ersatztexte[name] = f"<ZUGANG:{zugang}>"
+    return pentest_mcp.Maskierung(paare, ("ZIEL",), ersatztexte)
