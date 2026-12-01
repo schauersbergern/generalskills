@@ -2510,6 +2510,22 @@ def test_auflisten_runner_pid_mit_falscher_startzeit(umg):
         proc.wait()
 
 
+def test_auflisten_runner_pid_nicht_pruefbar_heisst_unbekannt(umg):
+    """Härtung TF1 Frage 5: Eine `runner.pid`, die vorhanden, aber nicht prüfbar ist (kein JSON, `start: null` weil `ps` beim Schreiben scheiterte), hieß `laeuft=nein`:
+    „nie geraten“ gilt auch hier, die Hauptsession fragt bei `?` den User, statt den Lauf eines Runners aufzuräumen, den sie nicht erkennt. Ohne Datei bleibt es `nein`."""
+    dynamisch = os.path.join(umg.zustand(), "dynamisch")
+    os.makedirs(dynamisch, mode=0o700)
+    pid_datei = os.path.join(dynamisch, "runner.pid")
+    assert "laeuft=nein" in umg.poc("auflisten").stdout
+    for inhalt in ("kein json", json.dumps({"pid": os.getpid(), "start": None, "befehl": "replay"})):
+        with open(pid_datei, "w") as f:
+            f.write(inhalt)
+
+        r = umg.poc("auflisten")
+
+        assert f"{LAUF} " in r.stdout and "laeuft=?" in r.stdout, r.stdout
+
+
 def test_auflisten_zeigt_laufenden_runner(replay_lauf, replay_poc):
     """Ein Lauf, dessen Runner noch läuft, stand als `laeuft=nein` in der Liste (Docker meldet keinen Container): die Hauptsession räumte ihn auf und
     beendete damit einen laufenden Replay. Nach `stoppen` ist der Runner weg, die Zeile zeigt wieder `laeuft=nein`."""

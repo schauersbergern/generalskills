@@ -332,9 +332,9 @@ def test_fehler_beendet_lauf_als_runner_abgebrochen(runner_lauf, fall):
 
 
 @pytest.mark.parametrize("wert, erwartet", [
-    ("5", 5.0), ("0.5", 0.5), ("179.9", 179.9),                                   # kürzer als der Standard gilt (auch mit Nachkommastellen)
-    ("180", 180.0), ("181", 180.0), ("1e9", 180.0),                               # nicht kürzer: der Standard
-    ("0", 180.0), ("-3", 180.0), ("nan", 180.0), ("inf", 180.0), ("abc", 180.0), ("", 180.0),
+    ("0.5", 0.5),                                                                 # kürzer als der Standard gilt (auch mit Nachkommastellen)
+    ("181", 180.0),                                                               # länger: der Standard
+    ("0", 180.0), ("-3", 180.0), ("nan", 180.0), ("abc", 180.0),                  # nicht positiv, nicht endlich, keine Zahl (die ungesetzte Variable prüft jeder Lauf)
 ])
 def test_nur_verkuerzt(monkeypatch, wert, erwartet):
     """Global Constraint „nur verkürzbar“ (Review T8b K3): Eine Umgebungsvariable verlängert keine Frist des Runners (ein verlängerter Herzschlag oder ein

@@ -13,8 +13,11 @@ import argparse
 import fcntl
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -178,6 +181,38 @@ def test_runner_haelt_sperre(replay_lauf):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)             # jetzt gibt es keinen Halter mehr
     finally:
         os.close(fd)
+
+
+@pytest.mark.parametrize("fall", ["kind-lebt", "kind-pid-unlesbar"])
+def test_starten_raeumt_kind_eines_frueheren_runners(replay_lauf, fall):
+    """Härtung TF1 Frage 2/6: Ein Runner, der per SIGKILL endete (die Sperre ist dann frei), hinterlässt sein Kind samt `kind.pid`. Der neue Runner überschriebe die Datei mit
+    seinem eigenen Kind: das alte Kind liefe unauffindbar weiter (verbraucht Abo-Token) und schriebe über seinen MCP-Server in ein `*.aufrufe.jsonl`, das der neue Versuch
+    gleich neu anlegt (ein fremder Aufruf zählte als „folgte“). Unter der Sperre beendet `starten` es vorher; lässt es sich nicht erkennen (Datei unlesbar), startet nichts
+    (Exit 1 `intern`), wie bei `stoppen`. Das „alte Kind“ ist ein `sleep`, den der Test selbst startet (eigene Sitzung) und selbst abholt; die Datei schreibt der Test."""
+    os.makedirs(replay_lauf.dynamisch)
+    kind_pid = datei(replay_lauf, "kind.pid")
+    altes_kind = subprocess.Popen(["sleep", "600"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        threading.Thread(target=altes_kind.wait, daemon=True).start()          # holt es ab, sobald es endet (sonst bliebe ein Zombie)
+        if fall == "kind-lebt":
+            prozess.pid_datei_schreiben(kind_pid, altes_kind.pid, "replay-kind")
+            replay_lauf.haengender_stub()
+        else:
+            with open(kind_pid, "w") as f:
+                f.write("kein json")
+
+        r = replay_lauf.starten()
+
+        if fall == "kind-lebt":
+            assert r.returncode == 0, r
+            assert altes_kind.wait(timeout=20) == -signal.SIGTERM
+        else:
+            assert r.returncode == 1 and zeilen(r) == ["kategorie: intern"], r
+            assert not os.path.exists(datei(replay_lauf, "runner.pid")) and altes_kind.poll() is None
+    finally:
+        if altes_kind.poll() is None:
+            altes_kind.kill()
+        altes_kind.wait()
 
 
 def test_starten_raeumt_alten_status(replay_lauf):

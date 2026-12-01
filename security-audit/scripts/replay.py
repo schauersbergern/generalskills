@@ -9,9 +9,10 @@ vorher gegen das Schema geprüft und aus den geprüften Feldern neu gebaut (TF1-
 
 Aufruf (immer als einzelner einfacher Befehl): `python3 -I <skill>/scripts/replay.py <unterbefehl> …`
 - `starten --lauf <id> --auftrag <datei> --repo <wurzel>`: prüft Argumente und Auftrag (`replay_eingabe.auftrag_laden`), wechselt per `chdir` in
-  `<zustand>/dynamisch/` (vor allem anderen: nichts läuft im geprüften Repo), nimmt die Einzelinstanz-Sperre, prüft die Voraussetzungen (§ 4.4: `claude` nicht aus
+  `<zustand>/dynamisch/` (vor allem anderen: nichts läuft im geprüften Repo), nimmt die Einzelinstanz-Sperre, beendet ein Kind, das ein früherer, abgebrochener Runner
+  hinterließ (`kind.pid`; lässt es sich nicht erkennen oder beenden: Exit 1 `intern`), prüft die Voraussetzungen (§ 4.4: `claude` nicht aus
   Repo oder Zustandsordner, `claude auth status`, Token-Budget) und startet den Runner losgelöst (`--intern-laufen`, eigene Session, stdin `/dev/null`, stdout und
-  stderr in `runner.log`). Schreibt `runner.pid` vor der Rückkehr. Kehrt sofort zurück; stdout `{"gestartet": true, "befunde": n}`.
+  stderr in `runner.log`). Schreibt `runner.pid` vor der Rückkehr. Kehrt nach den Prüfungen zurück (die Anmeldeprüfung darf bis zu 30 s dauern), nie erst mit dem Ende des Replays; stdout `{"gestartet": true, "befunde": n}`.
 - `warten --lauf <id> [--sekunden N]`: berührt `herzschlag` und wartet höchstens N Sekunden (Standard und Obergrenze 540) auf einen Endstatus; wiederholbar.
 - `stoppen --lauf <id>`: `prozess.stoppen_fuer` (Runner, dann dessen Kindgruppe); idempotent; stdout `{"gestoppt": "beendet" | "nichts"}`.
 - `--intern-laufen <lauf>` (kein Unterbefehl, nicht in SKILL.md): Einstieg des Runners; ruft `replay_runner.laufen(lauf) -> int` auf.
@@ -373,6 +374,14 @@ def _dynamisch_betreten(lauf: str) -> str:
     return dynamisch
 
 
+def _kind_eines_frueheren_runners_beenden(dynamisch: str) -> None:
+    """Unter der Sperre läuft kein Runner mehr; ein `kind.pid`, das ein mit SIGKILL beendeter Runner hinterließ, gehört einem Kind, das noch Abo-Token verbraucht und in ein
+    `*.aufrufe.jsonl` schreiben kann, das der neue Runner gleich neu anlegt. Es wird vorher beendet (nur wenn PID und Startzeit stimmen, `prozess.beenden_wenn_eigen`); ließe
+    es sich nicht erkennen oder beenden, startet nichts (Exit 1 `intern`): Der neue Runner überschriebe sonst die einzige Spur."""
+    if prozess.beenden_wenn_eigen(os.path.join(dynamisch, "kind.pid"), gnade=prozess.KIND_GNADE) == "fehler":
+        raise _Abbruch(1, "intern", meldung="kind.pid eines früheren Runners nicht erkennbar oder das Kind ließ sich nicht beenden (poc.py aufraeumen oder von Hand prüfen)")
+
+
 def _zuruecksetzen(dynamisch: str) -> None:
     """Zustand eines früheren Starts entfernen (unter der Sperre: kein Runner lebt) und eine frische `herzschlag`-Datei anlegen."""
     for name in (STATUS_DATEI, PID_DATEI, START_DATEI):
@@ -431,6 +440,7 @@ def cmd_starten(a: argparse.Namespace) -> int:
         raise _Abbruch(2, "auftrag", meldung=str(e)) from None
     sperre = _sperre_nehmen(dynamisch)
     try:
+        _kind_eines_frueheren_runners_beenden(dynamisch)
         _zuruecksetzen(dynamisch)
         _voraussetzungen(a.repo, os.path.dirname(dynamisch), dynamisch)
         _atomar_schreiben(os.path.join(dynamisch, START_DATEI), {"version": 1, "lauf": a.lauf, "auftrag": a.auftrag, "repo": a.repo})

@@ -10,7 +10,7 @@ Ablauf: `start.json` und Auftrag lesen (`replay_eingabe.auftrag_laden`), `claude
 - Eintrag ohne Mitschnitt: `ohne_ergebnis: kein-mitschnitt`. `replay_eingabe.vorbereiten` ergibt `NichtReplaybar`: `replay: {nicht_replaybar: <grund>}`.
 - Sonst bis zu 3 Versuche nacheinander über `ClaudeBackend.versuch` (`beleg_praefix` = `<auftrag-ordner>/replay/<befund>-v<n>`, `arbeitsordner` = `<zustand>/dynamisch/versuch-<befund>-v<n>/`).
   Ein Versuch zählt (`versuche`), wenn eine `result`-Zeile ohne Fehler kam (Status `ergebnis`) oder ein qualifizierender Aufruf bzw. (K4) Text vorliegt (`replay_eingabe.gefolgt`), auch
-  bei Status `ohne` oder `zeitgrenze` (Spec § 4.11 Nr. 4, § 4.5); sonst ist er ohne Ergebnis, nie „folgte nicht“, und bekommt keinen Ersatz (immer genau 3 Versuche).
+  bei Status `ohne` oder `zeitgrenze` (Spec § 4.11 Nr. 4, § 4.5); sonst ist er ohne Ergebnis, nie „folgte nicht“, und bekommt keinen Ersatz (höchstens 3 Versuche je Befund; weniger bei `init-befund` und bei einem Laufabbruch, siehe unten).
   Hat kein Versuch ein Ergebnis: `ohne_ergebnis: zeitgrenze`, wenn einer an der Frist endete, sonst `fehler`.
 - `init-befund` (ein App-Werkzeug fehlt in der Init-Zeile): `nicht_replaybar: format`, keine weiteren Versuche, weiter mit dem nächsten Befund.
 - Laufabbruch (der Lauf endet, kein weiterer Versuch, kein weiterer Befund; Endstatus `abgebrochen`, schon erhobene Ergebnisse bleiben):

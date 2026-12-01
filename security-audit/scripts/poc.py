@@ -1747,18 +1747,23 @@ def _laufende_laeufe() -> set[str] | None:
     return {m.group(1) for m in treffer if m}
 
 
-def _runner_lebt(lauf: str) -> bool:
-    """Lebt der Replay-Runner des Laufs: `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`, nur Gleichheit)?
-    Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das `starten` eines parallelen Audits für Augenblicke blockieren,
-    und `auflisten` schaut auch auf Läufe fremder Sessions."""
+def _runner_lebt(lauf: str) -> bool | None:
+    """Lebt der Replay-Runner des Laufs: `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`, nur Gleichheit)? `None`, wenn die
+    Datei vorhanden, aber nicht prüfbar ist (kein JSON, keine Startzeit): nicht raten. Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das
+    `starten` eines parallelen Audits für Augenblicke blockieren, und `auflisten` schaut auch auf Läufe fremder Sessions."""
     dynamisch = _replay_ordner(lauf)
-    datei = prozess.pid_datei_lesen(os.path.join(dynamisch, "runner.pid")) if dynamisch else None
-    return datei is not None and datei["start"] is not None and prozess.startzeit(datei["pid"]) == datei["start"]
+    pfad = os.path.join(dynamisch, "runner.pid") if dynamisch else None
+    if pfad is None or not os.path.lexists(pfad):
+        return False
+    datei = prozess.pid_datei_lesen(pfad)
+    if datei is None or datei["start"] is None:
+        return None
+    return prozess.startzeit(datei["pid"]) == datei["start"]
 
 
 def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
     """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und dem Replay-Runner.
-    Fehlende Angaben heißen `?`, nie geraten; ein lebender Runner heißt `ja`, auch wenn Docker nicht lesbar ist."""
+    Fehlende Angaben heißen `?`, nie geraten (auch eine `runner.pid`, die sich nicht prüfen lässt); ein lebender Runner heißt `ja`, auch wenn Docker nicht lesbar ist."""
     ordner = zustand_ordner(lauf)
     repo = alter = "?"
     try:
@@ -1772,10 +1777,11 @@ def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
             repo = re.sub(r"\s", "_", _entschaerfen(marker["repo"]))[:60] or "?"   # Ordnername des Kunden: eine Zeile, entschärft
     except (OSError, ValueError):
         pass
-    if _runner_lebt(lauf) or (laufend is not None and lauf in laufend):
+    runner = _runner_lebt(lauf)
+    if runner or (laufend is not None and lauf in laufend):
         laeuft = "ja"
     else:
-        laeuft = "?" if laufend is None else "nein"
+        laeuft = "?" if laufend is None or runner is None else "nein"
     return f"repo={repo} alter_min={alter} laeuft={laeuft}"
 
 
