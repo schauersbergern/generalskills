@@ -87,6 +87,8 @@ def test_liste_fehlt_kaputt_rechte_abgelaufen(home, monkeypatch):
     # Die echten Zugangswerte kommen unmaskiert zurück (der MCP-Auftrag braucht sie); der Aufrufer reicht sie nie nach außen.
     assert zweiter.zugaenge == [{"name": "admin", "header_name": "Authorization", "header_wert": f"Bearer {GEHEIM}"}]
     assert ziele.alle_hosts_lesen() == [HOST, HOST2]
+    # `repr` ist fest und nennt weder Host noch Zugangswert (eine Umstellung, z. B. auf eine Dataclass, ließe sie sonst still in Log oder Assert laufen).
+    assert repr(erster) == repr(zweiter) == "Eintrag(<maskiert>)" and repr(liste) == "Liste(<maskiert>)"
     shutil.rmtree(home / ".claude")
 
     # fehlt: weder Ordner noch Datei; `laden` legt nie etwas an (der Skill ändert die Liste nie).
@@ -217,8 +219,8 @@ def test_liste_fehlt_kaputt_rechte_abgelaufen(home, monkeypatch):
 UNGUELTIGE_HOSTS = [
     # IPv4 in jeder Schreibweise (Loopback, Link-Local/Metadaten, Dezimal, Hex, Oktal, Kurzform, Zahl als Endung) und IPv6: sonst bliebe ein Umweg auf den Host oder in die Cloud freigegeben.
     "127.0.0.1", "169.254.169.254", "2130706433", "0x7f.0x0.0x0.0x1", "0177.0.0.1", "127.1", "staging.example.123", "::1", "::ffff:127.0.0.1",
-    # Namen: einstufig (`localhost`, `metadata`), lokale Endung.
-    "localhost", "app.localhost", "x.local", "metadata",
+    # Namen: einstufig (`localhost`, `metadata`), lokale Endung, `home.arpa` (eigener Zweig: Domäne selbst und darunter).
+    "localhost", "app.localhost", "x.local", "metadata", "x.home.arpa", "home.arpa",
     # Form: Punkt am Ende, Leerzeichen, Port im Host, Großschreibung (die Endung ist klein: trifft nur die Kleinbuchstaben-Regel), Nicht-String.
     "staging.example.invalid.", "staging example.invalid", "staging.example.invalid:443", "Staging.example.invalid", None,
 ]
