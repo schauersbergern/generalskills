@@ -2660,7 +2660,12 @@ def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
               "„Pentest-Agent (Staging)“ statt „Pentest-Agent“"]
     staging_texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE_STAGING.values()] + [pentest_eingabe.HINWEIS_ZEITGRENZE_STAGING, pentest_eingabe.HINWEIS_REQUEST_BUDGET_STAGING,
                                                                                                     "Pentest-Agent (Staging): ungültige Kandidaten verworfen (<m>)"]
-    texte += [t for t in staging_texte if t.replace("Pentest-Agent (Staging)", "Pentest-Agent", 1) not in texte]
+    # Ein Staging-Text, dessen Docker-Fassung („Pentest-Agent“ statt „Pentest-Agent (Staging)“) schon unter den Texten steht, gilt über die Regel oben und braucht keine eigene Stelle im Abschnitt.
+    # Verglichen wird mit dem Stand vor den Staging-Texten: die Staging-Texte decken einander nicht ab.
+    docker_texte = list(texte)
+    for t in staging_texte:
+        if t.replace("Pentest-Agent (Staging)", "Pentest-Agent", 1) not in docker_texte:
+            texte.append(t)
     nicht_da = [t for t in texte if t not in abschnitt]
     assert not nicht_da, nicht_da
     assert "Zeitbudget" not in "".join(texte)
