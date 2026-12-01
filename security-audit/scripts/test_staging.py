@@ -1,11 +1,19 @@
-"""Tests für staging.py (Prüfteil, TF3 Task 2a); nur Standardbibliothek, kein Prozess, kein Netz, kein claude, kein Modell.
+"""Tests für staging.py (Prüfteil, TF3 Task 2a; Client und Container-Aufruf, Task 2b); nur Standardbibliothek, kein claude, kein Modell.
 
 Aufruf: python3 -m pytest security-audit/scripts/test_staging.py -q
-Reine Funktionen: Eingabe sind Methode, Pfad, Header (Liste aus `(Name, Wert)`), Body und ein `ziele.Eintrag`; Ausgabe ist `None` (erlaubt) oder `Ablehnung`. Testhosts liegen unter `.invalid`
+Prüfteil: reine Funktionen Eingabe sind Methode, Pfad, Header (Liste aus `(Name, Wert)`), Body und ein `ziele.Eintrag`; Ausgabe ist `None` (erlaubt) oder `Ablehnung`. Testhosts liegen unter `.invalid`
 (`example.invalid`) oder sind reservierte Beispielnamen; es gibt keinen Request. Jede Ablehnung ist hier ein Laufzeitfehler, der sonst fehlen würde: der Request ginge an die Kundeninstanz.
+Client (Task 2b): ein Fake-`docker` ersetzt sich per `os.execvp` durch das Node des Hosts und setzt die Testnaht `SECURITY_AUDIT_STAGING_TEST_LOOPBACK` selbst; die Verbindung geht nur an einen selbst gestarteten
+Server auf 127.0.0.1, Testhosts liegen unter `.invalid`. Nie ein Request nach außen, nie ein echter `docker`-Aufruf.
 """
+import http.server
+import json
 import os
+import shutil
 import sys
+import threading
+
+import pytest
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HIER)
@@ -198,3 +206,187 @@ def test_verbotene_header_abgelehnt():
         assert abgelehnt(pruefen(header=[(name, "admin")]), "Header"), name
         assert abgelehnt(pruefen(header=[(name, "admin")], schreibend=True), "Header"), name
     assert pruefen(header=[("X-Request-Id", "1"), ("Accept", "*/*"), ("Cookie", "a=b")]) is None
+
+
+# ------------------------------------------------------------------------------------ Task 2b: Client und Container-Aufruf
+
+LOOPBACK_VARIABLE = "SECURITY_AUDIT_STAGING_TEST_LOOPBACK"
+LAUF = "0a1b2c3d"
+node_fehlt = pytest.mark.skipif(shutil.which("node") is None, reason="node fehlt")
+
+FAKE_DOCKER = """#!{python}
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
+    f.write(json.dumps({{"argv": argv, "env": dict(os.environ)}}) + "\\n")
+if argv[:1] != ["run"]:
+    sys.exit(0)
+bild = next(i for i, a in enumerate(argv) if a.startswith("node:22-slim@sha256:"))
+os.environ["SECURITY_AUDIT_STAGING_TEST_LOOPBACK"] = json.load(open(os.environ["FAKE_DOCKER_CONFIG"]))["loopback"]
+os.execvp("node", ["node", *argv[bild + 2:]])
+"""
+
+
+class LokalerServer:
+    """HTTP-Server auf 127.0.0.1 (freier Port) in einem Thread; merkt sich jede Anfrage. `/weiter` leitet um, `/gross` liefert 10000 Bytes, `/esc` einen Steuerzeichen-Body."""
+
+    def __init__(self):
+        self.anfragen = []
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _antwort(self):
+                laenge = int(self.headers.get("content-length") or 0)
+                server.anfragen.append({"methode": self.command, "pfad": self.path, "header": {k.lower(): v for k, v in self.headers.items()}, "body": self.rfile.read(laenge).decode()})
+                status, header, body = 200, [], b"hallo"
+                if self.path.startswith("/weiter"):
+                    status, header = 302, [("Location", "https://elsewhere.invalid/ziel")]
+                elif self.path.startswith("/gross"):
+                    body = b"x" * 10000
+                elif self.path.startswith("/esc"):
+                    body = b"a\x1b[31mrot\x00b"
+                self.send_response(status)
+                for k, v in header:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _antwort
+
+            def log_message(self, *args):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_address[1]
+        self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
+        self.thread.start()
+
+    def beenden(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.thread.join(timeout=10)
+
+
+class Umgebung:
+    def __init__(self, tmp_path, monkeypatch):
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.log = tmp_path / "docker.log"
+        self.log.write_text("")
+        self.server = LokalerServer()
+        fake = self.bin / "docker"
+        fake.write_text(FAKE_DOCKER.format(python=sys.executable))
+        fake.chmod(0o755)
+        config = tmp_path / "docker.json"
+        config.write_text(json.dumps({"loopback": f"127.0.0.1:{self.server.port}"}))
+        (tmp_path / "home").mkdir()
+        (tmp_path / "tmp").mkdir()
+        for name in list(os.environ):
+            if name.startswith(("CLAUDE", "ANTHROPIC", "DOCKER", "NODE_", "SECURITY_AUDIT")):
+                monkeypatch.delenv(name)
+        monkeypatch.setenv("PATH", f"{self.bin}:{os.path.dirname(shutil.which('node') or '/usr/bin/node')}:/usr/bin:/bin")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+        monkeypatch.setenv("FAKE_DOCKER_LOG", str(self.log))
+        monkeypatch.setenv("FAKE_DOCKER_CONFIG", str(config))
+
+    def docker_aufrufe(self):
+        return [json.loads(z) for z in self.log.read_text().splitlines()]
+
+    def anfrage(self, methode="GET", pfad="/ok", header=(), body="", host=ZIELHOST, schema="http", port=80):
+        e = ziele.Eintrag(host, schema, port, datetime.date(2026, 12, 31), [], True, None)
+        return staging.anfrage(e, methode, pfad, list(header), body, LAUF, 30)
+
+
+@pytest.fixture
+def umg(tmp_path, monkeypatch):
+    u = Umgebung(tmp_path, monkeypatch)
+    yield u
+    u.server.beenden()
+
+
+@node_fehlt
+def test_client_argv_mit_host_node(umg, monkeypatch):
+    """Spec § 4.9 Nr. 2 (Pflichttest, M2, M9). Laufzeitfehler: Die argv, die `staging.py` an `docker run` gibt, stimmt nicht mit dem überein, was Node versteht (`-e`-Argument, `--input-type=module`, Client als
+    Text statt Pfad) und der Client läuft im Container nie; Host, Port oder Zugangswert stehen in argv (sichtbar in `ps`) statt per stdin; die Umgebung des docker-Aufrufs trägt `CLAUDE_CODE_*`,
+    `ANTHROPIC_*` oder `NODE_TLS_REJECT_UNAUTHORIZED` (Token der CLI erreicht den Container, TLS-Prüfung aus); die Ausgabe weicht vom Format von `poc.py anfrage` ab (Header, Kürzung auf 4096 Bytes,
+    Steuerzeichen), sodass `pentest_mcp` sie falsch maskiert oder dem Modell Escape-Folgen des Kunden durchreicht; `host_ok` fehlt trotz bestätigtem Host."""
+    import pentest_mcp
+    for name, wert in (("CLAUDE_CODE_OAUTH_TOKEN", "token-1"), ("ANTHROPIC_API_KEY", "key-1"), ("NODE_TLS_REJECT_UNAUTHORIZED", "0"), ("NODE_EXTRA_CA_CERTS", "/x.pem")):
+        monkeypatch.setenv(name, wert)
+    exit_, ausgabe, host_ok = umg.anfrage(header=[("X-Api-Key", WERT), ("Accept", "text/html")], pfad="/ok?x=1")
+    text = ausgabe.decode()
+    assert exit_ == 0 and host_ok is True, text
+    assert text.startswith("status: 200\n") and text.endswith("body:\nhallo\n"), text
+    assert "header: content-length: 5" in text
+    gesehen = umg.server.anfragen
+    assert len(gesehen) == 1 and gesehen[0]["methode"] == "GET" and gesehen[0]["pfad"] == "/ok?x=1"
+    assert gesehen[0]["header"]["x-api-key"] == WERT
+    exit_, ausgabe, host_ok = umg.anfrage(methode="POST", pfad="/ok", body='{"k":"ä"}', header=[("Content-Type", "application/json")])
+    assert exit_ == 0 and host_ok is True
+    assert umg.server.anfragen[1]["methode"] == "POST" and umg.server.anfragen[1]["body"] == '{"k":"ä"}'
+    exit_, ausgabe, _ = umg.anfrage(pfad="/gross")
+    zeilen = ausgabe.decode().split("\n")
+    assert exit_ == 0 and pentest_mcp.GEKUERZT_ZEILE in zeilen and zeilen[zeilen.index(pentest_mcp.GEKUERZT_ZEILE) + 1] == "x" * 4096
+    exit_, ausgabe, _ = umg.anfrage(pfad="/esc")
+    assert exit_ == 0 and ausgabe.decode().endswith("body:\na\\x1b[31mrot\\x00b\n"), ausgabe
+    aufrufe = umg.docker_aufrufe()
+    assert len(aufrufe) == 4
+    client = open(os.path.join(HIER, "..", "docker", "staging-anfrage.mjs"), encoding="utf-8").read()
+    for a in aufrufe:
+        argv = a["argv"]
+        assert argv[:2] == ["run", "-i"] and argv[argv.index("--name") + 1].startswith(f"security-audit-{LAUF}-staging-")
+        argv[argv.index("--name") + 1] = "NAME"
+        assert argv == ["run", "-i", "--rm", "--pull", "never", "--user", "node", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64",
+                        "--read-only", "--tmpfs", "/tmp", "--name", "NAME", staging.IMAGE, "node", "--input-type=module", "-e", client], argv
+        assert not any(ZIELHOST in x or WERT in x for x in argv)
+        assert not [k for k in a["env"] if k.startswith(("CLAUDE", "ANTHROPIC", "NODE_TLS", "NODE_EXTRA", LOOPBACK_VARIABLE))], sorted(a["env"])
+        assert a["env"]["PATH"] == os.environ["PATH"] and a["env"]["HOME"] == os.environ["HOME"]
+    assert staging.IMAGE.startswith("node:22-slim@sha256:") and len(staging.IMAGE.split("sha256:")[1]) == 64
+
+
+@node_fehlt
+def test_redirect_nicht_verfolgt(umg):
+    """TF3-D3. Laufzeitfehler: Der Client folgt einer Weiterleitung der Staging-Instanz auf einen anderen Host und schickt Zugangs-Header (oder den Request) an dieses Ziel; erwartet werden Status 302 und
+    `location` in der Ausgabe und genau ein Request."""
+    exit_, ausgabe, host_ok = umg.anfrage(pfad="/weiter", header=[("X-Api-Key", WERT)])
+    text = ausgabe.decode()
+    assert exit_ == 0 and host_ok is True and text.startswith("status: 302\n") and "header: location: https://elsewhere.invalid/ziel\n" in text, text
+    assert [a["pfad"] for a in umg.server.anfragen] == ["/weiter"]
+
+
+@node_fehlt
+def test_standardport_443_80(umg):
+    """Plan N7. Laufzeitfehler: Der Client vergleicht den Port der gebauten URL (`URL.port` ist bei Standardport leer) mit dem Port des Eintrags und lehnt `https://x.invalid` (443) und `http://x.invalid` (80)
+    als fremden Host/Port mit Exit 2 ab; jede Staging-Instanz auf dem Standardport wäre dann unerreichbar. Das Test-Ziel ist ein Klartext-Server: http/80 liefert 200, https/443 scheitert erst im Handshake (Exit 1)."""
+    exit_, ausgabe, host_ok = umg.anfrage(host="x.invalid", schema="http", port=80, pfad="/ok")
+    assert exit_ == 0 and host_ok is True and ausgabe.decode().startswith("status: 200\n")
+    exit_, _, host_ok = umg.anfrage(host="x.invalid", schema="https", port=443, pfad="/ok")
+    assert exit_ == 1 and host_ok is True
+
+
+@node_fehlt
+def test_client_kein_request_bei_fremdem_host(umg):
+    """Zweite Linie hinter `anfrage_pruefen` (Plan N7). Laufzeitfehler: Der Client schickt einen Request, obwohl Pfad (`//host`, `http://host`, Benutzerangabe, Backslash), Header (`Host`) oder die gebaute URL
+    (Benutzerangabe oder Pfad im Host des Eintrags: die URL zeigt auf einen anderen Host als freigegeben) auf einen anderen Host zeigen; erwartet werden Exit 2, `host_ok` falsch und kein Request am Server.
+    Die Gegenprobe (normaler Request kommt an) belegt, dass der Test den Server wirklich erreicht."""
+    assert umg.anfrage()[0] == 0 and len(umg.server.anfragen) == 1
+    for kw in (dict(pfad="//evil.invalid/x"), dict(pfad="http://evil.invalid/x"), dict(pfad="/x@evil.invalid"), dict(pfad="/x?u=http://evil.invalid"), dict(pfad="/x\\evil.invalid"),
+               dict(header=[("Host", "evil.invalid")]), dict(header=[("hOsT", "evil.invalid")]), dict(host="good.invalid:443@evil.invalid"), dict(host="evil.invalid/x")):
+        exit_, _, host_ok = umg.anfrage(**kw)
+        assert exit_ == 2 and host_ok is False, kw
+    assert len(umg.server.anfragen) == 1
+
+
+@node_fehlt
+def test_loopback_variable_nie_in_docker_argv(umg, monkeypatch):
+    """Plan N7/M9. Laufzeitfehler: Die Testnaht `SECURITY_AUDIT_STAGING_TEST_LOOPBACK` erreicht den echten Container (als `-e`/`--env` in argv oder über die Umgebung des docker-Aufrufs, auch wenn sie im Prozess
+    von `staging.py` gesetzt ist) und leitet dort jede Verbindung an 127.0.0.1 um; erwartet werden: weder Name noch Wert in argv außer im Client-Text, keine Umgebungsvariable beim docker-Aufruf."""
+    monkeypatch.setenv(LOOPBACK_VARIABLE, "127.0.0.1:9")
+    assert umg.anfrage()[0] == 0
+    (aufruf,) = umg.docker_aufrufe()
+    argv = aufruf["argv"]
+    assert argv.count("-e") == 1 and "--env" not in argv and "--env-file" not in argv and not any(a.startswith(("-e=", "--env")) for a in argv)
+    assert not any("127.0.0.1:9" in a for a in argv) and not any(LOOPBACK_VARIABLE in a for a in argv[:argv.index("-e")])     # nur der Client-Text (nach `-e`) nennt den Namen
+    assert LOOPBACK_VARIABLE not in aufruf["env"]

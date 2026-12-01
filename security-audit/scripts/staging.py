@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Staging-Anfragen des Pentest-Agenten im Skill security-audit (TF3; nur Standardbibliothek; Bibliotheksmodul ohne `__main__`, kein Aufruf von Hand, Spec § 4.9 Nr. 1).
 
-Dieser Teil (Task 2a) ist der **reine Prüfteil**: keine Datei, kein Prozess, kein Netz. Task 2b/2c ergänzen Client, Container-Aufruf, Maskierung und Takt. `pentest_mcp.py` ruft die Prüfungen im
-MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` darf `pentest_mcp` nie importieren (`pentest_mcp` importiert `_lesarten` von hier).
+Der **Prüfteil** (Task 2a) ist rein: keine Datei, kein Prozess, kein Netz. Der **Aufrufteil** (Task 2b, `anfrage` unten) startet den Wegwerf-Container mit dem Client `docker/staging-anfrage.mjs`; Maskierung (4a) und
+Takt (2c) kommen dazu. `pentest_mcp.py` ruft die Prüfungen im MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` importiert `pentest_mcp` nie auf Modulebene (`pentest_mcp` importiert
+`_lesarten` von hier; `anfrage` holt sich `POC_UMGEBUNG` per Funktions-Import).
 
 API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, Wert)`, `body` als `str`, `eintrag` ein `ziele.Eintrag`):
 - `anfrage_pruefen(methode, pfad, header, body, eintrag) -> None | Ablehnung`: `None` heißt erlaubt. Der Text einer `Ablehnung` ist fest und nennt nie den geprüften Wert, den Host oder einen Zugangswert.
@@ -12,6 +13,10 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
 - `platzhalter_ersetzen(header, eintrag) -> list | Ablehnung`: ersetzt `<ZUGANG:name>` im Wert des Headers, dessen Name (Groß-/Kleinschreibung egal) der `header_name` des Zugangs ist; ein Platzhalter in einem
   anderen Header oder mit unbekanntem Namen ist eine Ablehnung. Reihenfolge: **erst** `anfrage_pruefen` (sieht nur Platzhalter), **dann** ersetzen; ein ersetzter Wert wird nie erneut geprüft (ein Token kann wie ein
   Hostname aussehen) und taucht nie in einer Ablehnung auf.
+- `anfrage(eintrag, methode, pfad, header, body, lauf, frist) -> (exit, ausgabe, host_ok)`: genau ein Request über den Container (Spec § 4.9 Nr. 2); keine Prüfung und kein Zugriff auf die Erlaubtliste (das macht der Aufrufer:
+  `anfrage_pruefen`, `platzhalter_ersetzen`, Neuprüfung des Eintrags). `header` trägt schon die ersetzten Werte. `exit`: 0 Antwort (jeder Status), 1 Fehler oder Frist (`frist` Sekunden, höchstens 45), 2 vom Client abgelehnt
+  (fremder Host/Port/Schema, Pfadregel), 5 Docker (nicht startbar, `docker run` selbst gescheitert). `ausgabe` (`bytes`, wie `poc.py anfrage` auf stdout: `status:`, `header:`, `body:`, entschärft, höchstens `poc.AUSGABE_MAX`);
+  `host_ok` ist wahr, wenn der Client Host, Port und Schema bestätigt hat (Zeile `host_ok` auf seinem stderr; der Host steht nie in der Ausgabe).
 - `Ablehnung(text)`: `NamedTuple` mit dem festen Text (für `isError` des MCP-Werkzeugs; zählt nicht als Request).
 - `_lesarten(text)`: der Text roh und dekodiert (URL, JSON-Escapes, beides hintereinander, bis zu drei Runden). Aus `pentest_mcp.py` hierher verschoben (Plan N5/M3); Verhalten unverändert.
 
@@ -37,11 +42,14 @@ import ipaddress
 import json
 import os
 import re
+import secrets
+import subprocess
 import sys
 import urllib.parse
 from typing import NamedTuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HIER = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HIER)
 import poc  # noqa: E402
 
 # ------------------------------------------------------------------------------------ Texte und Konstanten
@@ -53,6 +61,13 @@ TEXT_HEADER = "Anfrage abgelehnt: Header nicht erlaubt"
 TEXT_PLATZHALTER = "Anfrage abgelehnt: Platzhalter nur im Header des eigenen Zugangs"
 TEXT_NETZ = "Anfrage abgelehnt: Netzziel im Request (keine Hosts, IP-Adressen oder URLs)"
 TEXT_FEHLER = "Anfrage abgelehnt: Prüfung nicht möglich"
+
+# Image des Clients: Multi-Arch-Index von `node:22-slim`, am 2026-12-01 aus `RepoDigests` des lokalen Images gelesen (`docker image inspect node:22-slim --format '{{json .RepoDigests}}'`, Image zuvor einmal von Docker
+# Hub gezogen). Der Code zieht nie selbst (`--pull never`); fehlt das Image, scheitert `docker run` (Exit 5) und `starten` weist darauf hin (Task 3c).
+IMAGE = "node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
+CLIENT_DATEI = os.path.join(HIER, "..", "docker", "staging-anfrage.mjs")
+CONTAINER_FRIST = 45                                                                                                  # Sekunden je Container (der Client selbst: 20 s Timeout)
+CLIENT_HOST_OK = "host_ok"                                                                                            # Zeile auf stderr des Clients, wenn Host, Port und Schema stimmen
 
 LESEMETHODEN = ("GET", "HEAD", "OPTIONS")
 VERBOTENE_HEADER = ("host", "x-host", "x-forwarded-host", "x-forwarded-server", "x-forwarded-for", "forwarded", "x-original-url", "x-rewrite-url")     # Spec § 4.8 Nr. 5, DP1 Nr. 6
@@ -341,3 +356,61 @@ def platzhalter_ersetzen(header: list, eintrag) -> list | Ablehnung:
         return Ablehnung(TEXT_PLATZHALTER)
     werte = {z["name"]: z["header_wert"] for z in eintrag.zugaenge}
     return [(name, _PLATZHALTER_RE.sub(lambda m: werte[m.group(1)], wert)) for name, wert in header]
+
+
+# ------------------------------------------------------------------------------------ Aufrufteil (Task 2b): Request über den Wegwerf-Container
+
+def _docker_umgebung() -> dict:
+    """Umgebung für `docker`: nur die Allowlist `pentest_mcp.POC_UMGEBUNG`, nie `os.environ` (kein `CLAUDE_CODE_*`, kein `NODE_TLS_REJECT_UNAUTHORIZED`, keine Testnaht). Funktions-Import:
+    `pentest_mcp` importiert beim Laden `_lesarten` aus diesem Modul."""
+    import pentest_mcp
+    return {name: os.environ[name] for name in pentest_mcp.POC_UMGEBUNG if name in os.environ}
+
+
+def _container_argv(name: str, client: str) -> list:
+    """argv von `docker run` (ohne `docker`): Client als `-e <Text>`, sonst keine Argumente; Host und Zugänge gehen per stdin (Spec § 4.9 Nr. 2), keine `--env`, kein `--network`."""
+    return ["run", "-i", "--rm", "--pull", "never", "--user", "node", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64",
+            "--read-only", "--tmpfs", "/tmp", "--name", name, IMAGE, "node", "--input-type=module", "-e", client]
+
+
+def _takt_abwarten(eintrag) -> None:
+    """Einhängestelle für den Takt je Host (Task 2c: Takt-Datei, `flock`, 0,5 s); wird in `anfrage` vor `docker run` aufgerufen. Bis dahin ohne Wirkung."""
+
+
+def _container_entfernen(name: str, umgebung: dict) -> None:
+    """Nach einer Zeitüberschreitung den eigenen Container entfernen (best effort); der abgebrochene `docker run` hält ihn sonst am Leben."""
+    try:
+        subprocess.run(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=umgebung, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def anfrage(eintrag, methode: str, pfad: str, header: list, body: str, lauf: str, frist: float) -> tuple:
+    """Ein Request an das Staging-Ziel über `docker run` mit dem Client `docker/staging-anfrage.mjs` (Moduldoku: Rückgabe `(exit, ausgabe, host_ok)`, Exit 0/1/2/5). Keine Prüfung hier, kein Listenzugriff."""
+    _takt_abwarten(eintrag)
+    try:
+        with open(CLIENT_DATEI, encoding="utf-8") as f:
+            client = f.read()
+    except OSError:
+        return 5, b"", False
+    stdin = json.dumps({"schema": eintrag.schema, "host": eintrag.host, "port": eintrag.port, "methode": methode, "pfad": pfad, "header": [list(h) for h in header], "body": body}).encode("utf-8")
+    name = f"security-audit-{lauf}-staging-{secrets.token_hex(3)}"
+    umgebung = _docker_umgebung()
+    try:
+        p = subprocess.Popen(["docker", *_container_argv(name, client)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=umgebung)
+    except OSError:
+        return 5, b"", False
+    try:
+        out, err = p.communicate(stdin, timeout=min(frist, CONTAINER_FRIST))
+    except subprocess.TimeoutExpired:
+        p.kill()                                           # nur der eigene Kindprozess
+        try:
+            p.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        _container_entfernen(name, umgebung)
+        return 1, b"", False
+    exit_ = p.returncode if p.returncode in (0, 1, 2) else 5
+    host_ok = exit_ in (0, 1) and CLIENT_HOST_OK in err.decode("utf-8", "replace").splitlines()
+    text = poc._entschaerfen(out[:poc.AUSGABE_MAX].decode("utf-8", "replace"))[:poc.AUSGABE_MAX]
+    return exit_, text.encode("utf-8"), host_ok
