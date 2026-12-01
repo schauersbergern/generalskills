@@ -589,3 +589,39 @@ def test_takt_sperrfrist_30s_ergibt_ablehnung(umg_takt):
     assert umg_takt.docker_aufrufe() == []
     assert umg_takt.anfrage()[0] == 0
     assert len(umg_takt.docker_aufrufe()) == 1
+
+
+def test_takt_datei_fifo_oder_link_ergibt_ablehnung(tmp_path, monkeypatch):
+    """Review Fix-Runde 2. Laufzeitfehler: Liegt am Takt-Pfad (gemeinsames `/tmp` unter Linux) eine FIFO, blockiert `open` ohne `O_NONBLOCK` für immer, bevor eine Frist greift, und die Staging-Anfrage hängt
+    unbegrenzt; ein Link am Takt-Pfad (ins Leere oder auf eine fremde Datei) wird ohne `O_NOFOLLOW` verfolgt (Takt-Datei wird angelegt oder die Datei hinter dem Link bekommt die Rechte 0600). Erwartet je Fall:
+    `_takt_datei_oeffnen` gibt `None` zurück (die Prüfung auf eine normale Datei greift selbst; `flock` auf eine FIFO scheitert unter macOS ohnehin, gelingt aber unter Linux) und `takt_abwarten(frist_s=0.3)`
+    kehrt im Daemon-Thread innerhalb von 10 s mit `Ablehnung` zurück (kein Request); die Datei hinter dem Link behält ihre Rechte."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    e = ziele.Eintrag(ZIELHOST, "https", 443, datetime.date(2026, 12, 31), [], False, None)
+    pfad = takt_datei(ZIELHOST)
+    fremd = tmp_path / "fremd"
+    fremd.write_text("x")
+    fremd.chmod(0o644)
+    faelle = {"fifo": lambda: os.mkfifo(pfad, 0o600), "link ins Leere": lambda: os.symlink(str(tmp_path / "gibt-es-nicht"), pfad), "link auf Datei": lambda: os.symlink(str(fremd), pfad)}
+    for name, anlegen in faelle.items():
+        anlegen()
+        ergebnis = []
+
+        def aufrufen():
+            fd = staging._takt_datei_oeffnen(e.host)
+            if fd is not None:
+                os.close(fd)
+            ergebnis.append((fd is None, staging.takt_abwarten(e, frist_s=0.3)))
+
+        aufruf = threading.Thread(target=aufrufen, daemon=True)
+        aufruf.start()
+        aufruf.join(10)
+        haengt = aufruf.is_alive()
+        if haengt:
+            os.close(os.open(pfad, os.O_RDWR | os.O_NONBLOCK))     # gibt einen blockierten `open` der FIFO frei, damit der Thread endet
+            aufruf.join(10)
+        os.remove(pfad)
+        assert not haengt, name
+        assert ergebnis == [(True, staging.Ablehnung("Anfrage abgelehnt: Takt-Sperre nicht erhalten"))], name
+    assert fremd.stat().st_mode & 0o777 == 0o644
+    assert not (tmp_path / "gibt-es-nicht").exists()

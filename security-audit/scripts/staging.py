@@ -395,10 +395,10 @@ def _takt_pfad(host: str) -> str:
 
 
 def _takt_datei_oeffnen(host: str) -> int | None:
-    """Öffnet die Takt-Datei (`O_NOFOLLOW`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei und Besitzer ist der aktuelle User (sonst `None`); abweichende Rechte der eigenen Datei
+    """Öffnet die Takt-Datei (`O_NOFOLLOW`, `O_NONBLOCK`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei (keine FIFO, kein Gerät) und Besitzer ist der aktuelle User (sonst `None`); abweichende Rechte der eigenen Datei
     (anderer Modus, ungewöhnliche umask) werden auf 0600 gesetzt, damit die Takt-Datei den Takt nicht dauerhaft blockiert."""
     try:
-        fd = os.open(_takt_pfad(host), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)       # nur lesend: `flock` braucht kein Schreibrecht, die Datei bleibt leer
+        fd = os.open(_takt_pfad(host), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), 0o600)       # nur lesend (`flock` braucht kein Schreibrecht); `O_NONBLOCK`: `open` einer FIFO am Takt-Pfad blockiert sonst ohne Frist
     except OSError:
         return None
     try:
