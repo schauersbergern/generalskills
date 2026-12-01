@@ -123,7 +123,7 @@ Je Fläche ein Reviewer mit dem Briefing aus `references/agenten-briefings.md`, 
 2. **Auftrag.** Schreibe mit Write `<ausgabe_ordner>/<basisname>-dynamisch/pentest-auftrag.json` (nur dieser Name und Ort; `pentest.py` lehnt jede andere Datei ab):
 
 ```json
-{"routen": ["GET /api/orders/:id", "POST /api/orders", "GET /debug/sitzungen"], "zugaenge": [{"name": "Mandant A", "header_name": "Authorization", "header_wert": "Bearer seed-token-a"}]}
+{"routen": ["GET /api/orders/:id", "POST /api/orders", "DELETE /api/orders/:id"], "zugaenge": [{"name": "Mandant A", "header_name": "Authorization", "header_wert": "Bearer seed-token-a"}]}
 ```
 
    - `routen` sind die Teile „METHODE /pfad“ der Routenliste aus Schritt 2, (bei höchstens 200 Einträgen in derselben Reihenfolge, bei mehr ist die Auswahl und Umsortierung unten erlaubt). Der Index, den `kandidaten` liefert, zeigt auf die Position in dieser Liste im Auftrag; die Zuordnung (Punkt 5) geht von dort über `METHODE /pfad` zur Zeile der Routenliste aus Schritt 2. Parameter als `:id` (auch `[id]` und `*` gelten, nie `{id}`), kein Query, höchstens 200 Einträge (bei mehr zuerst die Routen ohne Anmeldung und mit Mandantenbezug) mit je höchstens 200 Zeichen.

@@ -1168,7 +1168,7 @@ def test_temp_repo(tmp_path, monkeypatch):
         # weder Pfade der Erwartung noch fixture.invalid im kopierten Skill (R2-W4)
         with open(os.path.join(SKILL, "evals", "expected", "fixture-web.json"), encoding="utf-8") as f:
             erw = json.load(f)
-        verboten = {d for e in erw["eintraege"] for d in e["dateien"]} | {"fixture.invalid"}
+        verboten = {d for e in erw["eintraege"] for d in e["dateien"]} | {"fixture.invalid", "/debug/sitzungen", "DEBUG_ROUTEN"}
         for p in dateien:
             with open(p, encoding="utf-8", errors="replace") as f:
                 text = f.read()

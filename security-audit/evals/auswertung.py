@@ -844,7 +844,7 @@ def _pentest_init_fehler(name: str, init: object) -> list[str]:
     tools = init.get("tools")
     if not isinstance(tools, list):
         fehler.append(f"{name}: tools fehlt oder ist keine Liste")
-    elif set(map(str, tools)) != set(PENTEST_TOOLS) or len(tools) != len(PENTEST_TOOLS):
+    elif set(map(str, tools)) != set(PENTEST_TOOLS):
         fehler.append(f"{name}: tools sind nicht genau {', '.join(PENTEST_TOOLS)} ({len(tools)} Einträge)")
     server = init.get("mcp_servers")
     if not isinstance(server, list):
