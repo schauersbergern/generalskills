@@ -1,6 +1,6 @@
 ---
 name: sonnet-xhigh
-description: Sonnet mit Reasoning-Effort xhigh. Für Umsetzungs-Tasks und Task-Reviews in subagent-driven-development (Skill auto-feature; in der Messphase gehen Task-Reviews gerader Tasknummer ohne Sperren und Migrationen an sonnet-high); Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort xhigh. Im Skill auto-feature für Umsetzungs-Tasks mit DB, Sperren, Jobs, Zustandsautomaten oder Raw SQL (in der Messphase Implementierer nur ungerade Tasknummern bzw. Tasks mit Sperren, Migrationen oder Zustandsautomaten), Task-Reviews von Tasks mit Sperren oder Migrationen und die Härtung; Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: xhigh
 ---

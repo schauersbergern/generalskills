@@ -10,11 +10,13 @@ Format und Spalten: Skill auto-feature, Abschnitt „Agent-Statistik“. Nur Sta
   agent-stats.py import <datei> <local_…|cli-uuid|self> [--tf TF2 …] [--kopf "Repo: …"]
   agent-stats.py bewerte <datei>  < JSON-Zeilen {"tf": "TF2", "rolle": "Spec-Review R1", "bwk": "0/1/3", …}
   agent-stats.py summarize <datei> [--write]
-  agent-stats.py summarize-all [--root ~/.claude/agent-stats] [--seit 2026-10-22] [--nach-version]
+  agent-stats.py summarize-all [--root ~/.claude/agent-stats] [--repos ~/Projects …] [--seit 2026-10-22]
+      [--nach-version]
   agent-stats.py stamp <datei> [--stand "generalskills@abc1234 (…)"] [--hinweis "…"] [--ersetzen]
   agent-stats.py threads <local_…|cli-uuid|self> … [--subagents] [--md]
 
-Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf für den Skill-Stand, Standard 10).
+Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10); AGENT_STATS_REPOS (Ordner für
+summarize-all wie --repos, mit : getrennt).
 """
 import argparse
 import datetime as dt
@@ -32,8 +34,22 @@ import time
 SPALTEN = ["#", "Zeitpunkt", "TF", "Rolle", "Agent-Typ", "Modell", "Effort", "tokens",
            "Δ tokens", "duration_ms", "tool_uses", "B/W/K", "angenommen", "betriebsrelevant",
            "Fix-Runden", "Status"]
-TYPEN = {"opus-xhigh": ("opus", "xhigh"), "sonnet-xhigh": ("sonnet", "xhigh"),
-         "sonnet-high": ("sonnet", "high")}
+TYPEN = {"opus-xhigh": ("opus", "xhigh"), "opus-high": ("opus", "high"),
+         "sonnet-xhigh": ("sonnet", "xhigh"), "sonnet-high": ("sonnet", "high")}
+# Laufende Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes
+# Wort) und Agent-Typ, gezählt ab „seit“ (Zeitpunkt der Zeile). Ziel = bewertete Zeilen je Gruppe bzw.
+# bei art „impl“ Tasks mit bewertetem Task-Review. Danach entscheidet der User über die Regel.
+MESSPHASEN = [
+    {"name": "Opus-Effort Spec-Review", "seit": "2026-12-01", "ziel": 20, "art": "review",
+     "a": ("Spec-Review-H", "opus-high"), "b": ("Spec-Review", "opus-xhigh")},
+    {"name": "Opus-Effort Plan-Review", "seit": "2026-12-01", "ziel": 20, "art": "review",
+     "a": ("Plan-Review-H", "opus-high"), "b": ("Plan-Review", "opus-xhigh")},
+    {"name": "Implementierer", "seit": "2026-12-01", "ziel": 20, "art": "impl",
+     "a": ("Impl-M", "sonnet-high"), "b": ("Impl-V", "sonnet-xhigh")},
+]
+# Ordner, die die Suche nach Statistik-Dateien in Repos überspringt (Worktree-Kopien, Abhängigkeiten).
+OHNE_ORDNER = {"node_modules", ".git", ".worktrees", ".venv", "venv", "dist", "build", ".next",
+               "__pycache__"}
 # Preisverhältnisse relativ zu frischem Input desselben Modells (Anthropic-Listenpreise, für Opus und
 # Sonnet gleich). Cache-Writes: 5-min-Cache ×1,25, 1-h-Cache ×2. Modelle nicht untereinander verrechnen.
 FAKTOR = {"input": 1.0, "cache_write_5m": 1.25, "cache_write_1h": 2.0, "cache_read": 0.1, "output": 5.0}
@@ -297,6 +313,7 @@ def lies_zeilen(pfad, uebersprungen=None):
             bwk = re.search(r"(\d+)/(\d+)/(\d+)", c[11])
             betr = re.match(r"\s*(\d+)", c[13])  # „–“ = nicht erhoben
             out.append({"nr": int(c[0]), "gruppe": gruppe(c[3]), "typ": c[4], "delta": delta,
+                        "zeit": c[1][:10], "tf": c[2], "rolle": c[3], "fix": zahl(c[14]) or 0,
                         "ms": zahl(c[9]), "bwk": tuple(map(int, bwk.groups())) if bwk else None,
                         "betr": int(betr.group(1)) if betr else None,
                         "abgebrochen": c[15].strip().lower().startswith("abgebrochen")})
@@ -343,8 +360,11 @@ def cmd_summarize(a):
         sys.exit("Keine auswertbaren Zeilen (Spalten wie im Format, Δ tokens als Zahl).")
     # Unbewertete Prüfläufe verzerren die Raten je 100k (Cockpit-Lauf 2026-11-13: 44 von 60
     # Task-Reviews ohne Urteil); fehlende Threads machen Kostenaussagen unmöglich.
+    # Auch Prüfrollen außerhalb der Skills („Test-Review“ der Test-Entrümpelung 2026-11-28: 54 Opus-
+    # Läufe ohne ein Urteil) zählen: jede Rolle mit „Review“ im Namen.
     offen = [f"#{r['nr']}" for r in rows
-             if r["gruppe"].startswith(PRUEFROLLEN) and r["bwk"] is None and r["betr"] is None
+             if (r["gruppe"].startswith(PRUEFROLLEN) or "Review" in r["gruppe"])
+             and r["bwk"] is None and r["betr"] is None
              and not r["abgebrochen"]]  # ein abgebrochener Lauf hat kein Urteil und braucht keins
     if offen:
         print(f"{len(offen)} Prüfläufe ohne bewerte (B/W/K und betriebsrelevant leer): "
@@ -375,27 +395,164 @@ def cmd_summarize(a):
     print(f"Auswertung geschrieben: {pfad}")
 
 
+def repo_name(ordner, cache):
+    """Name des Repos, zu dem ordner gehört; Worktrees (auch außerhalb des Repos) ergeben den Namen des
+    Haupt-Checkouts, damit ihre Kopien derselben Datei als Dublette erkannt werden."""
+    if ordner not in cache:
+        name = None
+        try:
+            common = git(ordner, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        except GitAusfall:
+            common = None
+        if common:
+            common = common.rstrip("/")
+            name = os.path.basename(os.path.dirname(common)) if os.path.basename(common) == ".git" \
+                else os.path.basename(common)
+        cache[ordner] = name
+    return cache[ordner]
+
+
+def repo_dateien(start):
+    """Statistik-Dateien (*-agent-stats.md) unter start, ohne Worktree-Kopien und Abhängigkeiten;
+    je Datei (Repo-Name, Pfad)."""
+    cache, out = {}, []
+    start = os.path.expanduser(start)
+    for ordner, unter, dateien in os.walk(start):
+        unter[:] = [u for u in unter if u not in OHNE_ORDNER
+                    and not (os.path.basename(ordner) == ".claude" and u == "worktrees")]
+        for d in dateien:
+            if d.endswith("-agent-stats.md"):
+                name = repo_name(ordner, cache) or os.path.relpath(ordner, start).split(os.sep)[0]
+                out.append((name, os.path.join(ordner, d)))
+    return out
+
+
+def thread_ie(text):
+    """Input-Äquivalent je Subagent aus dem Abschnitt „Threads“ („↳ <typ>: <Beschreibung>“);
+    mehrdeutige Beschreibungen fallen weg."""
+    out = {}
+    for z in text.splitlines():
+        if not z.lstrip().startswith("|") or "↳" not in z:
+            continue
+        c = zellen(z)
+        name = c[0].split("↳", 1)[1].strip()
+        name = name.split(":", 1)[1].strip() if ":" in name else name
+        ie = zahl(c[-1])
+        out[name] = None if name in out else ie
+    return out
+
+
+def median_text(werte, teiler=1, einheit=""):
+    werte = [w for w in werte if w is not None]
+    if not werte:
+        return "–"
+    return f"{statistics.median(werte) / teiler:,.0f}".replace(",", ".") + einheit
+
+
+def je_lauf(n, nenner):
+    return f"{n / nenner:.2f}".replace(".", ",") if nenner else "–"
+
+
+def messphasen(rows):
+    """Stand der laufenden Messphasen aus MESSPHASEN."""
+    def tasknr(rolle):
+        m = re.search(r"\bT(\d+)", rolle)
+        return m.group(1) if m else None
+
+    if not any(r["gruppe"] == m["a"][0] for m in MESSPHASEN for r in rows):
+        return ["Messphasen: noch keine Zeilen der Messgruppen ("
+                + ", ".join(m["a"][0] for m in MESSPHASEN) + ")."]
+    kopf = ["Messphase", "Gruppe", "Agent-Typ", "n (Ziel)", "B+W je Lauf bzw. Task",
+            "betriebsrelevant je Lauf bzw. Task", "Fix-Runden je Task", "Median Δ tokens",
+            "Median Input-Äquivalent"]
+    out, status = ["## Messphasen", "", zeile_md(kopf), zeile_md(["---"] * len(kopf))], []
+    for m in MESSPHASEN:
+        ns = []
+        for g, t in (m["a"], m["b"]):
+            v = [r for r in rows if r["gruppe"] == g and r["typ"] == t and r["zeit"] >= m["seit"]
+                 and not r["abgebrochen"]]
+            if m["art"] == "review":
+                bew = [r for r in v if r["bwk"]]
+                betr = [r for r in v if r["betr"] is not None]
+                n = len(bew)
+                werte = [je_lauf(sum(sum(r["bwk"][:2]) for r in bew), n),
+                         je_lauf(sum(r["betr"] for r in betr), len(betr)), "–"]
+                basis = v
+            else:
+                # Ein Task zählt, sobald ein Task-Review oder Re-Review dazu bewertet ist; Fix-Runden =
+                # Fortsetzungen des Implementierers plus frische Fixer desselben Tasks.
+                tasks = []
+                for r in v:
+                    nr = tasknr(r["rolle"])
+                    gleich = [x for x in rows if x["datei"] == r["datei"] and x["tf"] == r["tf"]
+                              and tasknr(x["rolle"]) == nr]
+                    rev = [x for x in gleich if x["gruppe"] in ("Task-Review", "Re-Review") and x["bwk"]]
+                    if rev:
+                        fixer = sum(1 for x in gleich if x["gruppe"] == "Fix")
+                        tasks.append((sum(sum(x["bwk"][:2]) for x in rev),
+                                      sum(x["betr"] or 0 for x in rev), r["fix"] + fixer))
+                n = len(tasks)
+                werte = [je_lauf(sum(x[0] for x in tasks), n), je_lauf(sum(x[1] for x in tasks), n),
+                         je_lauf(sum(x[2] for x in tasks), n)]
+                basis = v
+            ns.append(n)
+            out.append(zeile_md([m["name"], g, t, f"{n} ({m['ziel']})", *werte,
+                                 median_text([r["delta"] for r in basis]),
+                                 median_text([r.get("ie") for r in basis])]))
+        if min(ns) >= m["ziel"]:
+            status.append(f"**{m['name']}: Abbruchkriterium erreicht ({ns[0]} und {ns[1]}), "
+                          f"Entscheidung des Users fällig.**")
+        else:
+            status.append(f"{m['name']}: läuft ({ns[0]} und {ns[1]} von je {m['ziel']}, seit {m['seit']}).")
+    return out + [""] + status
+
+
 def cmd_summarize_all(a):
     root = os.path.expanduser(a.root)
     rows, je_repo, dateien, ohne, weg = [], {}, 0, [], 0
+    # Kandidaten: alle Dateien unter root, dazu *-agent-stats.md aus Repos (--repos, AGENT_STATS_REPOS).
+    # Dieselbe Datei aus Haupt-Checkout, Worktree oder beiden Ablagen zählt einmal: Schlüssel Repo und
+    # Dateiname, es gilt die Fassung mit den meisten Datenzeilen.
+    kandidaten = []
     for pfad in sorted(glob.glob(os.path.join(root, "**", "*.md"), recursive=True)):
+        kandidaten.append((os.path.relpath(pfad, root).split(os.sep)[0], pfad))
+    starts = list(a.repos or []) + [s for s in os.environ.get("AGENT_STATS_REPOS", "").split(os.pathsep) if s]
+    for s in starts:
+        kandidaten += repo_dateien(s)
+    gewaehlt, betrachtet = {}, 0
+    for repo, pfad in kandidaten:
         name = os.path.basename(pfad)
         if a.seit and name[:10] < a.seit:
             continue
+        betrachtet += 1
         uebersprungen = []
         r = lies_zeilen(pfad, uebersprungen)
+        schluessel = (repo.lower(), name)
+        alt = gewaehlt.get(schluessel)
+        wert = (len(r), os.path.getmtime(pfad))
+        if alt is None or wert > alt[0]:
+            gewaehlt[schluessel] = (wert, repo, pfad, r, uebersprungen)
+    doppelt = betrachtet - len(gewaehlt)
+    for _, repo, pfad, r, uebersprungen in sorted(gewaehlt.values(), key=lambda g: g[2]):
         weg += len(uebersprungen)
         with open(pfad, encoding="utf-8") as f:
-            st = staende(f.read().splitlines())
+            text = f.read()
+        st = staende(text.splitlines())
+        ies = thread_ie(text)
         for x in r:
             x["stand"] = next((t for ab, t in reversed(st) if x["nr"] >= ab), "unbekannt")
+            x["datei"] = pfad
+            x["ie"] = ies.get(f"{x['tf']} {x['rolle']}" if x["tf"] not in ("", "–", "-") else x["rolle"])
         if r:
             dateien += 1
-            repo = os.path.relpath(pfad, root).split(os.sep)[0]
-            je_repo[repo] = je_repo.get(repo, 0) + sum(x["delta"] for x in r)
+            # Gleicher Repo-Name in anderer Schreibweise (Ablage gegen Checkout) ist ein Repo.
+            name, s = je_repo.get(repo.lower(), (repo, 0))
+            je_repo[repo.lower()] = (name, s + sum(x["delta"] for x in r))
             rows += r
         else:
-            ohne.append(os.path.relpath(pfad, root))
+            ohne.append(os.path.relpath(pfad, root) if pfad.startswith(root + os.sep) else pfad)
+    if doppelt > 0:
+        print(f"{doppelt} Dubletten (Worktree-Kopien, beide Ablagen) nicht doppelt gezählt.", file=sys.stderr)
     if ohne:
         print(f"Ohne auswertbare Zeilen (nicht im Standardformat?), {len(ohne)} Dateien: {', '.join(ohne)}",
               file=sys.stderr)
@@ -421,8 +578,9 @@ def cmd_summarize_all(a):
     else:
         print("\n".join(auswertung(rows)))
     print("\n| Repo | Σ Δ tokens |\n| --- | --- |")
-    for repo, s in sorted(je_repo.items(), key=lambda kv: -kv[1]):
+    for repo, s in sorted(je_repo.values(), key=lambda kv: -kv[1]):
         print(f"| {repo} | {s:,} |".replace(",", "."))
+    print("\n" + "\n".join(messphasen(rows)))
 
 
 def cmd_stamp(a):
@@ -825,6 +983,9 @@ def main():
     s.add_argument("--root", default="~/.claude/agent-stats")
     s.add_argument("--seit", help="nur Dateien ab diesem Datum (Dateiname YYYY-MM-DD-…)")
     s.add_argument("--nach-version", action="store_true", help="je Skill-Stand eine eigene Auswertung")
+    s.add_argument("--repos", action="append", default=[],
+                   help="Ordner, unter dem *-agent-stats.md aus Repos (auto-feature) gesucht werden; mehrfach. "
+                        "Zusätzlich AGENT_STATS_REPOS (mit : getrennt). Worktree-Kopien zählen einmal")
     s.set_defaults(fn=cmd_summarize_all)
 
     s = sub.add_parser("stamp", help="Skill-Stand in den Kopf schreiben (Nachtrag, Handdateien)")
