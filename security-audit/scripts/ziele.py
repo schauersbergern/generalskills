@@ -28,7 +28,7 @@ API:
 - `alle_hosts_lesen() -> list[str]`: nur lesend; die Hosts **aller** Einträge, auch abgelaufener und auch bei einem `rechte`-Fehler (für die Prüfung, dass kein Host in einem Bericht steht);
   bei `fehlt` und `ungueltig` leer. Die Liste wird dafür nicht als gültig behandelt: Nichts an der Freigabe hängt daran.
 - `Eintrag(host, schema, port, ablauf, zugaenge, schreibend, repo)`: `ablauf` ist ein `datetime.date`, `zugaenge` eine Liste von `{"name", "header_name", "header_wert"}` (echte Werte, nur für den
-  MCP-Auftrag; nie ausgeben), `repo` `None` oder der Name.
+  MCP-Auftrag; nie ausgeben), `repo` `None` oder der Name. `repr`/`str`/f-String von `Eintrag` und `Liste` sind fest (`Eintrag(<maskiert>)`) und nennen nie Host oder Zugangswerte.
 
 `pentest_eingabe` darf `ziele` nicht importieren (dieses Modul nutzt dessen Zugangsregeln).
 """
@@ -91,9 +91,16 @@ class Eintrag(NamedTuple):
     schreibend: bool
     repo: str | None
 
+    def __repr__(self) -> str:
+        """Fest ohne Host und Zugangswerte: ein f-String, Log oder fehlgeschlagener Assert gibt sie nie aus."""
+        return "Eintrag(<maskiert>)"
+
 
 class Liste(NamedTuple):
     eintraege: tuple        # Eintrag, in der Reihenfolge der Datei
+
+    def __repr__(self) -> str:
+        return "Liste(<maskiert>)"
 
 
 class _Ungueltig(Exception):

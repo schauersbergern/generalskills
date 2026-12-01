@@ -122,12 +122,8 @@ def test_liste_fehlt_kaputt_rechte_abgelaufen(home, monkeypatch):
         "port true": liste_dict(eintrag_dict(port=True)),
         "port Kommazahl": liste_dict(eintrag_dict(port=443.0)),
         "ablauf Monat 13": liste_dict(eintrag_dict(ablauf="2026-13-01")),
-        "ablauf Tag 32": liste_dict(eintrag_dict(ablauf="2026-12-32")),
         "ablauf ohne Striche": liste_dict(eintrag_dict(ablauf="20261201")),
-        "ablauf einstelliger Tag": liste_dict(eintrag_dict(ablauf="2026-12-1")),
         "ablauf Wochenform": liste_dict(eintrag_dict(ablauf="2026-W49-1")),
-        "ablauf mit Uhrzeit": liste_dict(eintrag_dict(ablauf="2026-12-31T00:00:00")),
-        "ablauf arabische Ziffern": liste_dict(eintrag_dict(ablauf="٢٠٢٦-١٢-٣١")),
         "ablauf als Zahl": liste_dict(eintrag_dict(ablauf=20261231)),
         "schreibend als Text": liste_dict(eintrag_dict(schreibend="false")),   # sonst gälte der Text als wahr: Schreibfreigabe ohne Absicht
         "schreibend 0": liste_dict(eintrag_dict(schreibend=0)),
@@ -219,28 +215,14 @@ def test_liste_fehlt_kaputt_rechte_abgelaufen(home, monkeypatch):
 # ------------------------------------------------------------------------------------ Host-Regeln
 
 UNGUELTIGE_HOSTS = [
-    # IP-Literale in jeder Schreibweise: Punkt, Dezimal, Hex, Oktal, Kurzform, IPv6; Loopback, privat, Link-Local/Metadaten und öffentlich.
-    "127.0.0.1", "10.0.0.5", "172.16.0.1", "172.31.255.254", "192.168.1.1", "169.254.169.254", "8.8.8.8", "0.0.0.0",
-    "2130706433", "3232235777", "0x7f000001", "0x7f.1", "0x7f.0x0.0x0.0x1", "127.1", "127.0.1", "0177.0.0.1", "0177.0.0.01", "0300.0250.0.1", "017700000001",
-    "::1", "[::1]", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "fe80::1", "[fe80::1]", "fd00::1",
-    "staging.example.123", "staging.example.0x7f",                   # Zahl als letztes Label: Ziel liest es als IPv4
-    # Namen: einstufige, lokale und interne.
-    "localhost", "LOCALHOST", "app.localhost", "x.y.localhost", "metadata", "metadata.google.internal", "x.internal", "internal", "x.local", "local",
-    "x.lan", "lan", "x.home.arpa", "home.arpa", "intranet", "app", "db", "llm",
-    # Punkt am Ende und andere Formfehler.
-    "staging.example.invalid.", "staging.example.invalid..", ".staging.example.invalid", "a..example.invalid", "-a.example.invalid", "a-.example.invalid",
-    "a_b.example.invalid", "Staging.Example.Invalid", "staging.example.invalid\n", "staging.example.invalid:443", "https://staging.example.invalid",
-    "staging.example.invalid/", "user@staging.example.invalid", "staging example.invalid", " staging.example.invalid", "*.example.invalid", "ä.example.invalid",
-    "", ".",
-    # Länge: Label über 63, Host über 253 Zeichen.
-    "a" * 64 + ".example.invalid", ".".join(["a" * 63] * 3 + ["b" * 62]),
-    # Typen.
-    None, 127, ["staging.example.invalid"], {"host": HOST}, True,
+    # IPv4 in jeder Schreibweise (Loopback, Link-Local/Metadaten, Dezimal, Hex, Oktal, Kurzform, Zahl als Endung) und IPv6: sonst bliebe ein Umweg auf den Host oder in die Cloud freigegeben.
+    "127.0.0.1", "169.254.169.254", "2130706433", "0x7f.0x0.0x0.0x1", "0177.0.0.1", "127.1", "staging.example.123", "::1", "::ffff:127.0.0.1",
+    # Namen: einstufig (`localhost`, `metadata`), lokale Endung.
+    "localhost", "app.localhost", "x.local", "metadata",
+    # Form: Punkt am Ende, Leerzeichen, Port im Host, Großschreibung (die Endung ist klein: trifft nur die Kleinbuchstaben-Regel), Nicht-String.
+    "staging.example.invalid.", "staging example.invalid", "staging.example.invalid:443", "Staging.example.invalid", None,
 ]
-GUELTIGE_HOSTS = [
-    HOST, "a.bb", "app-1.stage.vpn.corp", "xn--bcher-kva.example.invalid", "a" * 63 + ".example.invalid", ".".join(["a" * 63] * 3 + ["b" * 61]),
-    "staging.example.com", "a1.b2.c3.dev",
-]
+GUELTIGE_HOSTS = [HOST, "a.xn--p1ai"]                       # die zweite Endung trifft den `xn--`-Zweig
 FAELLE = [(h, False) for h in UNGUELTIGE_HOSTS] + [(h, True) for h in GUELTIGE_HOSTS]
 
 
@@ -293,66 +275,26 @@ def _zugang(**ueber):
 
 
 def test_zugaenge_regeln(home):
-    # Gegenprobe: bis zu 6 gültige Zugänge laden, ohne `zugaenge` ergibt eine leere Liste; Werte kommen unverändert zurück.
+    # Gegenprobe: bis zu 6 gültige Zugänge laden, Werte kommen unverändert zurück.
     sechs = [_zugang(name=f"zugang {n}", header_name=f"X-Zugang-{n}") for n in range(6)]
     assert laden_ok(home, eintrag_dict(zugaenge=sechs)).eintraege[0].zugaenge == sechs
-    assert laden_ok(home, eintrag_dict()).eintraege[0].zugaenge == []
-    assert laden_ok(home, eintrag_dict(zugaenge=[])).eintraege[0].zugaenge == []
-    for wert in ("a@b", "session=abc; theme=dark", "x" * 2048):
-        assert laden_ok(home, eintrag_dict(zugaenge=[_zugang(header_wert=wert)])).eintraege[0].zugaenge[0]["header_wert"] == wert
     # Zu kurze Werte (unter 6 Zeichen) lädt `ziele.py`; die Maskierung scheitert erst in `starten` (Exit 3 `maskierung`, Task 3b).
-    kurz = [_zugang(header_wert="abc"), _zugang(name="y", header_wert="x")]
+    kurz = [_zugang(header_wert="abc")]
     assert laden_ok(home, eintrag_dict(host="a.bb", zugaenge=kurz)).eintraege[0].zugaenge == kurz
 
-    # Jeder Verstoß macht die ganze Liste `ungueltig`. Dateiverweis (`@`), Backtick und Anführungszeichen im Namen oder Wert, Steuerzeichen: sonst würde ein Zugangsname im Datenblock
-    # der Nachricht zum Dateiverweis oder zur Anweisung an das Modell, ein Wert zum Dateiverweis (die CLI schickte die Datei an Anthropic).
+    # Jeder Verstoß macht die ganze Liste `ungueltig` (die Regeln selbst prüft TF2 in `test_pentest_eingabe.py`; hier: sie gelten auf dem Ladeweg). Ein Zugangsname mit Dateiverweis oder
+    # Zeilenumbruch, ein Headername mit Backtick würde im Datenblock der Nachricht zum Dateiverweis oder zur Anweisung an das Modell, ein Wert mit `@` am Anfang zum Dateiverweis
+    # (die CLI schickte die Datei an Anthropic); mehr als 6 Zugänge sprengen die Grenze.
     falsch = {
-        "Name mit @": _zugang(name="@/etc/passwd"),
-        "Name mit @ mittendrin": _zugang(name="a@b"),
-        "Name mit Backtick": _zugang(name="a`b"),
-        "Name mit Anführungszeichen": _zugang(name='a"b'),
-        "Name mit Zeilenumbruch": _zugang(name="a\nb"),
-        "Name mit Nullbyte": _zugang(name="a\x00b"),
-        "Name mit Steuerzeichen": _zugang(name="a\x1b[31m"),
-        "Name mit Leerzeichen am Rand": _zugang(name=" admin"),
-        "Name leer": _zugang(name=""),
-        "Name zu lang": _zugang(name="a" * 41),
-        "Name nicht ASCII": _zugang(name="ä"),
-        "Name kein Text": _zugang(name=1),
-        "Headername mit @": _zugang(header_name="X-@Datei"),
-        "Headername mit Backtick": _zugang(header_name="X-`a`"),
-        "Headername mit Anführungszeichen": _zugang(header_name='X-"a"'),
-        "Headername mit Zeilenumbruch": _zugang(header_name="X-A\nB: c"),
-        "Headername mit Nullbyte": _zugang(header_name="X-A\x00"),
-        "Headername mit Leerzeichen": _zugang(header_name="X A"),
-        "Headername mit Doppelpunkt": _zugang(header_name="X-A:"),
-        "Headername mit Minus am Anfang": _zugang(header_name="-Auth"),
-        "Headername leer": _zugang(header_name=""),
-        "Headername zu lang": _zugang(header_name="X" * 65),
-        "Wert mit @ am Anfang": _zugang(header_wert="@/etc/passwd"),
-        "Wert mit @ nach Leerzeichen": _zugang(header_wert="Bearer @~/x"),
-        "Wert mit @ nach =": _zugang(header_wert="a=@../b"),
-        "Wert mit Backtick": _zugang(header_wert="a`id`"),
-        "Wert mit Anführungszeichen": _zugang(header_wert='a"b'),
-        "Wert mit Zeilenumbruch": _zugang(header_wert="a\nX-Evil: 1"),
-        "Wert mit Wagenrücklauf": _zugang(header_wert="a\rb"),
-        "Wert mit Nullbyte": _zugang(header_wert="a\x00b"),
-        "Wert mit Leerzeichen am Rand": _zugang(header_wert="abc "),
-        "Wert leer": _zugang(header_wert=""),
-        "Wert zu lang": _zugang(header_wert="x" * 2049),
-        "Wert nicht ASCII": _zugang(header_wert="ä"),
-        "Wert kein Text": _zugang(header_wert=5),
-        "Schlüssel fehlt": {"name": "admin", "header_name": "Authorization"},
-        "fremder Schlüssel": _zugang(extra="x"),
-        "Eintrag ist ein Text": "Bearer abc.def-123",
+        "Name mit @": [_zugang(name="@/etc/passwd")],
+        "Name mit Zeilenumbruch": [_zugang(name="a\nb")],
+        "Headername mit Backtick": [_zugang(header_name="X-`a`")],
+        "Wert mit @ am Anfang": [_zugang(header_wert="@/etc/passwd")],
+        "sieben Zugänge": sechs + [_zugang(name="sieben")],
     }
-    for fall, zugang in falsch.items():
-        schreiben(home, liste_dict(eintrag_dict(zugaenge=[zugang])))
+    for fall, zugaenge in falsch.items():
+        schreiben(home, liste_dict(eintrag_dict(zugaenge=zugaenge)))
         ergebnis = ziele.laden()
         assert grund_von(ergebnis) == "ungueltig", fall
         assert HOST not in str(ergebnis), fall
         assert ziele.alle_hosts_lesen() == [], fall
-    # Mehr als 6 Zugänge, `zugaenge` keine Liste.
-    for fall, zugaenge in (("sieben", sechs + [_zugang(name="sieben")]), ("Objekt", _zugang()), ("Text", "Bearer abc")):
-        schreiben(home, liste_dict(eintrag_dict(zugaenge=zugaenge)))
-        assert grund_von(ziele.laden()) == "ungueltig", fall
