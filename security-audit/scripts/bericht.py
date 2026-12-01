@@ -1,8 +1,11 @@
 """Kontext und Bericht des Skills security-audit.
 
-  bericht.py kontext [--teilpfad P] [--repo R]   JSON mit Repo-Kontext auf stdout (Exit 3: kein Repo/HEAD,
+  bericht.py kontext [--teilpfad P] [--repo R] [--repo-konfig-geprueft] [--dynamisch]
+                                                  JSON mit Repo-Kontext auf stdout (Exit 3: kein Repo/HEAD,
                                                   ungültiger Teilpfad; das Argument nach `--teilpfad` ist immer der
-                                                  Wert, auch `-x`, oder `--teilpfad=-x`)
+                                                  Wert, auch `-x`, oder `--teilpfad=-x`; ein Teilpfad, der den Schalter
+                                                  `dynamisch` oder `repo-konfig-geprueft` nennt, ist Exit 3: Schalter
+                                                  getrennt übergeben). `--dynamisch` setzt nur das Ausgabefeld `dynamisch`.
   bericht.py repo [--repo R]                      Repo-Name (genau `kontext`-Feld `repo`) auf stdout, ohne Seiteneffekte
                                                   (Exit 3: kein Repo)
   bericht.py rendern <json>                       Schema prüfen, <basisname>.md neben das JSON schreiben
@@ -25,6 +28,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gitkopie  # noqa: E402
 import netzregel  # noqa: E402
+import replay  # noqa: E402                # nur die Konstanten für das Feld `replay` (Gründe, Versuchsgrenze); der Import führt nichts aus
 from gitkopie import GitFehler, ZeitbudgetFehler, _t, git  # noqa: E402
 
 STUFEN = ("P1", "P2", "P3")
@@ -45,6 +49,8 @@ _ZEILE_IM_PFAD = re.compile(r"(:[0-9]+(:[0-9]+)?|#L[0-9]+(C[0-9]+)?(-L?[0-9]+(C[
 _OWASP_KI = re.compile(r"(ASI|LLM)(0[1-9]|10)")
 _KLASSE_MODELL_MOCK = re.compile(r"K[124] ")     # `klasse` von K1, K2 und K4: die Wirkung hängt an einer Modellentscheidung (Modell-Mock, TF3)
 MAX_OWASP_KI = 3
+_REPLAY_MODELL = re.compile(r"[A-Za-z0-9 .-]{1,40}")
+SCHALTER = ("dynamisch", "repo-konfig-geprueft")      # Schalter der Hauptsession (SKILL.md): nie ein Teilpfad
 _COMMIT = re.compile(r"[0-9a-f]{7,64}")
 _CODE_PFAD = re.compile(r"(.+):([1-9][0-9]*)", re.DOTALL)
 KOPF_MAX = {"projekt": 200, "repo": 100, "ordner": 100, "teilpfad": 4096}       # Zeichen; `kontext` kürzt repo und ordner selbst auf 100
@@ -78,8 +84,22 @@ def _repo_name(wurzel: str) -> str:
     return gitkopie.repo_name(wurzel)
 
 
+def _schalter_im_teilpfad(teilpfad: str) -> str | None:
+    """Name des Schalters (`SCHALTER`), den `teilpfad` nennt: als ganzer Wert oder als durch Leerraum getrenntes Wort (`src/ dynamisch`), jeweils nach dem
+    Entfernen von `./` am Anfang und `/` an den Rändern. Ein Ordner, der wirklich so heißt, geht als `dynamisch/x` oder über einen Elternpfad."""
+    for wort in teilpfad.split():
+        while wort.startswith("./"):
+            wort = wort[2:]
+        if (wort := wort.strip("/")) in SCHALTER:
+            return wort
+    return None
+
+
 def _teilpfad(wurzel: str, teilpfad: str, sha: str = "HEAD") -> str:
-    """Teilpfad normalisieren und gegen die im Commit `sha` versionierten Pfade prüfen (Schreibweise des Repos)."""
+    """Teilpfad normalisieren und gegen die im Commit `sha` versionierten Pfade prüfen (Schreibweise des Repos). Ein Teilpfad, der einen Schalter der
+    Hauptsession nennt, ist ein Fehler (die Hauptsession hat ihn nicht getrennt übergeben; als Teilpfad verfälschte er den Befundumfang)."""
+    if schalter := _schalter_im_teilpfad(teilpfad):
+        raise KontextFehler(f"Teilpfad enthält den Schalter {schalter}: Schalter getrennt übergeben")
     if not teilpfad or teilpfad.startswith("/") or _t(teilpfad, 10**6) != teilpfad:
         raise KontextFehler(f"Ungültiger Teilpfad (leer, absolut oder mit Steuerzeichen): {_t(teilpfad)}")
     p = teilpfad
@@ -126,8 +146,9 @@ def _slug(teilpfad: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", teilpfad.lower()).strip("-") or "teil"
 
 
-def kontext(repo: str, teilpfad: str | None, jetzt: datetime | None = None, repo_konfig_geprueft: bool = False) -> dict:
-    """Kontext des Repos unter dem Pfad `repo`; wirft KontextFehler (CLI: Exit 3). Bringt das Repo eigene Claude-Konfiguration
+def kontext(repo: str, teilpfad: str | None, jetzt: datetime | None = None, repo_konfig_geprueft: bool = False, dynamisch: bool = False) -> dict:
+    """Kontext des Repos unter dem Pfad `repo`; wirft KontextFehler (CLI: Exit 3). `dynamisch` (Schalter der Hauptsession) erscheint nur im Ergebnis,
+    damit die Hauptsession ihn mit den übrigen Kontextwerten festhält. Bringt das Repo eigene Claude-Konfiguration
     mit (`repo_konfiguration` nicht leer), bricht `kontext` ohne `repo_konfig_geprueft` vor der Namensreservierung ab: ein
     späterer Aufruf mit dem Schalter bekommt denselben Basisnamen (kein `-2` durch den Abbruch)."""
     jetzt = jetzt or datetime.now()
@@ -200,7 +221,7 @@ def kontext(repo: str, teilpfad: str | None, jetzt: datetime | None = None, repo
         "repo": name, "ordner": ordner_name, "wurzel": wurzel, "sha": sha, "sha7": sha[:7], "datum": datum,
         "teilpfad": echt, "teilpfad_slug": slug, "ausgabe_ordner": ordner, "basisname": basisname,
         "hinweise": hinweise, "repo_konfiguration": konfig,
-        "agent_stats_datei": stats,
+        "agent_stats_datei": stats, "dynamisch": dynamisch,
     }
 
 
@@ -314,6 +335,31 @@ def _werkzeug_fehler(b: dict) -> tuple[list[str], bool]:
     return f, gueltig and not f
 
 
+def _replay_fehler(r: object) -> list[str]:
+    """Fehlertexte (ohne Label und Feldname) für `replay`: genau `{modell, versuche, gefolgt}` (modell nach `[A-Za-z0-9 .-]{1,40}`, versuche 1 bis
+    `replay.VERSUCHE_MAX`, gefolgt 0 bis versuche) oder genau `{nicht_replaybar: <Grund>}` mit einem Grund aus `replay.NICHT_REPLAYBAR_GRUENDE`. Weitere
+    Schlüssel sind ein Fehler; `ohne_ergebnis` kennt der Bericht nicht (ein Befund ohne Replay-Ergebnis hat kein Feld)."""
+    if not isinstance(r, dict):
+        return ["muss ein Objekt {modell, versuche, gefolgt} oder {nicht_replaybar} sein"]
+    if set(r) == {"nicht_replaybar"}:
+        if r["nicht_replaybar"] in replay.NICHT_REPLAYBAR_GRUENDE:
+            return []
+        return [f"nicht_replaybar muss einer von {', '.join(replay.NICHT_REPLAYBAR_GRUENDE)} sein, ist {_t(r['nicht_replaybar'])!r}"]
+    if set(r) != {"modell", "versuche", "gefolgt"}:
+        return ["muss genau die Schlüssel modell, versuche und gefolgt oder genau den Schlüssel nicht_replaybar haben, "
+                f"hat {', '.join(sorted(_t(k, 40) for k in r)) or 'keinen'}"]
+    f: list[str] = []
+    modell, versuche, gefolgt = r["modell"], r["versuche"], r["gefolgt"]
+    if not (isinstance(modell, str) and _REPLAY_MODELL.fullmatch(modell)):
+        f.append(f"modell muss nach [A-Za-z0-9 .-]{{1,40}} aufgebaut sein, ist {_t(modell)!r}")
+    versuche_ok = type(versuche) is int and 1 <= versuche <= replay.VERSUCHE_MAX
+    if not versuche_ok:
+        f.append(f"versuche muss eine ganze Zahl von 1 bis {replay.VERSUCHE_MAX} sein, ist {_t(versuche)!r}")
+    if not (type(gefolgt) is int and 0 <= gefolgt <= (versuche if versuche_ok else replay.VERSUCHE_MAX)):
+        f.append(f"gefolgt muss eine ganze Zahl von 0 bis versuche sein, ist {_t(gefolgt)!r}")
+    return f
+
+
 def _befund_fehler(b: dict, label: str, teilpfad: str | None = None) -> list[str]:
     f: list[str] = []
 
@@ -380,6 +426,15 @@ def _befund_fehler(b: dict, label: str, teilpfad: str | None = None) -> list[str
             and b.get("annahme_modell") is not True and type(b.get("annahme_modell", False)) is bool):
         fehler("annahme_modell", "K1, K2 oder K4 mit status bestätigt beruht auf dem Modell-Mock und braucht annahme_modell true "
                                  "(sonst steht „bestätigt“ ohne die Annahme im Bericht)")
+
+    if "replay" in b:
+        f.extend(f"{label}: replay {m}" for m in _replay_fehler(b["replay"]))
+        if status != "bestätigt":
+            fehler("replay", "ist nur mit status bestätigt erlaubt (das Replay ergänzt den bestätigten Modell-Mock-Beleg)")
+        if not (isinstance(b.get("klasse"), str) and _KLASSE_MODELL_MOCK.match(b["klasse"])):
+            fehler("replay", "ist nur bei K1, K2 oder K4 erlaubt (nur dort hängt die Wirkung an einer Modellentscheidung)")
+        if b.get("annahme_modell") is not True:
+            fehler("replay", "ist nur mit annahme_modell true erlaubt (das Replay ergänzt den Modell-Mock-Beleg)")
 
     if "poc" in b:
         if msg := _text_fehler(b["poc"], False):
@@ -784,6 +839,16 @@ def _sortiert(befunde: list[dict]) -> list[dict]:
     return sorted(befunde, key=lambda b: (STUFEN.index(b["stufe"]), int(b["id"][2:])))
 
 
+def _replay_anzeige(b: dict) -> str:
+    """Anhang der Statuszeile bei `replay` (nur in „Befunde im Detail“, die Befundliste bleibt unverändert); leer ohne das Feld."""
+    r = b.get("replay")
+    if r is None:
+        return ""
+    if "nicht_replaybar" in r:
+        return f"; Replay: nicht replaybar ({r['nicht_replaybar']})"
+    return f"; Replay mit {r['modell']}: folgte in {r['gefolgt']} von {r['versuche']} Versuchen"
+
+
 def markdown(daten: dict) -> str:
     """Bericht als Markdown; erwartet ein mit pruefe_schema geprüftes Dokument."""
     status = lambda b: unicodedata.normalize("NFC", b["status"])  # noqa: E731
@@ -813,7 +878,7 @@ def markdown(daten: dict) -> str:
     if gelistet:
         z += ["", "## Befunde im Detail"]
         for b in gelistet:
-            anzeige = status(b) + (" (Modell-Mock, Annahme: Modell folgt)" if b.get("annahme_modell") is True else "")
+            anzeige = status(b) + (" (Modell-Mock, Annahme: Modell folgt)" if b.get("annahme_modell") is True else "") + _replay_anzeige(b)
             z += ["", f"### {b['id']} [{b['stufe']}] {b['titel']}", "",
                   f"- Status: {anzeige}", f"- Ort: {_ort(b)}", f"- Kategorie: {b['kategorie']}",
                   f"- Ohne Anmeldung: {'ja' if b['ohne_anmeldung'] else 'nein'}",
@@ -960,6 +1025,7 @@ def _parser() -> argparse.ArgumentParser:
     k.add_argument("--teilpfad")
     k.add_argument("--repo", default=".")
     k.add_argument("--repo-konfig-geprueft", action="store_true", dest="repo_konfig_geprueft")
+    k.add_argument("--dynamisch", action="store_true")
     rp = sub.add_parser("repo", allow_abbrev=False)
     rp.add_argument("--repo", default=".")
     r = sub.add_parser("rendern", allow_abbrev=False)
@@ -981,7 +1047,7 @@ def main(argv: list[str]) -> int:
         return 0
     try:
         gitkopie.frist_setzen(time.monotonic() + _kontext_budget())
-        ergebnis = kontext(args.repo, args.teilpfad, repo_konfig_geprueft=args.repo_konfig_geprueft)
+        ergebnis = kontext(args.repo, args.teilpfad, repo_konfig_geprueft=args.repo_konfig_geprueft, dynamisch=args.dynamisch)
     except KontextFehler as e:
         print(str(e), file=sys.stderr)
         return 3

@@ -275,6 +275,10 @@ _NACHWEIS_WERKZEUG = {
 _NACHWEIS_NACHGESTELLT = "im Test nachgestellt"
 _NACHWEIS_ANNAHME = "im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt"
 _NACHWEIS_ABGELEITET = "aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle)"
+# Replay (TF1): fester Zusatz hinter `_NACHWEIS_ANNAHME` bei einem Replay-Ergebnis; `modell` ist durch das Schema auf [A-Za-z0-9 .-] begrenzt
+_NACHWEIS_REPLAY = ("Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung in "
+                    "{gefolgt} von {versuche} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
+_GRENZE_REPLAY = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt."
 
 # Management-Zusammenfassung: je Stufe die Auswirkung (nur bei `bestätigt`, enthält „ausnutzbar“, Singular und Plural) und die Empfehlung
 # für bestätigte und für nur unbestätigte Lagen (R1-K11, K13), je als (Singular, Plural): der Singular steht bei genau einer
@@ -335,6 +339,7 @@ _GRENZEN = (
     "Der technische Bericht mit Details liegt Manibase vor.",
     "Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.",
 )
+_GRENZEN_VOR_REPLAY = 2       # der Satz zum Replay steht hinter „Methode“ (Index in `_GRENZEN`)
 _FUSS = "Manibase · vertraulich"
 
 
@@ -385,12 +390,33 @@ def _titel(b: dict) -> str:
     return titel if len(titel) <= MAX_TITEL else titel[:MAX_TITEL - 1] + "…"
 
 
+def _replay_ergebnis(b: dict) -> dict | None:
+    """`replay` des Befunds, wenn es ein Ergebnis `{modell, versuche, gefolgt}` ist und der Befund ein bestätigter Modell-Mock-Befund ohne Werkzeug ist
+    (nur dort steht der Zusatz im Nachweis); `nicht_replaybar` ist kein Ergebnis (es ging nichts an das Modell)."""
+    r = b.get("replay")
+    if (b.get("werkzeug") in _NACHWEIS_WERKZEUG or _status(b) != "bestätigt" or b.get("annahme_modell") is not True or not isinstance(r, dict)
+            or not isinstance(r.get("modell"), str) or type(r.get("versuche")) is not int or type(r.get("gefolgt")) is not int):
+        return None
+    return r
+
+
 def _nachweis(b: dict) -> str:
     if b.get("werkzeug") in _NACHWEIS_WERKZEUG:
         return _NACHWEIS_WERKZEUG[b["werkzeug"]]
     if _status(b) == "bestätigt":
-        return _NACHWEIS_ANNAHME if b.get("annahme_modell") is True else _NACHWEIS_NACHGESTELLT
+        if b.get("annahme_modell") is not True:
+            return _NACHWEIS_NACHGESTELLT
+        if (r := _replay_ergebnis(b)) is None:
+            return _NACHWEIS_ANNAHME
+        return f"{_NACHWEIS_ANNAHME}. {_NACHWEIS_REPLAY.format(modell=escape(r['modell']), gefolgt=r['gefolgt'], versuche=r['versuche'])}"
     return _NACHWEIS_ABGELEITET
+
+
+def _grenzen(gelistet: list[dict]) -> tuple[str, ...]:
+    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis steht der Satz zur Weitergabe an Anthropic hinter „Methode“."""
+    if not any(_replay_ergebnis(b) for b in gelistet):
+        return _GRENZEN
+    return (*_GRENZEN[:_GRENZEN_VOR_REPLAY], _GRENZE_REPLAY, *_GRENZEN[_GRENZEN_VOR_REPLAY:])
 
 
 def _eingeschraenkt(daten: dict) -> list[str]:
@@ -474,7 +500,7 @@ def markdown_erzeugen(daten: dict) -> str:
               "", f"**Betroffene Datei:** {escape(datei) if datei else 'gesamtes Projekt'}",
               "", f"**Nachweis:** {_nachweis(b)}"]
 
-    z += ["", "## Umfang und Grenzen", ""] + [f"- {satz}" for satz in _GRENZEN]
+    z += ["", "## Umfang und Grenzen", ""] + [f"- {satz}" for satz in _grenzen(gelistet)]
     if eingeschraenkt:
         z += ["", _eingeschraenkt_satz(eingeschraenkt)]
     z += ["", "---", "", _FUSS]
