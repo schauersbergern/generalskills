@@ -188,7 +188,7 @@ Die festen Hinweistexte gehen **unverändert** in `bericht.hinweise` (nie umform
 | `ziele-fehlt` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele fehlt |
 | `ziele-ungueltig` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele ungültig |
 | `ziele-rechte` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele mit unzulässigen Rechten |
-| `ziel-abgelaufen` | Pentest-Agent (Staging) entfällt: Ziel abgelaufen |
+| `ziel-abgelaufen` | Pentest-Agent (Staging): Ziel nicht mehr freigegeben (Eintrag abgelaufen, entfernt oder geändert); Lauf beendet. |
 | `keine-instanz-staging` | Pentest-Agent (Staging) entfällt: Staging-Ziel nicht erreichbar oder Client-Image fehlt (docker pull node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb) |
 | `zeitgrenze-start` | Pentest-Agent (Staging) entfällt: Vorprüfung nicht rechtzeitig abgeschlossen |
 
@@ -199,7 +199,7 @@ Dazu in den `hinweise` des Ergebnis-JSON von `warten`, in dieser Reihenfolge: be
 - `ziele-fehlt`: Die Erlaubtliste `~/.claude/security-audit/ziele.json` gibt es nicht; der User legt sie selbst an (der Skill legt sie nie an).
 - `ziele-ungueltig`: Die Datei ist kein gültiges JSON im vorgesehenen Format; der User korrigiert sie (stderr nennt höchstens die Nummer des Eintrags und den Namen des Feldes).
 - `ziele-rechte`: Die Datei gehört nicht dem User oder ist für Gruppe oder Welt zugänglich; der User setzt die Rechte auf `0600`.
-- `ziel-abgelaufen`: Der Eintrag gilt nicht mehr (Exit 3 vor dem Start; läuft er mitten im Lauf ab, endet der Lauf mit Exit 4 und die bis dahin gemeldeten Kandidaten bleiben); der User verlängert `ablauf`, wenn das Ziel weiter getestet werden soll.
+- `ziel-abgelaufen`: Das Ziel ist nicht mehr freigegeben: der Eintrag ist abgelaufen, fehlt oder die Liste ist unbrauchbar (Exit 3 vor dem Start); wird er mitten im Lauf abgelaufen, entfernt oder in Schema, Port, `schreibend` oder Zugängen geändert, endet der Lauf mit Exit 4 und die bis dahin gemeldeten Kandidaten bleiben; der User verlängert `ablauf`, wenn das Ziel weiter getestet werden soll.
 - `maskierung` (mit `--ziel`): Der Host oder ein Zugangswert der Liste hat weniger als 6 Zeichen und ließe sich nicht maskieren; der User verwendet einen längeren Zugangswert.
 - `keine-instanz-staging`: Zwei Ursachen mit demselben Hinweis, die Zeile auf stderr nennt sie: „Client-Image lokal nicht vorhanden“ (der Skill zieht nie selbst ein Image und prüft es ohne Netz; der User führt einmalig den `docker pull`-Befehl aus dem Hinweis aus, ein Ops-Schritt) oder „Staging-Ziel antwortet nicht“ (die Probe `GET /` scheiterte; der User prüft, ob das Ziel von dieser Maschine aus erreichbar ist). Die Docker-Instanz heißt weiter `keine-instanz`. Es lief kein Agent, ein erneuter Aufruf ist möglich.
 - `zeitgrenze-start`: Die Vorprüfungen von `starten --ziel` brauchten zusammen mehr als 540 s (das Gesamtbudget liegt unter der Zeitgrenze von 600 s, die für deinen Bash-Aufruf gilt; hängen `docker`, `git` oder `claude`, endet der Aufruf mit dieser Kategorie statt in die Zeitgrenze zu laufen). Es lief kein Agent, ein erneuter Aufruf ist möglich; der User prüft zuerst, warum Docker oder die Anmeldung hängen.
