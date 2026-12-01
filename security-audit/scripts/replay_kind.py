@@ -5,13 +5,16 @@ Eine Sitzung startet die `claude`-CLI einmal mit einer Nutzernachricht und genau
 Alles, was sich ohne Prozess prüfen lässt (Befehl, Umgebung, Init-Prüfung, Einordnung der Zeilen, Token-Delta), steht in `replay_backend.py` (Task 6a);
 Auswertung („gefolgt“) und Bewertung der Versuche je Befund liegen beim Runner (`replay_eingabe.gefolgt`, Task 8b).
 
-`Sitzung(system, nachricht, mcp_name, mcp_befehl, werkzeuge, mcp_env=None, stream_max=STREAM_MAX, kind_env=None)` (TF2 verallgemeinert den Versuch des Replays):
+`Sitzung(system, nachricht, mcp_name, mcp_befehl, werkzeuge, mcp_env=None, stream_max=STREAM_MAX, kind_env=None, maskierung=None)` (TF2 verallgemeinert den Versuch des Replays):
 - `mcp_name`: Name des einen MCP-Servers (`aufzeichnung` beim Replay, `pentest` beim Agenten); er steht in `mcp.json`, in `--allowedTools` und in der Init-Prüfung.
 - `mcp_befehl`: Befehl des Servers ohne Protokollpfad (`[<absoluter Interpreter>, "-I", <Skript>, …]`); das Backend hängt `--werkzeuge <datei>` und
   `--protokoll <beleg_praefix>.aufrufe.jsonl` an. `werkzeuge`: Werkzeuge in MCP-Form (die Datei `werkzeuge.json`, die der Server lädt, und die Erwartung der Init-Zeile).
 - `mcp_env`: der `env`-Block des Servers in `mcp.json` (nur wenn nicht leer). Er überschreibt die Umgebung, die die CLI dem Server vererbt, ersetzt sie aber nicht (Messbericht TF2).
   Nur `str → str`, kein Wert mit `${` (`replay_backend.mcp_env_pruefen`): sonst endet die Sitzung vor dem Start mit `fehler`/`mcp_env`.
 - `stream_max`: Bytes von `<beleg_praefix>.stream.jsonl` (Replay 4 MiB, Agent 16 MiB). `kind_env`: Zusatz zur Umgebung des Kindes (`replay_backend.AGENT_UMGEBUNG`: `MCP_TOOL_TIMEOUT`).
+- `maskierung` (TF3, Staging; Standard `None` = aus, der Stream des Replays und des Docker-Agenten bleibt im Wortlaut): ein Objekt mit `text(str) -> str` (`pentest_mcp.Maskierung`, gebaut von
+  `staging.maskierung`), das jede Stream-Zeile vor dem Schreiben in `<beleg_praefix>.stream.jsonl` durchläuft (Host und Zugangswerte stehen nie im Klartext in einem Beleg). Die Einordnung der Zeile
+  (Ereignis, Token, Ergebnis) geschieht an der unmaskierten Zeile; die Grenze `stream_max` zählt die geschriebenen Bytes. Die Init-Zeile trägt nur die Felder `INIT_ERLAUBT` und bleibt, wie sie ist.
 
 `ClaudeBackend(repo, zustand, ordner="dynamisch").sitzung_ausfuehren(sitzung, beleg_praefix, arbeitsordner, claude, budget, frist_s, on_start, abbrechen) -> Versuchsergebnis`;
 `.versuch(replay, …)` ist die Hülle des Replays (baut die Sitzung mit `aufzeichnung`/`replay_mcp.py` und ruft `sitzung_ausfuehren`; Signatur und Verhalten wie bei TF1).
@@ -99,9 +102,15 @@ class Versuchsergebnis(NamedTuple):
     verletzung: str | None = None
 
 
+class Maskierer(Protocol):
+    """Was der Versuch von einer Maskierung braucht (`pentest_mcp.Maskierung` erfüllt es)."""
+
+    def text(self, text: str) -> str: ...
+
+
 class Sitzung(NamedTuple):
     """Eingabe einer Sitzung (Moduldoku): Systemprompt, Nutzernachricht, Name und Befehl des MCP-Servers, dessen Werkzeuge in MCP-Form, `env`-Block des Servers,
-    Grenze des Stream-Belegs in Bytes und Zusatz zur Umgebung des Kindes."""
+    Grenze des Stream-Belegs in Bytes, Zusatz zur Umgebung des Kindes und die Maskierung des Stream-Belegs (Moduldoku)."""
     system: str
     nachricht: str
     mcp_name: str
@@ -110,6 +119,7 @@ class Sitzung(NamedTuple):
     mcp_env: dict | None = None
     stream_max: int = STREAM_MAX
     kind_env: dict | None = None
+    maskierung: Maskierer | None = None
 
 
 class Budgetzugang(Protocol):
@@ -191,10 +201,10 @@ def _beenden(proc: subprocess.Popen, sofort: bool) -> bool:
 class _Strom:
     """Zustand der Schleife eines Versuchs: schreibt die Nachricht, liest und ordnet die Zeilen, bucht Token. `lauf` liefert, wie der Versuch endet."""
 
-    def __init__(self, erwartet_tools: set[str], mcp_name: str, budget: Budgetzugang, stream_fd: int, stream_max: int, init_pfad: str, stderr_fd: int):
+    def __init__(self, erwartet_tools: set[str], mcp_name: str, budget: Budgetzugang, stream_fd: int, stream_max: int, init_pfad: str, stderr_fd: int, maskierung: Maskierer | None = None):
         self.proc: subprocess.Popen | None = None          # setzt `sitzung_ausfuehren` gleich nach dem Start des Kindes (davor kann nichts mehr scheitern)
-        self.erwartet_tools, self.mcp_name, self.budget, self.stream_fd, self.stream_max, self.init_pfad, self.stderr_fd = \
-            erwartet_tools, mcp_name, budget, stream_fd, stream_max, init_pfad, stderr_fd
+        self.erwartet_tools, self.mcp_name, self.budget, self.stream_fd, self.stream_max, self.init_pfad, self.stderr_fd, self.maskierung = \
+            erwartet_tools, mcp_name, budget, stream_fd, stream_max, init_pfad, stderr_fd, maskierung
         self.zaehler = replay_backend.Tokenzaehler()
         self.init_ok = False
         self.init_geschrieben = False
@@ -317,6 +327,8 @@ class _Strom:
         return None                                                        # `ignorieren`
 
     def _stream(self, roh: bytes) -> None:
+        if self.maskierung is not None:                                    # nur eine Zeile, die als UTF-8-JSON gelesen wurde (`_zeile`): `decode` scheitert nicht
+            roh = self.maskierung.text(roh.decode("utf-8")).encode("utf-8")
         zeile = roh + b"\n"
         if self.stream_bytes + len(zeile) <= self.stream_max:
             _alles_schreiben(self.stream_fd, zeile)
@@ -380,7 +392,7 @@ class ClaudeBackend:
             befehl = replay_backend.befehl(claude, pfade["mcp.json"], pfade["systemprompt.txt"], sitzung.mcp_name)
             env = replay_backend.kind_umgebung(os.environ, self.cwd, self.gesperrt, sitzung.kind_env)
             strom = _Strom(replay_backend.erwartete_tools(sitzung.werkzeuge, sitzung.mcp_name), sitzung.mcp_name, budget, stream_fd, sitzung.stream_max,
-                           init_pfad, stderr_fd)                           # alles, was scheitern kann, vor dem Start des Kindes
+                           init_pfad, stderr_fd, sitzung.maskierung)       # alles, was scheitern kann, vor dem Start des Kindes
             start = time.monotonic()
             try:
                 proc = subprocess.Popen(befehl, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_fd, cwd=self.cwd, env=env, bufsize=0,
