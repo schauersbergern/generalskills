@@ -340,6 +340,9 @@ _GRENZEN = (
     "Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.",
 )
 _GRENZEN_VOR_REPLAY = 2       # der Satz zum Replay steht hinter „Methode“ (Index in `_GRENZEN`)
+# Anfänge der festen Hinweise von `replay.py` (Groß-/Kleinschreibung beachtet), die einen gestarteten Versuch ohne Ergebnis zeigen: „Replay ohne Ergebnis (Zeitgrenze|Fehler): <befund>“,
+# „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“. Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
+_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht")
 _FUSS = "Manibase · vertraulich"
 
 
@@ -412,9 +415,11 @@ def _nachweis(b: dict) -> str:
     return _NACHWEIS_ABGELEITET
 
 
-def _grenzen(gelistet: list[dict]) -> tuple[str, ...]:
-    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis steht der Satz zur Weitergabe an Anthropic hinter „Methode“."""
-    if not any(_replay_ergebnis(b) for b in gelistet):
+def _grenzen(gelistet: list[dict], hinweise: object) -> tuple[str, ...]:
+    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten Versuch ohne Ergebnis steht der Satz zur
+    Weitergabe an Anthropic hinter „Methode“."""
+    versuch = isinstance(hinweise, list) and any(isinstance(h, str) and h.startswith(_REPLAY_VERSUCH_HINWEISE) for h in hinweise)
+    if not versuch and not any(_replay_ergebnis(b) for b in gelistet):
         return _GRENZEN
     return (*_GRENZEN[:_GRENZEN_VOR_REPLAY], _GRENZE_REPLAY, *_GRENZEN[_GRENZEN_VOR_REPLAY:])
 
@@ -500,7 +505,7 @@ def markdown_erzeugen(daten: dict) -> str:
               "", f"**Betroffene Datei:** {escape(datei) if datei else 'gesamtes Projekt'}",
               "", f"**Nachweis:** {_nachweis(b)}"]
 
-    z += ["", "## Umfang und Grenzen", ""] + [f"- {satz}" for satz in _grenzen(gelistet)]
+    z += ["", "## Umfang und Grenzen", ""] + [f"- {satz}" for satz in _grenzen(gelistet, daten.get("hinweise"))]
     if eingeschraenkt:
         z += ["", _eingeschraenkt_satz(eingeschraenkt)]
     z += ["", "---", "", _FUSS]

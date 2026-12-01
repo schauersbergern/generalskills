@@ -32,7 +32,8 @@ Zu den Kategorien für Exit 1, 2 und 5: Die Spec nennt sie nicht, die erste Zeil
 
 Ergebnis-JSON (eine Zeile, UTF-8): `{"modell": "Claude Sonnet 5.5", "ergebnisse": [{"befund", "replay": {"modell", "versuche", "gefolgt"} | {"nicht_replaybar": <grund>}}
 | {"befund", "ohne_ergebnis": <grund>}], "hinweise": [<feste Texte>], "statistik": [{"befund", "tokens", "dauer_ms", "versuche"}], "tokens_replay": n}`. Der Hinweis der
-Kategorie steht zuerst in `hinweise`, danach je ein Hinweis für jeden Befund mit `ohne_ergebnis` `zeitgrenze` oder `kein-mitschnitt`.
+Kategorie steht zuerst in `hinweise`, danach je ein Hinweis für jeden Befund mit `ohne_ergebnis` `zeitgrenze`, `fehler` oder `kein-mitschnitt` (die übrigen Gründe
+`abo-limit`, `token-budget`, `init-pruefung` und `nicht-angemeldet` beenden den ganzen Lauf und stehen im Hinweis der Kategorie).
 
 Einzelinstanz (Review Focus 1): `<zustand>/dynamisch/runner.lock`. `starten` nimmt `flock(LOCK_EX | LOCK_NB)` (Sperre schon gehalten: Exit 1), vererbt den Deskriptor per
 `pass_fds` an den Runner und schließt seinen eigenen nach dem Start; nie `LOCK_UN` (es gäbe die Sperre auch für den Runner frei: beide teilen die Dateibeschreibung). Der
@@ -105,6 +106,7 @@ HINWEISE = {
     "runner-abgebrochen": "Replay abgebrochen (Runner beendet ohne Ergebnis)",
 }
 HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE = "Replay ohne Ergebnis (Zeitgrenze): {befund}"
+HINWEIS_OHNE_ERGEBNIS_FEHLER = "Replay ohne Ergebnis (Fehler): {befund}"
 HINWEIS_KEIN_MITSCHNITT = "Replay nicht möglich: kein Mitschnitt ({befund})"
 LEERER_STATUS = {"version": 1, "zustand": "laeuft", "kategorie": None, "feld": None, "ergebnisse": [], "statistik": [], "tokens_replay": 0}
 
@@ -310,6 +312,8 @@ def ergebnis_bauen(status: dict) -> dict:
     for e in status["ergebnisse"]:
         if e.get("ohne_ergebnis") == "zeitgrenze":
             hinweise.append(HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund=e["befund"]))
+        elif e.get("ohne_ergebnis") == "fehler":
+            hinweise.append(HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund=e["befund"]))
         elif e.get("ohne_ergebnis") == "kein-mitschnitt":
             hinweise.append(HINWEIS_KEIN_MITSCHNITT.format(befund=e["befund"]))
     return {"modell": MODELL_ANZEIGE, "ergebnisse": status["ergebnisse"], "hinweise": hinweise, "statistik": status["statistik"],

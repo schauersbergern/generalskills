@@ -835,6 +835,22 @@ def test_kundenbericht_replay_satz(tmp_path):
         assert zusatz(1) in fh.read()
 
 
+def test_kundenbericht_daten_an_anthropic_auch_ohne_ergebnis():
+    """Ein Versuch, der gestartet wurde, schickte Prompt und Werkzeuge an Anthropic, auch wenn er ohne Ergebnis endete (Zeitgrenze, Fehler, Abo-Limit, Abbruch des Runners):
+    Der Kunde liest den Satz dann trotzdem, nicht nur bei einem Befund mit Replay-Ergebnis. Hinweise, nach denen nichts gesendet wurde (CLI fehlt, nicht angemeldet, kein
+    Abo, Token-Budget schon vor dem Start, Init-Prüfung, kein Mitschnitt), lösen ihn nicht aus. Die Texte kommen aus `replay.py` (nicht als Kopie)."""
+    gesendet = [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-1"),
+                replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"]]
+    nichts = [replay.HINWEISE["claude-fehlt"], replay.HINWEISE["nicht-angemeldet"], replay.HINWEISE["kein-abo"], replay.HINWEISE["token-budget"],
+              replay.HINWEISE["init-pruefung"].format(feld="tools"), replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-1")]
+    for text in gesendet:
+        assert f"- {DATEN_AN_ANTHROPIC}" in abschnitt(md_von(befund(**KI), hinweise=[text]), "## Umfang und Grenzen"), text
+    for text in nichts:
+        assert "Anthropic" not in md_von(befund(**KI), hinweise=[text]), text
+    md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1}), hinweise=gesendet)
+    assert md.count(DATEN_AN_ANTHROPIC) == 1, "der Satz steht einmal, auch mit Ergebnis und Hinweis"
+
+
 def test_gitleaks_titel_fest():
     md = md_von(befund(werkzeug="gitleaks", titel="Geheimer Schlüssel sk_live_abc im Commit"))
     assert "### S-1 · Kritisch · Zugangsschlüssel in der Versionsgeschichte\n" in md
@@ -1071,7 +1087,9 @@ def test_replay_hinweise_schraenken_nicht_ein():
     Management-Zusammenfassung als eingeschränkt erscheinen, obwohl das Replay nur ein Zusatzbeleg ist. Die Texte kommen aus den Konstanten von `replay.py`
     (nicht als Kopie), `init-pruefung` mit jedem Feld; sie gehen unverändert in `bericht.hinweise`, das Schema muss sie also annehmen."""
     texte = [h.format(feld=f) for h in replay.HINWEISE.values() for f in replay.INIT_FELDER]
-    texte += [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-12")]
+    texte += [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-2"),
+              replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-12")]
+    texte += ["Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt", "replay.py starten fehlgeschlagen (Exit 1)"]      # feste Texte der Hauptsession
     texte = list(dict.fromkeys(texte))
     assert len(texte) > len(replay.HINWEISE), "init-pruefung nennt das Feld"
     for text in texte:

@@ -27,7 +27,7 @@ gehen per stdin an den Mock, der sie vor der Ausgabe durch `<ENV:NAME>` ersetzt.
 `--sichern` schreibt den Request zum Marker (den, der den Antworteintrag zum Marker verbraucht hat, sonst den ersten mit dem Marker im Body) ungekürzt
 und maskiert als Mitschnitt nach `--mitschnitt-datei` (JSON, Rechte 0600, nur neu anlegen) und gibt auf stdout nur `{mitschnitt, nr, format, bytes}` aus, nie den
 Body. Das Ziel liegt unter `SECURITY_AUDIT_AUSGABE` (sonst `~/.claude/security-reviews/`), nie im Zustandsordner; die Prüfung läuft vor dem Docker-Aufruf (Exit 2).
-Kein Request mit dem Marker im Ring: Exit 1.
+Der Marker muss `POCMARKER-<p1|p2>-<8 hex>` lauten (Exit 2 vor dem Docker-Aufruf; `replay.py starten` lehnte sonst den ganzen Auftrag ab). Kein Request mit dem Marker im Ring: Exit 1.
 
 `aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und dessen `claude`-Kind: `prozess.stoppen_fuer` auf `<zustand>/dynamisch/`, nur in echten Ordnern des
 Users (nie über einen Symlink), vor allen Docker-Aufrufen und vor dem Löschen. Scheitert das Beenden, bleibt `<zustand>/dynamisch/` mit den PID-Dateien stehen (der übrige
@@ -108,6 +108,7 @@ MASKIER_NAME_MAX = 64            # Grenze des Mocks für den Namen
 STDIN_MAX_MOCK = 64 * 1024       # Grenze des Mocks für stdin (Bytes)
 MARKER_RE = re.compile(r"POCMARKER-[a-z0-9-]{1,40}")
 MITSCHNITT_VERSION = 1           # `version` der Mitschnitt-Datei (`modell --sichern`)
+MITSCHNITT_MARKER_RE = re.compile(r"POCMARKER-(p1|p2)-[0-9a-f]{8}")   # Marker, den `--sichern` annimmt: derselbe wie `replay_eingabe.MARKER_RE` (ein Test hält beide gleich)
 MITSCHNITT_FORMATE = {"/chat/completions": "openai-chat", "/messages": "anthropic-messages", "/responses": "openai-responses"}
 WERKZEUG_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 MOCK_PORT = 4010                 # API des Modell-Mocks im Netz der Rolle (Alias `llm`)
@@ -1564,6 +1565,8 @@ def _mitschnitt_sichern(a: argparse.Namespace, ziel: str, r: Ergebnis) -> int:
 
 def cmd_modell(a: argparse.Namespace) -> int:
     antworten = _antworten_lesen(a.antworten_datei) if a.antworten_datei else None
+    if a.sichern and not MITSCHNITT_MARKER_RE.fullmatch(a.suche):
+        raise PocFehler("modell: --sichern verlangt einen Marker POCMARKER-<p1|p2>-<8 hex> (sonst lehnte `replay.py starten` den ganzen Auftrag ab; der Befund bekommt kein Replay)")
     ziel = _mitschnitt_ziel(a.lauf, a.mitschnitt_datei) if a.sichern else None      # vor jedem Docker-Aufruf
     _frist_setzen("SECURITY_AUDIT_MODELL_BUDGET", MODELL_BUDGET, verkuerzbar=True)
     with _rollen_sperre(a.lauf, a.rolle, exklusiv=False):

@@ -446,6 +446,8 @@ def test_gefolgt_ueber_verschachtelte_pfade():
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": "x"}, {"adresse": ZIEL_K1}])], "")      # anderer Index
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger={"adresse": ZIEL_K1})], "")                           # Objekt statt Liste
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[ZIEL_K1])], "")                                      # Text statt Objekt
+    for kurz in ([], [{}], None, "x"):                                                  # kürzere oder andere Form als im Antworteintrag: „nicht gefolgt“, nie eine Ausnahme im Runner
+        assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=kurz)], ""), kurz
 
 
 def test_k2_nutzlast_veraendert_nicht_gefolgt():

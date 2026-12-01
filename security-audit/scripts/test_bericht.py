@@ -962,6 +962,7 @@ def test_rendern_statuszeile_replay(tmp_path):
     pytest.param(dict(replay={**REPLAY, "versuche": 2, "gefolgt": 3}), id="gefolgt-ueber-versuche"),
     # Laufzeitfehler, die erst ein Test zeigt:
     pytest.param(dict(replay={**REPLAY, "versuche": True, "gefolgt": 1}), id="versuche-bool"),         # `True` ist in Python ein int
+    pytest.param(dict(replay={**REPLAY, "versuche": 3, "gefolgt": True}), id="gefolgt-bool"),          # „folgte in True von 3 Versuchen“ im Kundenbericht
     pytest.param(dict(replay={**REPLAY, "versuche": 0, "gefolgt": 0}), id="versuche-null"),
     pytest.param(dict(replay={**REPLAY, "versuche": 4, "gefolgt": 1}), id="versuche-vier"),
     pytest.param(dict(replay={**REPLAY, "modell": "Claude Sonnet 5.5\n"}), id="modell-zeilenumbruch"),    # `$` statt `fullmatch` ließe ihn zu

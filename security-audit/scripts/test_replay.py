@@ -274,14 +274,16 @@ ENDE_FERTIG = {"version": 1, "zustand": "fertig", "kategorie": None, "feld": Non
                "ergebnisse": [{"befund": "S-1", "replay": {"modell": "egal", "versuche": 3, "gefolgt": 2}},
                               {"befund": "S-2", "replay": {"nicht_replaybar": "mehrere-runden"}},
                               {"befund": "S-3", "ohne_ergebnis": "zeitgrenze"},
-                              {"befund": "S-4", "ohne_ergebnis": "kein-mitschnitt"}],
+                              {"befund": "S-4", "ohne_ergebnis": "kein-mitschnitt"},
+                              {"befund": "S-5", "ohne_ergebnis": "fehler"}],
                "statistik": [{"befund": "S-1", "tokens": 1234, "dauer_ms": 5678, "versuche": 3}]}
 AUSGABE_FERTIG = {"modell": "Claude Sonnet 5.5",
                   "ergebnisse": [{"befund": "S-1", "replay": {"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 2}},
                                  {"befund": "S-2", "replay": {"nicht_replaybar": "mehrere-runden"}},
                                  {"befund": "S-3", "ohne_ergebnis": "zeitgrenze"},
-                                 {"befund": "S-4", "ohne_ergebnis": "kein-mitschnitt"}],
-                  "hinweise": ["Replay ohne Ergebnis (Zeitgrenze): S-3", "Replay nicht möglich: kein Mitschnitt (S-4)"],
+                                 {"befund": "S-4", "ohne_ergebnis": "kein-mitschnitt"},
+                                 {"befund": "S-5", "ohne_ergebnis": "fehler"}],
+                  "hinweise": ["Replay ohne Ergebnis (Zeitgrenze): S-3", "Replay nicht möglich: kein Mitschnitt (S-4)", "Replay ohne Ergebnis (Fehler): S-5"],
                   "statistik": [{"befund": "S-1", "tokens": 1234, "dauer_ms": 5678, "versuche": 3}], "tokens_replay": 1234}
 
 

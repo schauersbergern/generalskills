@@ -2424,6 +2424,8 @@ def test_schritt_6b_weiter_mit_7():
     s6b = _abschnitt(text, "6b.")
     assert "nur mit `dynamisch`" in s6b.splitlines()[0]
     assert s6b.index("`rendern`") < s6b.index("replay.py starten"), "Bericht zuerst, dann das Replay"
+    zuerst = _punkt(s6b, r"\*\*Bericht zuerst")
+    assert "vor dem Replay" in zuerst and "ersten `rendern`" in zuerst and "dann erst geht es hier weiter" in zuerst, zuerst     # nicht etwa „nach dem Replay“
     exit3, exit4 = _punkt(s6b, r"`starten` Exit 3"), _punkt(s6b, r"`warten` Exit 4")
     for zeile in (exit3, exit4):
         assert "kein Abbruch" in zeile and "weiter mit Schritt 7" in zeile, zeile
@@ -2441,3 +2443,29 @@ def test_schritt_6b_weiter_mit_7():
     dynamisch = _lies(DYNAMISCH)
     fehlt = sorted(k for k in kategorien if f"`{k}`" not in dynamisch)
     assert not fehlt, fehlt
+
+
+def test_dynamisch_nur_mit_schalter_und_warten_begrenzt():
+    """TF1-D13 und Härtung B: Der Schalter `dynamisch` ist die Zustimmung dazu, dass Prompt und Werkzeuge der App an Anthropic gehen. Ohne ihn darf niemand, den die Texte
+    sonst führen, `references/dynamisch.md` lesen (ein Prüfer, der die Vorlage statt des Markers nähme und Mitschnitte schriebe, veränderte den Lauf ohne Schalter) oder
+    `replay.py` aufrufen. Die Schleife um `warten` hat eine feste Obergrenze und endet in `stoppen` (sonst wartete die Hauptsession bis zum Ende des Runners auf Exit ≠ 5), und
+    ein Lauf mit Schalter ohne Kandidaten hinterlässt einen festen Hinweis im Bericht."""
+    skill = _lies(SKILL_MD)
+    s6b = _abschnitt(skill, "6b.")
+    assert "sonst entfällt dieser Schritt ganz" in s6b and "rufst `replay.py` nie auf" in s6b and "liest du `references/dynamisch.md` nicht" in s6b
+    assert "Ohne den Schalter liest du `references/dynamisch.md` nicht und rufst `replay.py` nie auf" in skill.split("## Grundregeln")[0]
+    assert "nur mit dem Schalter `dynamisch`" in skill.split("3. **Kein Netzverkehr")[1].split("4. **Gelesen")[0]
+    assert "`<DYNAMISCH>` ist ohne den Schalter `dynamisch` immer „nein“" in _abschnitt(skill, "6. Prüfer")
+    # nur SKILL.md (und diese Datei selbst), die Briefing-Platzhalter und README/Format nennen `dynamisch.md`; die Prüfpunkte, die Reviewer und Prüfer lesen, nie
+    for name in ("pruefpunkte-ki.md", "pruefpunkte-web.md"):
+        assert "dynamisch.md" not in _lies(os.path.join(REFERENCES, name)), name
+    for zeile in _lies(BRIEFINGS).splitlines():
+        assert "dynamisch.md" not in zeile or "<DYNAMISCH>" in zeile, zeile
+    # die Schleife um `warten`: Obergrenze (≤ 10 Aufrufe) und `stoppen` danach
+    warten = _punkt(s6b, r"\*\*`warten` Exit 5\*\*")
+    obergrenze = re.search(r"höchstens (\d+) Aufrufe", warten)
+    assert obergrenze and 5 <= int(obergrenze.group(1)) <= 10, warten
+    assert "`replay.py stoppen`" in warten and "Schritt 7" in warten, warten
+    # kein Kandidat: fester Hinweis (derselbe Text in SKILL.md und im Format)
+    text = "Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt"
+    assert text in s6b and text in _lies(BERICHT_FORMAT) and text in _lies(DYNAMISCH)
