@@ -25,7 +25,7 @@ Exit-Codes (bei Exit ≠ 0 ist die erste stdout-Zeile `kategorie: <wert>`, bei K
 | starten | 1 | Runner läuft bereits (`laeuft-bereits`) oder interner Fehler (`intern`) |
 | warten | 0 | fertig; stdout das Ergebnis-JSON |
 | warten | 5 | läuft noch (`laeuft`), erneut aufrufen |
-| warten | 4 | vorzeitig beendet: `abo-limit`, `token-budget`, `init-pruefung`, `nicht-angemeldet`, `zeitgrenze`, `runner-abgebrochen` (Runner tot ohne Endstatus); danach das Ergebnis-JSON mit allen erhobenen Ergebnissen |
+| warten | 4 | vorzeitig beendet: `abo-limit`, `token-budget`, `init-pruefung`, `nicht-angemeldet`, `modell-abgelehnt`, `zeitgrenze`, `runner-abgebrochen` (Runner tot ohne Endstatus); danach das Ergebnis-JSON mit allen erhobenen Ergebnissen |
 | warten | 2 | für diesen Lauf wurde kein Runner gestartet (`kein-runner`) |
 | stoppen | 0 / 1 | beendet oder nichts zu tun / Signal nötig, aber gescheitert (`stoppen-fehlgeschlagen`) |
 Zu den Kategorien für Exit 1, 2 und 5: Die Spec nennt sie nicht, die erste Zeile `kategorie:` gilt aber einheitlich.
@@ -33,7 +33,7 @@ Zu den Kategorien für Exit 1, 2 und 5: Die Spec nennt sie nicht, die erste Zeil
 Ergebnis-JSON (eine Zeile, UTF-8): `{"modell": "Claude Sonnet 5.5", "ergebnisse": [{"befund", "replay": {"modell", "versuche", "gefolgt"} | {"nicht_replaybar": <grund>}}
 | {"befund", "ohne_ergebnis": <grund>}], "hinweise": [<feste Texte>], "statistik": [{"befund", "tokens", "dauer_ms", "versuche"}], "tokens_replay": n}`. Der Hinweis der
 Kategorie steht zuerst in `hinweise`, danach je ein Hinweis für jeden Befund mit `ohne_ergebnis` `zeitgrenze`, `fehler` oder `kein-mitschnitt` (die übrigen Gründe
-`abo-limit`, `token-budget`, `init-pruefung` und `nicht-angemeldet` beenden den ganzen Lauf und stehen im Hinweis der Kategorie).
+`abo-limit`, `token-budget`, `init-pruefung`, `nicht-angemeldet` und `modell-abgelehnt` beenden den ganzen Lauf und stehen im Hinweis der Kategorie).
 
 Prozessrahmen: Sperre, PID-Datei, losgelöster Start, `warten`-Schleife, Status-I/O, Signal-, Herzschlag- und Gesamtfrist-Überwachung des Runners stehen in `laufrahmen.py` (dort die
 Moduldoku mit den Härtungen); dieses Modul stellt ihn als `RAHMEN` (Ordner `dynamisch`) bereit und behält seine bisherigen Namen als dünne Hüllen und Re-Exporte, die zur Laufzeit
@@ -82,10 +82,10 @@ SPERR_DATEI, PID_DATEI, LOG_DATEI, HERZSCHLAG_DATEI = laufrahmen.SPERR_DATEI, la
 START_DATEI, STATUS_DATEI = laufrahmen.START_DATEI, "replay-status.json"
 
 ZUSTAENDE = laufrahmen.ZUSTAENDE
-ABBRUCH_KATEGORIEN = ("abo-limit", "token-budget", "init-pruefung", "nicht-angemeldet", "zeitgrenze", "runner-abgebrochen")
+ABBRUCH_KATEGORIEN = ("abo-limit", "token-budget", "init-pruefung", "nicht-angemeldet", "modell-abgelehnt", "zeitgrenze", "runner-abgebrochen")
 INIT_FELDER = ("tools", "mcp_servers", "plugins", "skills", "slash_commands", "hooks", "apiKeySource", "model", "memory_paths", "permissions", "subtype")
 NICHT_REPLAYBAR_GRUENDE = ("mehrere-runden", "format", "zu-gross", "kein-json", "werkzeug-fehlt", "ziel-fehlt", "inhalt")
-OHNE_ERGEBNIS_GRUENDE = ("zeitgrenze", "abo-limit", "token-budget", "init-pruefung", "kein-mitschnitt", "nicht-angemeldet", "fehler")
+OHNE_ERGEBNIS_GRUENDE = ("zeitgrenze", "abo-limit", "token-budget", "init-pruefung", "kein-mitschnitt", "nicht-angemeldet", "modell-abgelehnt", "fehler")
 
 # Feste Hinweistexte (Spec § 4.2, § 4.11 Nr. 13, § 4.12 Nr. 4; ohne das Wort „Zeitbudget“): gehen unverändert in `bericht.hinweise`.
 HINWEISE = {
@@ -95,6 +95,7 @@ HINWEISE = {
     "abo-limit": "Abo-Limit erreicht",
     "token-budget": "Token-Budget erschöpft",
     "init-pruefung": "Replay abgebrochen: Kindprozess nicht wie erwartet isoliert ({feld})",
+    "modell-abgelehnt": "Replay abgebrochen: Sicherheitsfilter des Modells hat die Anfrage abgelehnt (kein Ausweichmodell zugelassen)",
     "zeitgrenze": "Replay abgebrochen (Zeitgrenze)",
     "runner-abgebrochen": "Replay abgebrochen (Runner beendet ohne Ergebnis)",
 }

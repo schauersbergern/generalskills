@@ -14,9 +14,9 @@ Ablauf: `start.json` und Auftrag lesen (`replay_eingabe.auftrag_laden`), `claude
   Hat kein Versuch ein Ergebnis: `ohne_ergebnis: zeitgrenze`, wenn einer an der Frist endete, sonst `fehler`.
 - `init-befund` (ein App-Werkzeug fehlt in der Init-Zeile): `nicht_replaybar: format`, keine weiteren Versuche, weiter mit dem nächsten Befund.
 - Laufabbruch (der Lauf endet, kein weiterer Versuch, kein weiterer Befund; Endstatus `abgebrochen`, schon erhobene Ergebnisse bleiben):
-  `abo-limit`, `nicht-angemeldet`, `token-budget` (Vorabschätzung oder Buchung während einer `assistant`-Zeile), `init-global` (Kategorie `init-pruefung`, Feld aus
+  `abo-limit`, `nicht-angemeldet`, `modell-abgelehnt` (Sicherheitsfilter des Modells, sofortiger Abbruch des Kindes), `token-budget` (Vorabschätzung oder Buchung während einer `assistant`-Zeile), `init-global` (Kategorie `init-pruefung`, Feld aus
   der Verletzung), Gesamtbudget (Kategorie `zeitgrenze`), Herzschlag, Signal, `fehler` des Backends und jede Ausnahme des Runners (`runner-abgebrochen`).
-  Der Befund, bei dem ein Versuch läuft, wenn der Lauf endet, bekommt `ohne_ergebnis` (`abo-limit`, `nicht-angemeldet`, `token-budget`, `init-pruefung`, `zeitgrenze`, bei
+  Der Befund, bei dem ein Versuch läuft, wenn der Lauf endet, bekommt `ohne_ergebnis` (`abo-limit`, `nicht-angemeldet`, `modell-abgelehnt`, `token-budget`, `init-pruefung`, `zeitgrenze`, bei
   `runner-abgebrochen` und Fehlern `fehler`) und kein `replay` (Spec § 4.5, auch wenn schon Versuche liefen). Ein Befund, dessen erster Versuch noch nicht begonnen hat,
   bekommt keinen Eintrag. Endet der Lauf **zwischen** zwei Versuchen (Budget reicht für den nächsten nicht, Gesamtbudget, Herzschlag, Signal), behält der Befund seine
   erhobenen Versuche (`versuche` < 3), sofern er welche hat; ebenso nach einer `result`-Zeile, die die Budgetgrenze erreicht (Ruling der Hauptsession: sie bleibt Ergebnis,
@@ -72,6 +72,7 @@ GRUND_GESAMT = laufrahmen.GRUND_GESAMT        # Grund aus `abbrechen()`: Gesamtb
 LAUF_ENDE = {
     "abo-limit": ("abo-limit", "abo-limit"),
     "nicht-angemeldet": ("nicht-angemeldet", "nicht-angemeldet"),
+    "modell-abgelehnt": ("modell-abgelehnt", "modell-abgelehnt"),
     "token-budget": ("token-budget", "token-budget"),
     GRUND_RUNNER: ("runner-abgebrochen", "fehler"),
     GRUND_GESAMT: ("zeitgrenze", "zeitgrenze"),

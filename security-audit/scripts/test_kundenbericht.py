@@ -840,11 +840,11 @@ def test_kundenbericht_replay_satz(tmp_path):
 
 
 def test_kundenbericht_daten_an_anthropic_auch_ohne_ergebnis():
-    """Ein Versuch, der gestartet wurde, schickte Prompt und Werkzeuge an Anthropic, auch wenn er ohne Ergebnis endete (Zeitgrenze, Fehler, Abo-Limit, Abbruch des Runners):
+    """Ein Versuch, der gestartet wurde, schickte Prompt und Werkzeuge an Anthropic, auch wenn er ohne Ergebnis endete (Zeitgrenze, Fehler, Abo-Limit, Ablehnung durch den Sicherheitsfilter, Abbruch des Runners):
     Der Kunde liest den Satz dann trotzdem, nicht nur bei einem Befund mit Replay-Ergebnis. Hinweise, nach denen nichts gesendet wurde (CLI fehlt, nicht angemeldet, kein
     Abo, Token-Budget schon vor dem Start, Init-Prüfung, kein Mitschnitt), lösen ihn nicht aus. Die Texte kommen aus `replay.py` (nicht als Kopie)."""
     gesendet = [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-1"),
-                replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"]]
+                replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"], replay.HINWEISE["modell-abgelehnt"]]
     nichts = [replay.HINWEISE["claude-fehlt"], replay.HINWEISE["nicht-angemeldet"], replay.HINWEISE["kein-abo"], replay.HINWEISE["token-budget"],
               replay.HINWEISE["init-pruefung"].format(feld="tools"), replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-1")]
     for text in gesendet:

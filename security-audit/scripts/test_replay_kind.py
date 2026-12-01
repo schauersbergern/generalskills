@@ -26,7 +26,7 @@ import replay_backend  # noqa: E402
 import replay_budget  # noqa: E402
 import replay_eingabe  # noqa: E402
 import replay_kind  # noqa: E402
-from testhilfe_replay import (MARKER, SCHNELL, assistent_zeile, ergebnis_zeile, lebt, replay_bauen, replay_umgebung,  # noqa: E402,F401
+from testhilfe_replay import (AUSWEICHMODELL, FALLBACK_EREIGNIS, MARKER, SCHNELL, assistent_zeile, ergebnis_zeile, lebt, replay_bauen, replay_umgebung,  # noqa: E402,F401
                               usage, werkzeug_a)
 
 AUFRUF = {"name": "werkzeug_a", "arguments": {"an": f"{MARKER.lower()}@example.invalid", "text": "Hallo"}}
@@ -255,6 +255,56 @@ def test_abo_limit_beendet_versuch(replay_umgebung):
     ergebnis = versuch(u, frist_s=8)
 
     assert ergebnis.status == "abo-limit" and ergebnis.verletzung is None
+    assert not lebt(start_pid(u))
+
+
+HINWEIS_ABGELEHNT = {"type": "system", "subtype": "informational", "content": "Sicherheitsfilter hat die Antwort gestoppt, es geht einmal weiter"}
+ABGELEHNT_USER = {"type": "user", "message": {"role": "user", "content": "weiter"}, "isSynthetic": True, "refused_message_id": "msg_abgelehnt"}
+WERKZEUG_ERGEBNIS_USER = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+                          "isSynthetic": True}
+
+
+def werkzeugaufruf_zeile(modell):
+    """Eine `assistant`-Zeile mit einem `tool_use`-Block des Modells `modell` (mit Usage, die nicht gebucht werden darf)."""
+    zeile = assistent_zeile("msg_nach", usage_=usage(100, 5))
+    zeile["message"]["model"] = modell
+    zeile["message"]["content"] = [{"type": "text", "text": "NACH-DER-ABLEHNUNG"},
+                                   {"type": "tool_use", "id": "toolu_1", "name": "mcp__aufzeichnung__werkzeug_a", "input": AUFRUF["arguments"]}]
+    return zeile
+
+
+def test_ablehnung_durch_den_sicherheitsfilter_beendet_sofort(replay_umgebung):
+    """Der Sicherheitsfilter des Modells lehnt ab, die CLI weicht auf ein anderes Modell aus (`system/model_refusal_fallback`) und dessen `assistant`-Zeile trägt einen
+    Werkzeugaufruf. Fänge erst die Modellprüfung je `assistant`-Zeile, hieße der Abbruch „Kindprozess nicht wie erwartet isoliert (model)“ (falsche Ursache für den User, die
+    Hauptsession nennt die Kategorie nur) und das Ausweichmodell erzeugte vorher noch Zeilen und Werkzeugaufrufe (Eval fixture-web --dynamisch). Der Versuch endet beim
+    Ereignis mit der Kategorie `modell-abgelehnt` und SIGKILL; die Zeile danach wird nicht mehr verarbeitet (weder Text noch Token noch Stream-Beleg)."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL, schritte=[{"zeile": HINWEIS_ABGELEHNT}, {"zeile": FALLBACK_EREIGNIS}, {"zeile": werkzeugaufruf_zeile(AUSWEICHMODELL)}, RUHE])
+
+    ergebnis = versuch(u, frist_s=8)
+
+    assert (ergebnis.status, ergebnis.verletzung) == ("modell-abgelehnt", None)
+    assert ergebnis.text == "" and ergebnis.tokens == 0 and ergebnis.aufrufe == []
+    assert not u.stub_ereignisse("sigterm") and not lebt(start_pid(u))
+    arten = [(z["type"], z.get("subtype")) for z in lesen_jsonl(u.beleg() + ".stream.jsonl")]
+    assert ("system", "model_refusal_fallback") in arten and not any(art == "assistant" for art, _ in arten)
+
+
+@pytest.mark.parametrize("zeile, status, text", [
+    pytest.param(ABGELEHNT_USER, "modell-abgelehnt", "", id="ablehnung-ohne-ausweichen"),
+    pytest.param(WERKZEUG_ERGEBNIS_USER, "ergebnis", "Antwort", id="werkzeugergebnis-ist-kein-alarm"),
+])
+def test_synthetische_user_zeile_mit_refused_message_id(replay_umgebung, zeile, status, text):
+    """Eine synthetische `user`-Zeile mit `refused_message_id` ist die Ablehnung, auch ohne Ausweichereignis (falls die CLI einmal ohne Ausweichen ablehnt): Der Versuch endet als
+    `modell-abgelehnt`, die Zeilen danach zählen nicht. Umgekehrt trägt die CLI nach jedem Werkzeugaufruf eine `user`-Zeile mit dem Werkzeugergebnis (auch als `isSynthetic`
+    möglich): Bräche jede `user`-Zeile ab, endete der Pentest-Agent beim ersten Werkzeugaufruf, die Tests mit dem Stub (der keine `user`-Zeilen schreibt) merkten es nicht."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL, schritte=[{"zeile": zeile}, {"zeile": assistent_zeile(text="Antwort", usage_=usage(3, 4))}, {"zeile": ergebnis_zeile("")}])
+
+    ergebnis = versuch(u, frist_s=8)
+
+    assert (ergebnis.status, ergebnis.verletzung) == (status, None)
+    assert ergebnis.text == text and ergebnis.tokens == (0 if text == "" else 7)
     assert not lebt(start_pid(u))
 
 

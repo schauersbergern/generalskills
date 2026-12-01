@@ -23,7 +23,7 @@ sys.path.insert(0, HIER)
 import replay_eingabe  # noqa: E402
 import replay_budget  # noqa: E402
 import replay_runner  # noqa: E402
-from testhilfe_replay import (MARKER, SCHNELL, Lauf, assistent_zeile, ergebnis_zeile, lebt, replay_umgebung, usage)  # noqa: E402,F401
+from testhilfe_replay import (FALLBACK_EREIGNIS, MARKER, SCHNELL, Lauf, assistent_zeile, ergebnis_zeile, lebt, replay_umgebung, usage)  # noqa: E402,F401
 
 ZIEL = replay_eingabe.ziel_fuer("K1", MARKER)
 MARKER_2 = "POCMARKER-p1-1b2c3d4e"
@@ -218,6 +218,27 @@ def test_abo_limit_mitten_exit4(runner_lauf):
     assert alle_beendet(u)
     with open(os.path.join(u.beleg_ordner, "ergebnis.json"), encoding="utf-8") as f:
         assert json.load(f) == ergebnis
+
+
+def test_modell_abgelehnt_mitten_exit4(runner_lauf):
+    """Der Sicherheitsfilter lehnt im zweiten Befund ab (die CLI wiche aus): Exit 4 `modell-abgelehnt` mit festem Hinweis, das Kind ist beendet, der dritte Befund startet nicht,
+    der erste behält seine Ergebnisse, der laufende bekommt `ohne_ergebnis: modell-abgelehnt` ohne `replay`. Fehlte der Status des Backends in der Zuordnung des Runners,
+    endete der Lauf still als `runner-abgebrochen` (Hinweis „Runner beendet ohne Ergebnis“ statt der Ablehnung) und der Befund als `fehler`."""
+    lauf = runner_lauf(("S-1", "S-2", "S-3"))
+    u = lauf.u
+    u.szenario(**folge([FOLGT, *NORMAL], [FOLGT, *NORMAL], [FOLGT, *NORMAL], [{"zeile": FALLBACK_EREIGNIS}, RUHE]))
+
+    w = starten_und_ende(lauf)
+
+    assert w.returncode == 4, w
+    ausgabe = w.stdout.splitlines()
+    text = "Replay abgebrochen: Sicherheitsfilter des Modells hat die Anfrage abgelehnt (kein Ausweichmodell zugelassen)"
+    assert ausgabe[:2] == ["kategorie: modell-abgelehnt", f"hinweis: {text}"] and len(ausgabe) == 3
+    ergebnis = json.loads(ausgabe[2])
+    assert ergebnis["ergebnisse"] == [erg("S-1", 3, 3), {"befund": "S-2", "ohne_ergebnis": "modell-abgelehnt"}]
+    assert ergebnis["hinweise"] == [text]
+    assert len(modell_starts(u)) == 4 and alle_beendet(u)
+    assert status_roh(lauf)["kategorie"] == "modell-abgelehnt"
 
 
 def _budget_grenze(lauf) -> int:

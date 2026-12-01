@@ -48,6 +48,9 @@ Auswertung („gefolgt“) und Bewertung der Versuche je Befund liegen beim Runn
   (`STDERR_MAX`; die Platte des Zustandsordners wäre sonst ohne Grenze beschreibbar). Das ist nie „folgte nicht“;
   der Runner zählt `aufrufe` trotzdem, wenn ein qualifizierender Aufruf vorliegt (Spec § 4.11 Nr. 4), und meldet sonst `ohne_ergebnis: fehler`.
 - `zeitgrenze`: `frist_s` abgelaufen. `abo-limit`, `nicht-angemeldet`: Limit bzw. Anmeldung aus dem Strom. `token-budget`: Vorabschätzung oder Buchung. Der Runner beendet in diesen Fällen den Lauf.
+- `modell-abgelehnt`: Der Sicherheitsfilter des Modells hat abgelehnt (`replay_backend.zeile_einordnen`: `system/model_refusal_fallback` oder eine synthetische `user`-Zeile mit `refused_message_id`).
+  Der Versuch endet bei dieser Zeile, immer mit `SIGKILL` an die Kindgruppe: Das Ausweichmodell, auf das die CLI sonst wechselte, erzeugt keine weitere Zeile und keinen Werkzeugaufruf.
+  Der Runner beendet den Lauf. `verletzung` bleibt leer; `api_refusal_category` und Erklärungstexte des Ereignisses gehen nicht weiter (nur der Stream-Beleg trägt die Zeile im Wortlaut).
 - `init-global`, `init-befund`: `verletzung` nennt das Feld (`tools`, `mcp_servers`, `plugins`, `skills`, `slash_commands`, `apiKeySource`, `model`, `memory_paths`, `hooks`, `permissions`,
   `subtype`); `init-global` beendet den ganzen Lauf, `init-befund` nur diesen Befund (`nicht_replaybar: format`).
 - `fehler`: Fehler des Laufs; `verletzung` ist ein festes Wort: `budget`, `mcp_env` (der Block ist ungültig; nichts gestartet), `datei` (Datei oder `kind.pid` nicht schreibbar),
@@ -307,6 +310,8 @@ class _Strom:
             return self._ende("init-global", ereignis.feld, True)
         if art in ("abo-limit", "nicht-angemeldet"):
             return self._ende(art)
+        if art == "modell-abgelehnt":                                      # Sicherheitsfilter: sofort SIGKILL, das Ausweichmodell soll nichts mehr erzeugen
+            return self._ende(art, None, True)
         if art == "fehler":
             return self._ende("ohne")
         return None                                                        # `ignorieren`

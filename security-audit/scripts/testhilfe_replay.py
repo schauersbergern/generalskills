@@ -33,6 +33,9 @@ STUB_PROGRAMM = os.path.join(HIER, "testhilfe_claude_stub.py")
 STUB_WRAPPER = "#!{python}\nimport runpy\nrunpy.run_path({stub!r}, run_name=\"__main__\")\n"
 MODELL = "claude-sonnet-5-5"
 MARKER = "POCMARKER-p1-0a1b2c3d"
+AUSWEICHMODELL = "claude-sonnet-5"       # das Modell, auf das die CLI nach einer Ablehnung des Sicherheitsfilters ausweicht (gemessen im Eval, fixture-web)
+FALLBACK_EREIGNIS = {"type": "system", "subtype": "model_refusal_fallback", "trigger": "refusal", "direction": "retry", "scope": "session",
+                     "original_model": MODELL, "fallback_model": AUSWEICHMODELL, "api_refusal_category": "cyber"}
 SCHNELL = {"anfrage_nach_s": 0}        # Szenarien, die den Anfrage-Marker nicht prüfen, warten nicht die ganze Sekunde
 
 

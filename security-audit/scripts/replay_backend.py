@@ -30,12 +30,19 @@ Alle Festlegungen stammen aus dem Messbericht `docs/superpowers/specs/2026-11-30
   Init-Zeile ist, meldet der Kindprozess als `init-global`, Feld `subtype`), `assistent` (Text, `nachricht_id`, `tokens`), `ende` (`result` mit
   `is_error: false`; Text und `tokens` aus `result.usage`), `init-global` (Feld `hooks` bei `system/hook_*`; `permissions` bei `system/permission_denied`
   oder nicht leerem `result.permission_denials`; `model` bei einer Antwort eines anderen Modells: `claude-sonnet-5-5` oder
-  `claude-sonnet-5-5-<datum>`, die Antwort darf die datierte ID tragen), `abo-limit`, `nicht-angemeldet`, `fehler`,
-  `ignorieren` (`rate_limit_event` außer `rejected`, `api_retry`, `ui_invalidate`, `user`, alles Unbekannte). Reihenfolge bei `assistant`: Zeilen mit
+  `claude-sonnet-5-5-<datum>`, die Antwort darf die datierte ID tragen), `abo-limit`, `nicht-angemeldet`, `fehler`, `modell-abgelehnt` (Sicherheitsfilter des Modells,
+  siehe unten),
+  `ignorieren` (`rate_limit_event` außer `rejected`, `api_retry`, `ui_invalidate`, `user` außer der Ablehnung, alles Unbekannte). Reihenfolge bei `assistant`: Zeilen mit
   `error` oder `<synthetic>` als Modell zuerst als Limit, Anmeldung oder Fehler, erst danach die Modellprüfung (eine synthetische Zeile trägt kein
   Modell); `error` zählt nur bei `assistant`, nicht bei `api_retry`. Bei `result` gilt: Limit (429) vor `permissions` (eine verweigerte Berechtigung
   bricht das Replay ab und wird nicht zum Fehler eines einzelnen Versuchs) vor Fehler; nur `is_error: false` ist ein Ende mit Ergebnis (der
   Subtyp bleibt `success`, auch bei API-Fehlern).
+- `modell-abgelehnt`: Lehnt der Sicherheitsfilter des Modells die Anfrage ab, weicht die CLI auf ein anderes Modell aus (Eval fixture-web: `system/informational`, eine synthetische
+  `user`-Zeile mit `refused_message_id`, `system/model_refusal_fallback`, erst danach die `assistant`-Zeile des Ausweichmodells). Der Skill lässt nie ein anderes Modell als
+  `claude-sonnet-5-5` antworten: schon die Zeile `system/model_refusal_fallback` ist `modell-abgelehnt` (das Ausweichmodell soll keine Zeile und keinen Werkzeugaufruf mehr erzeugen),
+  ebenso eine `user`-Zeile mit `isSynthetic: true` und einer nicht leeren Zeichenkette in `refused_message_id` (die Ablehnung ohne Ausweichen). Jede andere `user`-Zeile (die
+  Werkzeugergebnisse der CLI) bleibt `ignorieren`. Die Modellprüfung je `assistant`-Zeile bleibt die zweite Sperre. Aus dem Ereignis geht nur die Kategorie weiter, nie
+  `api_refusal_category` oder ein Erklärungstext.
 - `AGENT_UMGEBUNG`: Zusatz zur Umgebung der Agent-Sitzung (TF2): `MCP_TOOL_TIMEOUT=240000` (ms). `kind_umgebung` entfernt `MCP_*` nicht, ein Host-Wert verkürzte
   sonst den Werkzeugaufruf; der Wert liegt 30 s über der Frist von `poc.py anfrage` (210 s) und wird bei gesunder Lage nie erreicht (Messbericht TF2). TF1 setzt ihn nicht.
 - `mcp_env_pruefen(mcp_env)`: `True`, wenn `mcp_env` (der `env`-Block der `mcp.json`) nur `str → str` enthält und kein Wert `${` trägt (die CLI erweitert ihn aus
@@ -60,6 +67,7 @@ MCP_NAME = replay_mcp.SERVER_NAME
 AUTH_FRIST = 30                                 # Sekunden für `claude auth status --json`
 STANDARD_PATH = "/usr/bin:/bin"                 # wenn kein PATH-Eintrag übrig bleibt (ein leerer PATH hieße „aktuelles Verzeichnis“)
 SYNTHETISCH = "<synthetic>"                     # `message.model` der von der CLI selbst erzeugten Fehlerzeilen
+REFUSAL_FALLBACK = "model_refusal_fallback"     # `subtype` der `system`-Zeile, wenn die CLI nach einer Ablehnung des Sicherheitsfilters auf ein anderes Modell ausweicht
 
 ENTFERNEN_NAMEN = ("CLAUDECODE", "CLAUDE_EFFORT", "OLDPWD", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA")
 ENTFERNEN_PRAEFIXE = ("CLAUDE_CODE_", "ANTHROPIC_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_")   # `CLAUDE_CONFIG_DIR` bleibt: Anmeldung
@@ -269,8 +277,14 @@ def zeile_einordnen(zeile: dict) -> Ereignis:
             return Ereignis("init-global", "hooks")
         if subtyp == "permission_denied":
             return Ereignis("init-global", "permissions")
+        if subtyp == REFUSAL_FALLBACK:
+            return Ereignis("modell-abgelehnt")
     elif art == "assistant":
         return _assistent(zeile)
+    elif art == "user":
+        verweis = zeile.get("refused_message_id")
+        if zeile.get("isSynthetic") is True and isinstance(verweis, str) and verweis:
+            return Ereignis("modell-abgelehnt")
     elif art == "result":
         return _ende(zeile)
     elif art == "rate_limit_event":

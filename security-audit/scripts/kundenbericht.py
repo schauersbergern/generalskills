@@ -346,8 +346,9 @@ _GRENZEN = (
 )
 _GRENZEN_NACH_METHODE = 2     # die Sätze zu Agent und Anthropic stehen hinter „Methode“ (Index in `_GRENZEN`)
 # Anfänge der festen Hinweise von `replay.py` (Groß-/Kleinschreibung beachtet), die einen gestarteten Versuch ohne Ergebnis zeigen: „Replay ohne Ergebnis (Zeitgrenze|Fehler): <befund>“,
-# „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“. Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
-_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht")
+# „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“, „Replay abgebrochen: Sicherheitsfilter …“ (Ablehnung durch den Filter des Modells: die Anfrage
+# ging hinaus). Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
+_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht", "Replay abgebrochen: Sicherheitsfilter")
 # Zählhinweis des Runners `pentest.py` („Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“, genau einer je gestartetem Kind; `fullmatch`, Gruppe 2 sind die Requests):
 # Daran erkennt der Bericht, dass der Agent lief. Ein Test hält Regex und Zahlengrenzen an `pentest_eingabe.ZAEHLHINWEIS_RE` und die Texte an `pentest.ergebnis_bauen` fest.
 _AGENT_ZAEHLHINWEIS = re.compile(r"Pentest-Agent: (0|[1-9][0-9]{0,8}) Kandidaten, (0|[1-9][0-9]{0,8}) Requests \(Docker-Instanz\)")
