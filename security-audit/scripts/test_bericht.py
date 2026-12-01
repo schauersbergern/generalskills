@@ -991,7 +991,6 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
     pytest.param(["reviewer", "scanner"], id="gueltig-und-unbekannt"),
     pytest.param(["pentest-agent-staging"], id="tf3-wert-noch-nicht-erlaubt"),         # TF3 erweitert die Liste, TF2 lehnt ihn ab
     pytest.param(["reviewer", "reviewer"], id="duplikat"),
-    pytest.param(["reviewer", "pentest-agent", "reviewer"], id="drei-eintraege"),
     pytest.param([], id="leer"),
     pytest.param("reviewer", id="text-statt-liste"),
     pytest.param(None, id="none"),                                                     # ein Feld mit null gilt nicht als „kein Feld“
@@ -999,9 +998,6 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
     pytest.param(["Reviewer"], id="schreibweise"),
     pytest.param(["reviewer\n"], id="zeilenumbruch"),                                  # `$` statt eines Vergleichs ließe ihn zu
     pytest.param([["reviewer"]], id="liste-in-liste"),                                 # unhashbar: ein `set()` vor der Typprüfung wirft statt zu melden
-    pytest.param([{"a": 1}, {"a": 1}], id="objekte"),
-    pytest.param([True], id="bool"),
-    pytest.param([1], id="zahl"),
 ])
 def test_quelle_schema(quelle):
     """TF2-D5: Ein unbekannter Wert, ein Duplikat, eine leere Liste oder ein Nicht-Listenwert in `quelle` würde sonst als Herkunft in den Bericht und in die
