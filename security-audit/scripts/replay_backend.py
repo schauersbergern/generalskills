@@ -12,7 +12,7 @@ Alle Festlegungen stammen aus dem Messbericht `docs/superpowers/specs/2026-11-30
   `CLAUDE_CONFIG_DIR` bleibt (Anmeldung). `PWD` = `cwd`, `PATH` gefiltert wie in `claude_finden` (`gesperrt` = `(repo, zustand)`, beide Pflicht,
   damit kein Aufrufer den Filter vergisst; ohne Rest `/usr/bin:/bin`). Zusätzlich gesetzt: `ENABLE_TOOL_SEARCH=false`,
   `CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; ein optionales `zusatz` (Dict) gewinnt darüber.
-- `auth_pruefen(claude, cwd, gesperrt)`: `claude auth status --json` mit der Umgebung des Kindes im Arbeitsordner `cwd` (Frist `AUTH_FRIST` 30 s).
+- `auth_pruefen(claude, cwd, gesperrt, frist=None)`: `claude auth status --json` mit der Umgebung des Kindes im Arbeitsordner `cwd` (Frist `AUTH_FRIST` 30 s; `frist` kürzt sie, Aufrufer mit einem Gesamtbudget, TF3).
   `None`, `"nicht-angemeldet"` (Exit ≠ 0, Frist, Ausgabe kein JSON-Objekt, `loggedIn` nicht `true`) oder `"kein-abo"` (`authMethod` ≠ `claude.ai`,
   `apiProvider` ≠ `firstParty`, `subscriptionType` leer; Spec § 4.4, § 4.12 Nr. 10). Die Ausgabe (E-Mail, Organisation) wird nie weitergegeben.
 - `befehl(claude, mcp_config, systemprompt_datei, mcp_name="aufzeichnung")`: die Argumentliste eines Versuchs, Flags wie gemessen; nur `--allowedTools`
@@ -122,11 +122,12 @@ def kind_umgebung(basis: dict, cwd: str, gesperrt, zusatz: dict | None = None) -
     return env
 
 
-def auth_pruefen(claude: str, cwd: str, gesperrt) -> str | None:
-    """`None`, wenn `claude` mit dem Abo (`claude.ai`, Anbieter `firstParty`, Abo-Typ gesetzt) angemeldet ist; sonst `nicht-angemeldet` oder `kein-abo`."""
+def auth_pruefen(claude: str, cwd: str, gesperrt, frist: float | None = None) -> str | None:
+    """`None`, wenn `claude` mit dem Abo (`claude.ai`, Anbieter `firstParty`, Abo-Typ gesetzt) angemeldet ist; sonst `nicht-angemeldet` oder `kein-abo`. `frist` (Sekunden) ersetzt `AUTH_FRIST`
+    (der Aufrufer kürzt sie auf den Rest seines Gesamtbudgets); ein Ablauf der Frist gilt wie ein nicht startbares `claude`: `nicht-angemeldet`."""
     try:
         r = subprocess.run([claude, "auth", "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                           cwd=cwd, env=kind_umgebung(os.environ, cwd, gesperrt), timeout=AUTH_FRIST)
+                           cwd=cwd, env=kind_umgebung(os.environ, cwd, gesperrt), timeout=AUTH_FRIST if frist is None else frist)
     except (OSError, subprocess.SubprocessError):            # nicht startbar oder Frist überschritten (`run` beendet das Kind)
         return "nicht-angemeldet"
     if r.returncode != 0:

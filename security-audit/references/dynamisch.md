@@ -154,9 +154,9 @@ Kandidaten (`titel`, `beobachtung`, Pfad), der Stream, die Init-Zeile, das Aufru
 
 | Befehl | Exit | `kategorie` | Bedeutung |
 |---|---|---|---|
-| `starten` | 0 | – | gestartet; kehrt nach den Prüfungen zurück (Anmeldeprüfung bis 30 s, Probe der Instanz bis 210 s), nie erst mit dem Ende des Agenten |
+| `starten` | 0 | – | gestartet; kehrt nach den Prüfungen zurück (Anmeldeprüfung bis 30 s, Probe der Instanz bis 210 s; mit `--ziel` alle Prüfungen zusammen höchstens 540 s), nie erst mit dem Ende des Agenten |
 | `starten` | 2 | `argumente`, `auftrag`, `lauf`; mit `--ziel` auch `ziel-nicht-freigegeben` | ungültige Argumente, Auftrag oder Zustandsordner; der Host ist nicht freigegeben |
-| `starten` | 3 | `claude-fehlt`, `nicht-angemeldet`, `kein-abo`, `token-budget`, `keine-instanz`, `maskierung`; mit `--ziel` auch `ziele-fehlt`, `ziele-ungueltig`, `ziele-rechte`, `ziel-abgelaufen` | der Agent entfällt (fester Hinweis) |
+| `starten` | 3 | `claude-fehlt`, `nicht-angemeldet`, `kein-abo`, `token-budget`, `keine-instanz`, `maskierung`; mit `--ziel` auch `ziele-fehlt`, `ziele-ungueltig`, `ziele-rechte`, `ziel-abgelaufen`, `keine-instanz-staging`, `zeitgrenze-start` | der Agent entfällt (fester Hinweis) |
 | `starten` | 1 | `bereits-gelaufen`, `laeuft-bereits`, `intern` | im Lauf lief schon ein Agent bzw. er läuft noch, oder interner Fehler |
 | `warten` | 0 | – | fertig: der Agent beendete die Sitzung, oder die Zeitgrenze bzw. das Request-Budget beendete sie (normale Enden, Zusatz im Hinweis) |
 | `warten` | 5 | `laeuft` | läuft noch, `warten` erneut aufrufen |
@@ -189,6 +189,8 @@ Die festen Hinweistexte gehen **unverändert** in `bericht.hinweise` (nie umform
 | `ziele-ungueltig` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele ungültig |
 | `ziele-rechte` | Pentest-Agent (Staging) entfällt: Erlaubtliste der Staging-Ziele mit unzulässigen Rechten |
 | `ziel-abgelaufen` | Pentest-Agent (Staging) entfällt: Ziel abgelaufen |
+| `keine-instanz-staging` | Pentest-Agent (Staging) entfällt: Staging-Ziel nicht erreichbar oder Client-Image fehlt (docker pull node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb) |
+| `zeitgrenze-start` | Pentest-Agent (Staging) entfällt: Vorprüfung nicht rechtzeitig abgeschlossen |
 
 Dazu in den `hinweise` des Ergebnis-JSON von `warten`, in dieser Reihenfolge: bei **jedem gestarteten Agenten** (auch bei Exit 4) „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ (daran erkennt der Kundenbericht, dass der Agent lief), dann bei einem normalen Ende „Pentest-Agent nach Zeitgrenze beendet“ bzw. „Pentest-Agent: Request-Budget erschöpft“ (nach dem 100. Request bleibt `kandidat_melden` noch 60 s offen, dann beendet der Runner den Agenten) bzw. der Text der Kategorie, zuletzt „Pentest-Agent: ungültige Kandidaten verworfen (<m>)“, wenn Kandidaten verworfen wurden. Ohne gestarteten Agenten (etwa bei Abbruch vor dem Start der Sitzung) entfällt der Zählhinweis. Feste Texte der Hauptsession: „Pentest-Agent entfällt: keine Docker-Instanz“, „pentest.py <unterbefehl> fehlgeschlagen (Exit <n>)“, „Instanz p1 nach Pentest-Agent nicht zurückgesetzt“, „außerhalb des Teilpfads: <METHODE> <Routenmuster>“. Sie schränken die Prüfung im Kundenbericht nicht ein; nur „Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)“ im Zwischen-JSON tut es, und aus dem entsteht nie ein Kundenbericht. `<feld>` bei `init-pruefung` ist das erste verletzte Feld der Init-Prüfung (Liste oben beim Replay).
 
@@ -199,6 +201,8 @@ Dazu in den `hinweise` des Ergebnis-JSON von `warten`, in dieser Reihenfolge: be
 - `ziele-rechte`: Die Datei gehört nicht dem User oder ist für Gruppe oder Welt zugänglich; der User setzt die Rechte auf `0600`.
 - `ziel-abgelaufen`: Der Eintrag gilt nicht mehr (Exit 3 vor dem Start; läuft er mitten im Lauf ab, endet der Lauf mit Exit 4 und die bis dahin gemeldeten Kandidaten bleiben); der User verlängert `ablauf`, wenn das Ziel weiter getestet werden soll.
 - `maskierung` (mit `--ziel`): Der Host oder ein Zugangswert der Liste hat weniger als 6 Zeichen und ließe sich nicht maskieren; der User verwendet einen längeren Zugangswert.
+- `keine-instanz-staging`: Zwei Ursachen mit demselben Hinweis, die Zeile auf stderr nennt sie: „Client-Image lokal nicht vorhanden“ (der Skill zieht nie selbst ein Image und prüft es ohne Netz; der User führt einmalig den `docker pull`-Befehl aus dem Hinweis aus, ein Ops-Schritt) oder „Staging-Ziel antwortet nicht“ (die Probe `GET /` scheiterte; der User prüft, ob das Ziel von dieser Maschine aus erreichbar ist). Die Docker-Instanz heißt weiter `keine-instanz`. Es lief kein Agent, ein erneuter Aufruf ist möglich.
+- `zeitgrenze-start`: Die Vorprüfungen von `starten --ziel` brauchten zusammen mehr als 540 s (das Gesamtbudget liegt unter der Zeitgrenze von 600 s, die für deinen Bash-Aufruf gilt; hängen `docker`, `git` oder `claude`, endet der Aufruf mit dieser Kategorie statt in die Zeitgrenze zu laufen). Es lief kein Agent, ein erneuter Aufruf ist möglich; der User prüft zuerst, warum Docker oder die Anmeldung hängen.
 
 ### Ablage und Aufräumen
 

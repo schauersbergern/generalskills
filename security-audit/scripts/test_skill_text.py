@@ -2646,7 +2646,8 @@ def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
                   | set(pentest_eingabe.VORPRUEFUNG_KATEGORIEN) | set(pentest_eingabe.HINWEISE))
     assert {"argumente", "auftrag", "lauf", "laeuft-bereits", "bereits-gelaufen", "intern", "kein-runner", "laeuft", "stoppen-fehlgeschlagen", "claude-fehlt", "keine-instanz", "maskierung",
             "agent-fehler", "init-pruefung", "runner-abgebrochen",
-            "ziel-nicht-freigegeben", "ziele-fehlt", "ziele-ungueltig", "ziele-rechte", "ziel-abgelaufen"} <= kategorien          # TF3: Staging-Ziel (Task 3b)
+            "ziel-nicht-freigegeben", "ziele-fehlt", "ziele-ungueltig", "ziele-rechte", "ziel-abgelaufen",                      # TF3: Staging-Ziel (Task 3b)
+            "keine-instanz-staging", "zeitgrenze-start"} <= kategorien                                                          # TF3: Image, Probe, Gesamtbudget (Task 3c)
     fehlt = sorted(k for k in kategorien if f"`{k}`" not in abschnitt)
     assert not fehlt, fehlt
     texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE.values()]
