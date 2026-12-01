@@ -21,13 +21,13 @@ in allen `_lesarten`). Host = Authority ohne Benutzerangabe, Port, Klammern und 
 - (b) er eine Authority nach `//` enthält (nicht hinter Buchstabe, Ziffer, `+` oder `/`, damit Base64 kein Treffer ist; `://` zählt mit): jeder Host, auch einstufig (`//app:3000/`, `?u=//localhost/admin`, `//a@b`);
 - (c) er die Form `host[:port][/…|?…|#…]` hat: mit Port oder Pfad jede IPv4-Schreibweise (Punkt, kurz, hex, oktal, Dezimal über 255), IPv6, ein FQDN (außer mit Dateiendung ohne Port) und, nur mit Port, ein
   einstufiger Name mit Buchstabe am Anfang; **nackt** (ohne Port und Pfad) nur vierteilige Punkt-IPv4 in jeder Zahlenform und IPv6 (`8.8.8.8`, `0300.0250.0.1`, `[::1]`);
-- (d) er in einem Host-Feld steht (Name des Parameters oder JSON-Schlüssels, Groß-/Kleinschreibung und `-`/`_` egal, auch Suffix `_url`/`Url`/`_uri`/`_host`): `HOST_FELDER_STRENG` (host, hostname, ip, addr,
+- (d) er in einem Host-Feld steht (Name des Parameters oder JSON-Schlüssels, Groß-/Kleinschreibung, `-`/`_` und camelCase egal, auch Suffix `url`/`uri`/`host`: `imageURL`, `cacheHost`, `returnTo`): `HOST_FELDER_STRENG` (host, hostname, ip, addr,
   server, domain): jeder Host; die übrigen (`HOST_FELDER`: url, uri, link, src, href, callback, webhook, redirect, next, dest, proxy, endpoint, feed, …): ein lokaler Name (`localhost`, `app`, `db`, `llm`,
   `metadata`), IPv4 in jeder Schreibweise (Dezimal ab 2^24), IPv6, ein FQDN (außer mit Dateiendung);
 - (e) er nur aus E-Mail-Adressen besteht (Liste mit `,`/`;`, `Name <a@b>`), außer `@example.invalid`.
 Keine Treffer: Pfadsegmente und Dateinamen im Pfad, Zahlen, Dezimalzahlen und Datumsangaben (`0.99`, `01.12.2026`, `version=10.0.1`), Zeitstempel (`2026-12-01T10:30`), `sort=created.desc`, `john.doe`, der Platzhalter
-vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung.
-Grenzen (gehören in `dynamisch.md`): ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
+vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung (auch zu tief verschachteltes JSON).
+Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`proxy=redis`), Unicode-Punkte (`evil。com`), `url=0`, `;`-getrennte Query-Parameter, ein Query-Wert ohne `=`; ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
 `@` im Pfad (sperrt `/@vite/…`); die echte Grenze ist das fehlende interne Netz des Staging-Ziels.
 """
 from __future__ import annotations
@@ -78,8 +78,8 @@ _ADRESSE_RE = re.compile(r"[^@\s<>,;]+@(?P<domain>[^@\s<>,;]+)")
 _ANZEIGE_ADRESSE_RE = re.compile(r"[^<>]*<(?P<adresse>[^<>\s]+)>")
 _ZAHL_TEIL_RE = re.compile(r"0x[0-9a-f]+|[0-9]+")
 _LABEL_RE = re.compile(r"[a-z][a-z0-9-]*")
+_CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")                # `imageURL` -> `image_url`, `returnTo` -> `return_to`
 _FELD_SUFFIX_RE = re.compile(r"(?:^|_)(?:url|uri|host)$")
-_FELD_SUFFIX_CAMEL_RE = re.compile(r"[a-z](?:Url|Uri|Host)$")
 
 
 class Ablehnung(NamedTuple):
@@ -170,11 +170,10 @@ def _adressen_treffer(w: str) -> bool:
 
 
 def _host_feld(name: str) -> tuple:
-    """`(ist Host-Feld, streng)`: Name aus `HOST_FELDER` (egal ob `-` oder `_`) oder mit Suffix `_url`/`Url`/`_uri`/`_host`; streng nur für `HOST_FELDER_STRENG` und `_host`."""
-    klein = name.strip().lower().replace("-", "_")
-    host_suffix = bool(re.search(r"(?:^|_)host$", klein)) or bool(re.search(r"[a-z]Host$", name.strip()))
-    suffix = bool(_FELD_SUFFIX_RE.search(klein) or _FELD_SUFFIX_CAMEL_RE.search(name.strip()))
-    return klein in HOST_FELDER or suffix, klein in HOST_FELDER_STRENG or host_suffix
+    """`(ist Host-Feld, streng)`: Name aus `HOST_FELDER` oder mit Suffix `url`/`uri`/`host` (Groß-/Kleinschreibung, `-`, `_` und camelCase egal: `imageURL`, `X-Callback-Url`, `cacheHost`, `returnTo`);
+    streng nur für `HOST_FELDER_STRENG` und das Suffix `host`."""
+    klein = _CAMEL_RE.sub("_", name.strip().replace("-", "_")).lower()
+    return klein in HOST_FELDER or bool(_FELD_SUFFIX_RE.search(klein)), klein in HOST_FELDER_STRENG or klein.endswith("_host")
 
 
 def _feld_treffer(w: str, host_ok: tuple, streng: bool) -> bool:
@@ -215,25 +214,24 @@ def _form_treffer(w: str, host_ok: tuple) -> bool:
 
 
 def _wert_treffer(wert: str, feld: str, host_ok: tuple) -> bool:
-    """Ist der ganze Wert (in dieser Lesart) ein Netzziel? Reihenfolge: (e) Adressen, (b) Authority, (a) Schema, danach (d) Host-Feld und (c) Form; hatte der Wert eine URL, nur deren Host zählt."""
+    """Ist der ganze Wert (in dieser Lesart) ein Netzziel? Reihenfolge: (e) Adressen, (b) Authority irgendwo im Wert, (a) Schema am Anfang; beginnt der Wert selbst mit einem Schema oder `//`, zählt nur dessen
+    Host, sonst folgen (d) Host-Feld und (c) Form (ein `//` später im Wert, etwa im Query, schaltet sie nie ab)."""
     w = wert.strip().lower()
     if not w:
         return False
     if _adressen_treffer(w):
         return True
-    hat_url = False
+    beginnt_url = w.startswith(("//", "\\"))
     for m in _AUTHORITY_RE.finditer(w):
-        hat_url = True
         host = _authority_host(m.group("auth"))
         if host and not _ausgenommen(host, host_ok):
             return True
     schema = _SCHEMA_RE.match(w)
     if schema and (schema.group("rest").startswith(("/", "\\")) or (schema.group("schema") in BEKANNTE_SCHEMATA and schema.group("rest"))):
-        hat_url = True
-        host = _authority_host(schema.group("rest"))
-        if not _ausgenommen(host, host_ok):
+        beginnt_url = True
+        if not _ausgenommen(_authority_host(schema.group("rest")), host_ok):
             return True
-    if hat_url:
+    if beginnt_url:
         return False
     ist_feld, streng = _host_feld(feld)
     return (ist_feld and _feld_treffer(w, host_ok, streng)) or _form_treffer(w, host_ok)
@@ -264,7 +262,7 @@ def _body_paare(body: str):
     """`(Feldname, Text)`: bei JSON jeder String, sonst der ganze Text und die Formularwerte."""
     try:
         daten = json.loads(body)
-    except (ValueError, RecursionError):
+    except ValueError:                  # kein JSON; ein `RecursionError` (zu tief verschachtelt) bleibt unbehandelt: `anfrage_pruefen` lehnt ab
         yield "", body
         yield from _query_paare(body)
         return

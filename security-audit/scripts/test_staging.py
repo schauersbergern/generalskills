@@ -78,6 +78,23 @@ def test_netzziel_erkennung(monkeypatch):
         ("lokaler Name im Host-Feld", dict(methode="POST", body='{"callback":"localhost"}', schreibend=True)),
         ("einstufiger Name im strengen Host-Feld", dict(methode="POST", body='{"host":"app"}', schreibend=True)),
         ("Host-Feld mit Suffix", dict(pfad="/x?avatar_url=evil.example.com")),
+        ("Host-Feld in camelCase", dict(methode="POST", body='{"callbackURL":"evil.example.com"}', schreibend=True)),
+        ("strenges Host-Feld in camelCase", dict(methode="POST", body='{"cacheHost":"redis"}', schreibend=True)),
+        ("strenges Host-Feld hostname", dict(methode="POST", body='{"hostname":"redis"}', schreibend=True)),
+        ("Host-Feld in Liste ohne eigenen Namen", dict(methode="POST", body='{"url":["evil.example.com"]}', schreibend=True)),
+        ("Domain-Feld, einstufig", dict(methode="POST", body='{"domain":"intranet"}', schreibend=True)),
+        ("Endung .md im Host-Feld", dict(pfad="/x?url=evil.md")),
+        ("privater Host mit Port ohne Host-Feld", dict(header=[("X-Foo", "10.0.0.5:8080")])),
+        ("fqdn mit Pfad ohne Host-Feld", dict(header=[("X-Foo", "evil.example.com/x")])),
+        ("Authority mit drei Schrägstrichen", dict(pfad="/x?u=///evil.example.com")),
+        ("Schema in Großbuchstaben", dict(header=[("X-Foo", "HTTP:evil.example.com")])),
+        ("führender Leerraum im Wert", dict(header=[("X-Foo", "  evil.example.com:8080/p")])),
+        ("// später im Query schaltet (c) nicht ab", dict(header=[("X-Foo", "evil.example.com:8080/?a=//")])),
+        ("URL unter .invalid später im Query schaltet (c) nicht ab", dict(header=[("X-Foo", "evil.example.com:8080/p?r=http://x.invalid")])),
+        ("// später im Query schaltet (d) nicht ab", dict(pfad="/x?host=evil.example.com?a=//")),
+        ("// später im Wert, ipv4 mit Pfad im Feld", dict(methode="POST", body='{"url":"169.254.169.254/latest/meta-data/?x=//"}', schreibend=True)),
+        ("Host-Feld in camelCase nach Ziffer", dict(methode="POST", body='{"s3Url":"evil.example.com"}', schreibend=True)),
+        ("tief verschachteltes JSON", dict(methode="POST", body='{"a":' * 3000 + '{"url":"evil.example.com"}' + "}" * 3000, schreibend=True)),
         ("%2E-kodiert", dict(pfad="/x?url=evil%2Eexample%2Ecom")),
         ("doppelt kodiert", dict(pfad="/x?q=127%252E0%252E0%252E1")),
         ("JSON-escaped", dict(methode="POST", body='{"u":"\\u0068ttp:\\/\\/evil.example.com"}', schreibend=True)),
@@ -96,7 +113,7 @@ def test_netzziel_erkennung(monkeypatch):
         ("Zahl im Pfad", dict(pfad="/users/1001")),
         ("Zeitstempel als Zahl", dict(pfad="/x?ts=1733011200")),
         ("Zeitstempel mit Uhrzeit", dict(pfad="/x?at=2026-12-01T10:30")),
-        ("Dezimalzahl im JSON", dict(methode="POST", body='{"p":19.99}', schreibend=True)),
+        ("Doppelpunkt mit Wort im Query", dict(pfad="/x?q=status:open&sort=name:asc")),
         ("Preis im Query", dict(pfad="/x?price=0.99")),
         ("Datum mit Punkten", dict(pfad="/x?d=01.12.2026")),
         ("Version", dict(pfad="/x?version=10.0.1")),
@@ -131,6 +148,12 @@ def test_netzziel_erkennung(monkeypatch):
         raise RuntimeError("unerwartet")
     monkeypatch.setattr(staging, "_netzziel", kaputt)
     assert abgelehnt(pruefen(), "nicht möglich")
+    monkeypatch.undo()
+
+    def zu_tief(*_):
+        raise RecursionError   # ältere Python-Versionen (3.11) brechen bei tief verschachteltem JSON hier ab; der Body darf dann nicht als Text durchgehen
+    monkeypatch.setattr(staging.json, "loads", zu_tief)
+    assert abgelehnt(pruefen(methode="POST", body='{"a":{"url":"evil.example.com"}}', schreibend=True), "nicht möglich")
 
 
 def test_override_und_methoden_ohne_schreibend():
