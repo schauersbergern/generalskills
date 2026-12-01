@@ -102,6 +102,17 @@ Befunde zu den Prüfpunkten K1 bis K7 (`references/pruefpunkte-ki.md`) tragen zu
 - Das Markdown zeigt im Detailabschnitt `OWASP KI: ASI01, ASI02`. Bei `annahme_modell` lautet die Statuszeile „bestätigt (Modell-Mock, Annahme: Modell folgt)“; mit `replay` hängt sie `; Replay mit <modell>: folgte in <g> von <v> Versuchen` bzw. `; Replay: nicht replaybar (<grund>)` an.
 - Der `poc` eines KI-Befunds mit Mock-Beleg nennt den Marker (`POCMARKER-<rolle>-<8 hex>`), die Request-Nr., den Pfad, die maskierte Markerzeile (`fundstelle`, einzeilig, höchstens 300 Zeichen) und die beobachtete Wirkung, bei K1 außerdem Zugang A und Zugang B. Werte und Schlüssel stehen nirgends, auch keine Dummy-Werte.
 
+## Herkunft (optionales Feld `quelle`)
+
+Befunde, an denen der Pentest-Agent beteiligt war (Schritt 4b in `SKILL.md`, nur mit `dynamisch`), tragen `quelle`; alle anderen Befunde haben kein Feld (ein Bericht ohne das Feld bleibt gültig).
+
+| Feld | Typ | Inhalt |
+|---|---|---|
+| `quelle` | Liste von Text | optional, 1 bis 2 verschiedene Werte aus `reviewer` und `pentest-agent`: `["pentest-agent"]` für einen Befund aus einem Kandidaten des Agenten, `["reviewer", "pentest-agent"]`, wenn dieselbe Senke auch ein Reviewer fand. Ein unbekannter Wert, ein Duplikat, eine leere Liste oder ein Nicht-Listenwert ist ein Schemafehler. Die Hauptsession setzt das Feld; ein Prüfer erfährt es nie |
+
+- Das Markdown zeigt im Detailabschnitt die Zeile `- Quelle: Reviewer, Pentest-Agent` und nennt die Quelle in der Verdacht-Zeile der Befundliste (`S-4 <titel> (Quelle: Pentest-Agent)`): Die Zeilen `S-n [P…]` unverändert, nur die Verdacht-Zeile nennt die Quelle. Das Feld ändert weder Stufe noch Status.
+- Der Kundenbericht nimmt Befunde mit `quelle` an; die Herkunft steht dort nicht (der Satz zum Angreifer-Agenten unter „Umfang und Grenzen“ folgt aus den Hinweisen, nicht aus `quelle`).
+
 ## Kundenbericht
 
 `kundenbericht.py erstellen --json <ausgabe_ordner>/<basisname>.json` (nach `rendern`) schreibt `<basisname>-kunde.md` und `<basisname>-kunde.pdf` neben das JSON: Kopf „Manibase · Sicherheitsprüfung <Name>“ mit Datum und „Geprüfter Stand (Commit)“, Management-Zusammenfassung, Befunde nach Kundenstufe, Umfang und Grenzen. Der Name ist `projekt`, sonst `ordner`, sonst `repo` (mit einem Hinweis, dass kein Projektname angegeben war). Nicht im Kundenbericht stehen `poc`, `code_pfad`, `beschreibung`, Zeilen sowie Befunde mit Status `verworfen` oder `verdacht`.
@@ -181,6 +192,7 @@ Je Eintrag eine Zeile. Immer enthalten:
 - `hinweise` der drei Unterbefehle von `lieferkette.py` (Schritt 1b), wortgleich und nicht doppelt, auch „gitleaks fehlt …“, „osv-scanner fehlt …“ und „gitleaks-Standardausnahmen nicht geprüft: …“. Ein fehlendes Werkzeug heißt: keine Befunde dieser Art, alle anderen Befunde bleiben gültig. Schlägt `abhaengigkeiten` oder `lieferkette` mit Exit ≠ 0 fehl, steht stattdessen „<unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr).
 - Werkzeugbefunde außerhalb des Teilpfads als „außerhalb des Teilpfads: <titel> (<datei>)“.
 - Docker-Kategorien und Hinweise aus `bauen`/`starten` (`docker-fehlt`, `lockfile-fehlt`, `lockfile-fremde-quelle`, `nicht-npm`, `native-module`, `prisma-engines`, `lockfile-ohne-paketliste`, `node-range-zu-lang`, `node-engines-ignoriert`, `build-fehler`, `build-timeout`, `start-fehler`) mit der Folge („keine PoCs, P1/P2 nur unbestätigt“).
+- Nur mit `dynamisch`: die festen Hinweise von `pentest.py` (Schritt 4b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` und `kandidaten` die Liste `hinweise` des jeweiligen JSON (identische Meldungen nur einmal; Tabelle der festen Texte in `references/dynamisch.md`, Abschnitt „Pentest-Agent“). Dazu feste Texte der Hauptsession: „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ steht in den Hinweisen von `warten` (bei jedem gestarteten Agenten; daran erkennt der Kundenbericht den Lauf), „Pentest-Agent entfällt: keine Docker-Instanz“ (`p1` startete nicht), „pentest.py <unterbefehl> fehlgeschlagen (Exit <n>)“, „Instanz p1 nach Pentest-Agent nicht zurückgesetzt“ (`stoppen` oder `neustart --rolle p1` scheiterte: Prüfer 1 arbeitete ohne Instanz), „außerhalb des Teilpfads: <METHODE> <Routenmuster>“ (Kandidat mit Handler außerhalb des Teilpfads; nur Methode und Routenmuster aus der Karte, nie der Agentenpfad) und im Zwischen-JSON vor dem Agenten „Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)“ (der endgültige Bericht überschreibt es ohne diesen Hinweis; ein Kundenbericht entsteht daraus nie).
 - Nur mit `dynamisch`: die festen Hinweise von `replay.py` (Schritt 6b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` die Liste `hinweise` des Ergebnis-JSON (Tabelle der festen Texte in `references/dynamisch.md`). Schlägt `replay.py` sonst fehl, steht „replay.py <unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr); gab es keinen bestätigten K1-, K2- oder K4-Befund, steht „Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt“ (Text der Hauptsession). Sie schränken die Prüfung im Kundenbericht nicht ein.
 - „BuildKit-Cache kann Code-Layer des geprüften Repos enthalten (`docker builder prune`).“
 - **Grenzen:** „Grenzen: Die Netzregel erkennt Verstöße im Nachhinein, sie ist keine Sandbox; die echte Sperre ist die Rechtekonfiguration der Session. Ob `disallowed-tools` auf Subagenten durchschlägt, ist offen; das Frontmatter-Feld gilt womöglich nur bis zur nächsten User-Nachricht (Verdacht, nicht gemessen).“
@@ -220,6 +232,7 @@ Neutrale Pfade, keine echte Anwendung.
       "erwartet": "Abfragen enthalten den Mandantenfilter aus der Sitzung; fremde IDs liefern 404",
       "klasse": "Datenzugriff ohne Mandantenfilter in Handlern mit ID-Parameter",
       "ohne_anmeldung": false, "mandantenuebergreifend": true,
+      "quelle": ["reviewer", "pentest-agent"],
       "zusammenfassung": "Beschäftigte eines Kunden können Bestellungen und Rechnungen anderer Kunden einsehen. Das gefährdet vertrauliche Geschäftsdaten und kann zu Vertragsstrafen und zum Verlust des Vertrauens Ihrer Kunden führen.",
       "massnahme": "Wir empfehlen, jede Abfrage an den angemeldeten Kunden zu binden und Zugriffe auf fremde Daten abzuweisen.",
       "poc": "poc.py anfrage --rolle p1 --methode GET --pfad /api/orders/9 --header 'Authorization: Bearer <TOKEN_A>' -> 200, Body enthält die Bestellung 9 mit org_id 2 (Organisation B)"
