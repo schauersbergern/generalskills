@@ -25,6 +25,8 @@ HIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HIER)
 import gitkopie  # noqa: E402
 import poc  # noqa: E402
+import prozess  # noqa: E402
+from testhilfe_replay import lebt, replay_lauf, replay_umgebung  # noqa: E402,F401
 
 POC = os.path.join(HIER, "poc.py")
 SKILL = os.path.dirname(HIER)
@@ -2389,6 +2391,138 @@ def test_auflisten_ignoriert_fremde_ordner_haertung_b2(umg):
     os.makedirs(os.path.join(umg.tmp, "security-audit-0a1b2c3d-extra"))
     os.makedirs(os.path.join(umg.tmp, "anderes"))
     assert umg.poc("auflisten").stdout.strip() == ""
+
+
+# ------------------------------------------------------------------------------------ Replay-Runner (TF1)
+# Der Runner läuft über `replay.py starten` mit hängendem Stub (Fixtures `replay_lauf` und `replay_umgebung` aus `testhilfe_replay.py`: PATH nur Stub,
+# kein echtes claude); Docker bleibt der Fake. Kein Test sendet ein Signal an eine PID aus einer Datei: Runner beendet `poc.py aufraeumen` (der
+# getestete Code) oder der Teardown über `replay.py stoppen`; PIDs aus Dateien werden nur per `ps` beobachtet (`lebt`).
+
+@pytest.fixture
+def replay_poc(replay_lauf, tmp_path):
+    """`poc.py` mit Fake-docker neben einem Replay-Lauf: dasselbe TMPDIR, also derselbe Zustandsordner `<tmp>/security-audit-<lauf>`, PATH und
+    Umgebung der isolierten Replay-Umgebung (Stub statt claude), der Fake-docker liegt davor."""
+    (tmp_path / "poc").mkdir()
+    umg = Umgebung(tmp_path / "poc")
+    umg.tmp = type(umg.tmp)(os.environ["TMPDIR"])
+    umg.pid_dateien = {}                                   # Name -> Inhalt der PID-Dateien des Runners, gelesen in `_runner_mit_kind`
+    yield umg
+    # Teardown (vor dem von `replay_lauf`): Hat ein fehlerhaftes `aufraeumen` den Zustandsordner samt PID-Dateien gelöscht, lebt der Runner weiter und
+    # `replay.py stoppen` fände ihn nicht. Die beim Start gelesenen PID-Dateien zurückschreiben, damit `stoppen` ihn (nach Startzeit-Abgleich) beendet.
+    for name, inhalt in umg.pid_dateien.items():
+        ziel = os.path.join(replay_lauf.dynamisch, name)
+        if not os.path.exists(ziel):
+            os.makedirs(replay_lauf.dynamisch, mode=0o700, exist_ok=True)
+            with open(ziel, "wb") as f:
+                f.write(inhalt)
+
+
+def _runner_mit_kind(replay_lauf, replay_poc):
+    """Runner mit hängendem Stub starten und warten, bis auch das Kind läuft (`kind.pid`); Rückgabe: (PID des Runners, PID des Kindes)."""
+    replay_lauf.haengender_stub()
+    r = replay_lauf.starten()
+    assert r.returncode == 0, r
+    ende = time.monotonic() + 30
+    while time.monotonic() < ende:
+        runner = prozess.pid_datei_lesen(os.path.join(replay_lauf.dynamisch, "runner.pid"))
+        kind = prozess.pid_datei_lesen(os.path.join(replay_lauf.dynamisch, "kind.pid"))
+        if runner is not None and lebt(runner["pid"]) and kind is not None and lebt(kind["pid"]):
+            for name in ("runner.pid", "kind.pid"):
+                with open(os.path.join(replay_lauf.dynamisch, name), "rb") as f:
+                    replay_poc.pid_dateien[name] = f.read()
+            return runner["pid"], kind["pid"]
+        time.sleep(0.1)
+    pytest.fail("Runner oder Kind liefen nicht an")
+
+
+def test_aufraeumen_beendet_runner(replay_lauf, replay_poc):
+    """Ein laufender Runner überlebte `aufraeumen`: der Zustandsordner samt `runner.pid` und `kind.pid` war weg, der Runner (und sein `claude`-Kind) liefen
+    unauffindbar weiter und verbrauchten Token."""
+    runner, kind = _runner_mit_kind(replay_lauf, replay_poc)
+
+    r = replay_poc.poc("aufraeumen", "--lauf", LAUF)
+
+    assert r.returncode == 0, r.stderr
+    assert not lebt(runner) and not lebt(kind)
+    assert not os.path.exists(replay_lauf.zustand)
+
+
+def test_aufraeumen_runner_nicht_beendbar_laesst_dynamisch_stehen(umg):
+    """Ließe sich der Runner nicht beenden (hier: `runner.pid` unlesbar, ihn zu erkennen ist unmöglich), wurde `dynamisch/` samt PID-Dateien trotzdem gelöscht
+    und `aufraeumen` meldete Exit 0: ein weiterlaufender Runner wäre nie wieder zu stoppen. Erwartet: Exit 1 mit Wiederholungshinweis, `dynamisch/` bleibt,
+    der übrige Zustand (Kundenkopie) wird entfernt."""
+    zustand = umg.zustand()
+    os.makedirs(os.path.join(zustand, "dynamisch"), mode=0o700)
+    os.makedirs(os.path.join(zustand, "quelle"))
+    for name in ("dynamisch/runner.pid", "quelle/datei"):
+        with open(os.path.join(zustand, name), "w") as f:
+            f.write("kein json")
+
+    r = umg.poc("aufraeumen", "--lauf", LAUF)
+
+    assert r.returncode == 1
+    assert "aufraeumen --lauf" in r.stderr
+    assert os.path.exists(os.path.join(zustand, "dynamisch", "runner.pid"))
+    assert not os.path.exists(os.path.join(zustand, "quelle"))
+
+
+def test_aufraeumen_signalisiert_nicht_ueber_symlink_zustandsordner(umg, tmp_path):
+    """Ein als Symlink untergeschobener Zustandsordner (Linux: gemeinsames /tmp) führte `aufraeumen` zu einer fremden `runner.pid`: ein Prozess, dessen PID
+    und Startzeit dort stehen, bekäme SIGTERM. Der Prozess gehört dem Test (eigene Session); `aufraeumen` darf ihn nicht anfassen."""
+    fremd = tmp_path / "fremd"
+    (fremd / "dynamisch").mkdir(parents=True)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        prozess.pid_datei_schreiben(str(fremd / "dynamisch" / "runner.pid"), proc.pid, "replay")
+        os.symlink(fremd, umg.zustand())
+
+        r = umg.poc("aufraeumen", "--lauf", LAUF)
+
+        assert r.returncode == 0, r.stderr
+        assert proc.poll() is None
+        assert (fremd / "dynamisch" / "runner.pid").exists()
+        assert not os.path.lexists(umg.zustand())
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_auflisten_runner_pid_mit_falscher_startzeit(umg):
+    """Eine veraltete `runner.pid` (die PID gehört inzwischen einem fremden Prozess) hielt den Lauf auf `laeuft=ja`: ohne Abgleich der Startzeit bliebe er
+    für immer ungeräumt. Der fremde Prozess gehört dem Test (eigene Session); `auflisten` sendet kein Signal."""
+    dynamisch = os.path.join(umg.zustand(), "dynamisch")
+    os.makedirs(dynamisch, mode=0o700)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        pid_datei = os.path.join(dynamisch, "runner.pid")
+        prozess.pid_datei_schreiben(pid_datei, proc.pid, "replay")
+        r = umg.poc("auflisten")
+        assert "laeuft=ja" in r.stdout                  # passende Startzeit: lebt (der Fake-docker meldet keinen Container: nur der Runner zählt)
+        daten = prozess.pid_datei_lesen(pid_datei)
+        with open(pid_datei, "w") as f:
+            json.dump({**daten, "start": "Mon Jan  1 00:00:00 2001"}, f)
+
+        r = umg.poc("auflisten")
+
+        assert f"{LAUF} " in r.stdout and "laeuft=nein" in r.stdout and proc.poll() is None
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_auflisten_zeigt_laufenden_runner(replay_lauf, replay_poc):
+    """Ein Lauf, dessen Runner noch läuft, stand als `laeuft=nein` in der Liste (Docker meldet keinen Container): die Hauptsession räumte ihn auf und
+    beendete damit einen laufenden Replay. Nach `stoppen` ist der Runner weg, die Zeile zeigt wieder `laeuft=nein`."""
+    _runner_mit_kind(replay_lauf, replay_poc)
+
+    def zeile():
+        r = replay_poc.poc("auflisten")
+        assert r.returncode == 0, r.stderr
+        return next(z for z in r.stdout.splitlines() if z.startswith(LAUF))
+
+    assert "laeuft=ja" in zeile()
+    assert replay_lauf.stoppen().returncode == 0
+    assert "laeuft=nein" in zeile()
 
 
 def _sperre(umg, rolle, art):

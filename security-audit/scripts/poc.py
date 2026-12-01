@@ -29,6 +29,11 @@ und maskiert als Mitschnitt nach `--mitschnitt-datei` (JSON, Rechte 0600, nur ne
 Body. Das Ziel liegt unter `SECURITY_AUDIT_AUSGABE` (sonst `~/.claude/security-reviews/`), nie im Zustandsordner; die Prüfung läuft vor dem Docker-Aufruf (Exit 2).
 Kein Request mit dem Marker im Ring: Exit 1.
 
+`aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und dessen `claude`-Kind: `prozess.stoppen_fuer` auf `<zustand>/dynamisch/`, nur in echten Ordnern des
+Users (nie über einen Symlink), vor allen Docker-Aufrufen und vor dem Löschen. Scheitert das Beenden, bleibt `<zustand>/dynamisch/` mit den PID-Dateien stehen (der übrige
+Zustandsordner wird entfernt), Meldung mit dem Wiederholungsbefehl auf stderr, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein Container des Laufs läuft oder der Runner
+nach PID- und Startzeit-Abgleich lebt (`runner.pid`); ein beendeter, nicht abgeholter Runner (Zombie) zählt noch als lebend: die Hauptsession fragt dann den User.
+
 `SECURITY_AUDIT_OHNE` (kommagetrennt): `docker` lässt `pruefen`, `bauen`, `starten` und `neustart` mit Exit 3 `docker-fehlt` enden.
 `bauen` verlangt den Schwärzungs-Marker (`schwaerz_marker`, gesetzt von `lieferkette.py secrets`; `vorbereiten` löscht ihn),
 solange gitleaks im PATH liegt und nicht in `SECURITY_AUDIT_OHNE` steht: sonst Exit 4 `kategorie: nicht-geschwaerzt`. Der Marker
@@ -56,6 +61,7 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gitkopie  # noqa: E402
 import netzregel  # noqa: E402
+import prozess  # noqa: E402
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 DOCKER_DIR = os.path.join(SKILL_DIR, "docker")
@@ -78,6 +84,7 @@ MOCK_BEREIT = 30                 # höchstens so lange wartet starten/neustart a
 MODELL_BUDGET = 60               # Gesamtzeit von `modell` (ein docker exec; nur verkürzbar)
 START_BUDGET = 440               # Gesamtzeit der Arbeitsphase von starten/neustart (Skill-Bash-Limit: 600 s, Aufräumen folgt)
 AUFRAEUMEN_BUDGET = 440          # Gesamtzeit der Docker-Aufrufe von aufraeumen
+REPLAY_ORDNER = "dynamisch"      # `<zustand>/dynamisch/`: Arbeitsordner des Injection-Replays (`replay.py`) mit `runner.pid` und `kind.pid`
 VORBEREITEN_BUDGET = 480         # Gesamtzeit von vorbereiten: Entfernen der alten Kopie, git-Aufrufe, Kopieren (Skill-Bash-Limit: 600 s)
 LOCKFILE_MAX = 64 * 1024 * 1024  # größere package-lock.json gelten als unlesbar
 TAIL_ZEILEN = 40
@@ -1603,11 +1610,53 @@ def _eigene_namen(lauf: str, text: str) -> list[str]:
     return namen
 
 
+def _eigener_ordner(pfad: str) -> bool:
+    """Echter Ordner (kein Symlink) des aufrufenden Users."""
+    try:
+        st = os.lstat(pfad)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+
+
+def _replay_ordner(lauf: str) -> str | None:
+    """`<zustand>/dynamisch/`, wenn beide Ordner echte Ordner des Users sind (Symlink oder fremder Besitzer: `None`). Nur dort gelten PID-Dateien: über einen
+    untergeschobenen Link dürfte eine fremde `runner.pid` kein Signal auslösen."""
+    zustand = zustand_ordner(lauf)
+    dynamisch = os.path.join(zustand, REPLAY_ORDNER)
+    return dynamisch if _eigener_ordner(zustand) and _eigener_ordner(dynamisch) else None
+
+
+def _replay_beenden(lauf: str) -> bool:
+    """Replay-Runner und dessen Kindgruppe beenden (`prozess.stoppen_fuer`); True, wenn das scheiterte (Meldung auf stderr). Kein Runner: False."""
+    dynamisch = _replay_ordner(lauf)
+    if dynamisch is None or prozess.stoppen_fuer(dynamisch) != "fehler":
+        return False
+    print(f"aufraeumen: Replay-Runner oder sein Kindprozess ließ sich nicht beenden; {REPLAY_ORDNER}/ im Zustandsordner bleibt stehen, "
+          f"später erneut `poc.py aufraeumen --lauf {lauf}` ausführen", file=sys.stderr)
+    return True
+
+
+def _entferne_ohne_replay(ordner: str) -> None:
+    """Alles im Zustandsordner außer `dynamisch/` entfernen (der Runner ließ sich nicht beenden: seine PID-Dateien bleiben für den nächsten Versuch)."""
+    fehler: PocFehler | None = None
+    for name in sorted(os.listdir(ordner)):
+        if name == REPLAY_ORDNER:
+            continue
+        try:
+            _entferne(os.path.join(ordner, name), ordner)
+        except PocFehler as e:
+            fehler = fehler or e
+    if fehler is not None:
+        raise fehler
+
+
 def cmd_aufraeumen(a: argparse.Namespace) -> int:
     lauf = a.lauf
     _frist_setzen("SECURITY_AUDIT_AUFRAEUMEN_BUDGET", AUFRAEUMEN_BUDGET)
     ordner = zustand_ordner(lauf)  # bewusst ohne Besitzerprüfung: ein Symlink wird als Link entfernt
-    unvollstaendig = False
+    runner_bleibt = _replay_beenden(lauf)          # zuerst: ein laufender Runner verbraucht sonst weiter Token, ohne dass ihn noch jemand findet
+    unvollstaendig = runner_bleibt
     entfernt = {"container": 0, "netze": 0, "images": 0}
     try:
         schritte = (
@@ -1636,7 +1685,10 @@ def cmd_aufraeumen(a: argparse.Namespace) -> int:
               f"nicht geprüft, später erneut `poc.py aufraeumen --lauf {lauf}` ausführen", file=sys.stderr)
     if os.path.lexists(ordner):
         try:
-            _entferne(ordner, os.path.dirname(ordner))
+            if runner_bleibt:
+                _entferne_ohne_replay(ordner)
+            else:
+                _entferne(ordner, os.path.dirname(ordner))
         except PocFehler as e:
             unvollstaendig = True
             print(f"aufraeumen: {e}", file=sys.stderr)
@@ -1703,9 +1755,18 @@ def _laufende_laeufe() -> set[str] | None:
     return {m.group(1) for m in treffer if m}
 
 
+def _runner_lebt(lauf: str) -> bool:
+    """Lebt der Replay-Runner des Laufs: `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`, nur Gleichheit)?
+    Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das `starten` eines parallelen Audits für Augenblicke blockieren,
+    und `auflisten` schaut auch auf Läufe fremder Sessions."""
+    dynamisch = _replay_ordner(lauf)
+    datei = prozess.pid_datei_lesen(os.path.join(dynamisch, "runner.pid")) if dynamisch else None
+    return datei is not None and datei["start"] is not None and prozess.startzeit(datei["pid"]) == datei["start"]
+
+
 def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
-    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung) und `docker ps`.
-    Fehlende Angaben heißen `?`, nie geraten."""
+    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und dem Replay-Runner.
+    Fehlende Angaben heißen `?`, nie geraten; ein lebender Runner heißt `ja`, auch wenn Docker nicht lesbar ist."""
     ordner = zustand_ordner(lauf)
     repo = alter = "?"
     try:
@@ -1719,7 +1780,10 @@ def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
             repo = re.sub(r"\s", "_", _entschaerfen(marker["repo"]))[:60] or "?"   # Ordnername des Kunden: eine Zeile, entschärft
     except (OSError, ValueError):
         pass
-    laeuft = "?" if laufend is None else ("ja" if lauf in laufend else "nein")
+    if _runner_lebt(lauf) or (laufend is not None and lauf in laufend):
+        laeuft = "ja"
+    else:
+        laeuft = "?" if laufend is None else "nein"
     return f"repo={repo} alter_min={alter} laeuft={laeuft}"
 
 
