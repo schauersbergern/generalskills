@@ -1,18 +1,25 @@
-"""Tests für staging.py (Prüfteil, TF3 Task 2a; Client und Container-Aufruf, Task 2b); nur Standardbibliothek, kein claude, kein Modell.
+"""Tests für staging.py (Prüfteil, TF3 Task 2a; Client und Container-Aufruf, Task 2b; Takt je Host, Task 2c); nur Standardbibliothek, kein claude, kein Modell.
 
 Aufruf: python3 -m pytest security-audit/scripts/test_staging.py -q
 Prüfteil: reine Funktionen Eingabe sind Methode, Pfad, Header (Liste aus `(Name, Wert)`), Body und ein `ziele.Eintrag`; Ausgabe ist `None` (erlaubt) oder `Ablehnung`. Testhosts liegen unter `.invalid`
 (`example.invalid`) oder sind reservierte Beispielnamen; es gibt keinen Request. Jede Ablehnung ist hier ein Laufzeitfehler, der sonst fehlen würde: der Request ginge an die Kundeninstanz.
 Client (Task 2b): ein Fake-`docker` ersetzt sich per `os.execvp` durch das Node des Hosts und setzt die Testnaht `SECURITY_AUDIT_STAGING_TEST_LOOPBACK` selbst; die Verbindung geht nur an einen selbst gestarteten
 Server auf 127.0.0.1, Testhosts liegen unter `.invalid`. Nie ein Request nach außen, nie ein echter `docker`-Aufruf.
+Takt (Task 2c): Die Takt-Datei liegt im Test-Temp (`TMPDIR` und `tempfile.tempdir` zeigen in `tmp_path`), sodass parallele Testläufe sich nicht sperren; die Hilfsprozesse sind eigene Kinder des Tests (bei einem Hänger
+wird nur `Popen.kill()` auf diese Kinder aufgerufen, nie ein Signal nach PID aus einer Datei). Die Fixture `umg` setzt den Takt-Schlaf auf 0 (die übrigen Tests prüfen den Client, nicht den Takt); `umg_takt` lässt ihn auf 0,5 s.
 """
+import fcntl
+import hashlib
 import http.server
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 
 import pytest
 
@@ -270,7 +277,7 @@ class LokalerServer:
 
 
 class Umgebung:
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, takt=False):
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
         self.log = tmp_path / "docker.log"
@@ -289,20 +296,31 @@ class Umgebung:
         monkeypatch.setenv("PATH", f"{self.bin}:{os.path.dirname(shutil.which('node') or '/usr/bin/node')}:/usr/bin:/bin")
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))     # `gettempdir()` merkt sich den ersten Wert; die Takt-Datei gehört ins Test-Temp
+        if not takt:
+            monkeypatch.setattr(staging, "TAKT_SCHLAF", 0.0)
         monkeypatch.setenv("FAKE_DOCKER_LOG", str(self.log))
         monkeypatch.setenv("FAKE_DOCKER_CONFIG", str(config))
 
     def docker_aufrufe(self):
         return [json.loads(z) for z in self.log.read_text().splitlines()]
 
-    def anfrage(self, methode="GET", pfad="/ok", header=(), body="", host=ZIELHOST, schema="http", port=80, frist=30):
+    def anfrage(self, methode="GET", pfad="/ok", header=(), body="", host=ZIELHOST, schema="http", port=80, frist=30, **kw):
         e = ziele.Eintrag(host, schema, port, datetime.date(2026, 12, 31), [], True, None)
-        return staging.anfrage(e, methode, pfad, list(header), body, LAUF, frist)
+        return staging.anfrage(e, methode, pfad, list(header), body, LAUF, frist, **kw)
 
 
 @pytest.fixture
 def umg(tmp_path, monkeypatch):
     u = Umgebung(tmp_path, monkeypatch)
+    yield u
+    u.server.beenden()
+
+
+@pytest.fixture
+def umg_takt(tmp_path, monkeypatch):
+    """Wie `umg`, aber mit dem echten Takt-Schlaf (0,5 s)."""
+    u = Umgebung(tmp_path, monkeypatch, takt=True)
     yield u
     u.server.beenden()
 
@@ -430,3 +448,125 @@ def test_anfrage_fehlerpfade_frist_docker_exit(umg, tmp_path, monkeypatch):
         assert umg.anfrage(frist=30) == (5, b"", False), code
     monkeypatch.setenv("PATH", str(tmp_path / "ohne-docker"))
     assert umg.anfrage(frist=30) == (5, b"", False)
+
+
+# ------------------------------------------------------------------------------------ Task 2c: Takt je Host
+
+FAKE_DOCKER_START = """#!{python}
+import json, os, sys, time
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
+    f.write(json.dumps({{"argv": sys.argv[1:], "t": time.monotonic_ns()}}) + "\\n")
+"""
+BEOBACHTUNG_S = 2.0          # so lange darf nach der Barriere keiner den Takt erhalten (ein Takt ohne Sperre käme nach 0,5 s zurück)
+
+# Hilfsprozess für `test_takt_wartet_auf_gehaltene_sperre`: schreibt „bereit“, fordert den Takt an, prüft direkt danach, ob „freigegeben“ existiert, meldet das Ergebnis.
+TAKT_HILFSPROZESS = """
+import datetime, json, os, sys
+sys.path.insert(0, sys.argv[1])
+import staging, ziele
+marker, nr, host = sys.argv[2], sys.argv[3], sys.argv[4]
+e = ziele.Eintrag(host, "https", 443, datetime.date(2026, 12, 31), [], False, None)
+open(os.path.join(marker, "bereit-" + nr), "w").close()
+ablehnung = staging.takt_abwarten(e, frist_s=25)
+sah_freigabe = os.path.exists(os.path.join(marker, "freigegeben"))
+open(os.path.join(marker, "erhalten-" + nr), "w").close()
+print(json.dumps({"takt": ablehnung is None, "freigegeben": sah_freigabe}))
+"""
+
+
+def takt_datei(host):
+    """Takt-Datei nach Spec § 4.9 Nr. 10, unabhängig von `staging.py` berechnet (der Host steht nie im Namen)."""
+    return os.path.join(tempfile.gettempdir(), f"security-audit-staging-{hashlib.sha256(host.encode()).hexdigest()[:16]}.takt")
+
+
+def takt_halten(host):
+    """Der Test hält die Sperre der Takt-Datei selbst; Rückgabe ist der offene Deskriptor (schließen gibt frei)."""
+    fd = os.open(takt_datei(host), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def fake_docker_start(umg):
+    fake = umg.bin / "docker"
+    fake.write_text(FAKE_DOCKER_START.format(python=sys.executable))
+    fake.chmod(0o755)
+
+
+def warte_auf(bedingung, sekunden):
+    """Fragt die Bedingung alle 10 ms ab, höchstens `sekunden`; wahr, sobald sie gilt."""
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        if bedingung():
+            return True
+        time.sleep(0.01)
+    return bedingung()
+
+
+def test_takt_zehn_requests_mindestens_4_5_s(umg_takt):
+    """TF3-D4. Laufzeitfehler: Der Takt greift nicht (Aufruf fehlt in `anfrage`, Schlaf unter der Sperre entfällt oder ist zu kurz, die Takt-Datei wird nicht angelegt) und der Agent feuert ungebremst auf
+    die Staging-Instanz des Kunden: 10 `anfrage`-Aufrufe in schneller Folge starten ihren Container (Fake-`docker`, Startzeit mit `time.monotonic_ns()`, auf Linux und macOS systemweit gleich) mit
+    mindestens 0,5 s Abstand; vom ersten bis zum letzten Start vergehen mindestens 4,5 s."""
+    fake_docker_start(umg_takt)
+    for _ in range(10):
+        assert umg_takt.anfrage()[0] == 0
+    zeiten = [a["t"] for a in umg_takt.docker_aufrufe()]
+    assert len(zeiten) == 10
+    abstaende = [(b - a) / 1e9 for a, b in zip(zeiten, zeiten[1:])]
+    assert min(abstaende) >= 0.5, abstaende
+    assert (zeiten[-1] - zeiten[0]) / 1e9 >= 4.5, abstaende
+
+
+def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
+    """Review Focus 1/5. Laufzeitfehler: Der Takt sperrt nicht prozessübergreifend (kein `flock`, falscher Dateiname, Sperre nicht exklusiv oder eine bereits gehaltene Sperre wird nach dem ersten Fehlversuch
+    übergangen): zwei MCP-Server oder Läufe gegen denselben Host nehmen sich gegenseitig den Takt nicht ab und feuern gleichzeitig. Der Test hält die Sperre der Takt-Datei selbst und startet 3 eigene
+    Hilfsprozesse. Barriere über Marker-Dateien: jeder schreibt „bereit“, der Test wartet auf alle drei, beobachtet `BEOBACHTUNG_S` lang, dass keiner den Takt erhält („erhalten“-Marker; ein Takt ohne
+    Sperre käme nach 0,5 s), schreibt **erst unmittelbar vor dem Freigeben** „freigegeben“ und gibt frei. Jeder Hilfsprozess prüft direkt nach Erhalt des Takts, ob „freigegeben“ existiert. Erwartet: alle
+    drei erhalten den Takt, alle sahen „freigegeben“. Der Nachweis ist die Marker-Reihenfolge; das Beobachtungsfenster gibt nur einem fehlerhaften Takt die Gelegenheit, früher zurückzukehren."""
+    marker = tmp_path / "marker"
+    marker.mkdir()
+    kinder = []
+    fd = takt_halten(ZIELHOST)
+    try:
+        for nr in range(3):
+            kinder.append(subprocess.Popen([sys.executable, "-I", "-c", TAKT_HILFSPROZESS, HIER, str(marker), str(nr), ZIELHOST], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        assert warte_auf(lambda: len(list(marker.glob("bereit-*"))) == 3, 30), "Hilfsprozesse nicht bereit"
+        assert not warte_auf(lambda: any(marker.glob("erhalten-*")), BEOBACHTUNG_S), "Takt erhalten, obwohl der Test die Sperre hält"
+        (marker / "freigegeben").write_text("x")
+        os.close(fd)                                   # gibt die Sperre frei
+        fd = None
+        ergebnisse = []
+        for k in kinder:
+            out, err = k.communicate(timeout=30)
+            assert k.returncode == 0, err
+            ergebnisse.append(json.loads(out))
+    finally:
+        if fd is not None:
+            os.close(fd)
+        for k in kinder:
+            if k.poll() is None:
+                k.kill()                               # nur die eigenen Kinder
+                k.wait()
+    assert ergebnisse == [{"takt": True, "freigegeben": True}] * 3
+
+
+def test_takt_sperrfrist_30s_ergibt_ablehnung(umg_takt):
+    """Plan N2/M9. Laufzeitfehler: Nach Ablauf der Sperrfrist (Standard 30 s, hier per `takt_frist_s=0.5`) läuft der Request trotzdem, oder die Frist wird ignoriert (Warten bis 30 s statt 0,5 s) oder gar
+    nicht abgewartet (sofortige Ablehnung beim ersten Fehlversuch, dann wartet der Takt nie auf andere Aufrufer). Erwartet: Der Test hält die Sperre; `anfrage` wartet die Frist ab und gibt die Ablehnung
+    „Takt-Sperre nicht erhalten“ zurück, Exit 1, `host_ok` falsch, und der Fake-`docker` sah keinen Aufruf. Gegenprobe: nach der Freigabe läuft der nächste Aufruf normal (der Fake ist nicht untauglich)."""
+    fake_docker_start(umg_takt)
+    fd = takt_halten(ZIELHOST)
+    try:
+        start = time.monotonic()
+        ergebnis = umg_takt.anfrage(takt_frist_s=0.5)
+        dauer = time.monotonic() - start
+    finally:
+        os.close(fd)
+    assert ergebnis == (1, "Anfrage abgelehnt: Takt-Sperre nicht erhalten".encode("utf-8"), False)
+    assert 0.5 <= dauer < 10, dauer
+    assert umg_takt.docker_aufrufe() == []
+    assert umg_takt.anfrage()[0] == 0
+    assert len(umg_takt.docker_aufrufe()) == 1

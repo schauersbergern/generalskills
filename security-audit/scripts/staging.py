@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Staging-Anfragen des Pentest-Agenten im Skill security-audit (TF3; nur Standardbibliothek; Bibliotheksmodul ohne `__main__`, kein Aufruf von Hand, Spec § 4.9 Nr. 1).
 
-Der **Prüfteil** (Task 2a) ist rein: keine Datei, kein Prozess, kein Netz. Der **Aufrufteil** (Task 2b, `anfrage` unten) startet den Wegwerf-Container mit dem Client `docker/staging-anfrage.mjs`; Maskierung (4a) und
-Takt (2c) kommen dazu. `pentest_mcp.py` ruft die Prüfungen im MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` importiert `pentest_mcp` nie auf Modulebene (`pentest_mcp` importiert
+Der **Prüfteil** (Task 2a) ist rein: keine Datei, kein Prozess, kein Netz. Der **Aufrufteil** (Task 2b, `anfrage` unten) startet den Wegwerf-Container mit dem Client `docker/staging-anfrage.mjs`; davor nimmt
+`anfrage` den Takt je Host (Task 2c, `takt_abwarten`); die Maskierung kommt in 4a dazu. `pentest_mcp.py` ruft die Prüfungen im MCP-Server-Prozess auf, bevor eine Anfrage an die Kundeninstanz geht; `staging.py` importiert `pentest_mcp` nie auf Modulebene (`pentest_mcp` importiert
 `_lesarten` von hier; `anfrage` holt sich `POC_UMGEBUNG` per Funktions-Import).
 
 API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, Wert)`, `body` als `str`, `eintrag` ein `ziele.Eintrag`):
@@ -13,10 +13,16 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
 - `platzhalter_ersetzen(header, eintrag) -> list | Ablehnung`: ersetzt `<ZUGANG:name>` im Wert des Headers, dessen Name (Groß-/Kleinschreibung egal) der `header_name` des Zugangs ist; ein Platzhalter in einem
   anderen Header oder mit unbekanntem Namen ist eine Ablehnung. Reihenfolge: **erst** `anfrage_pruefen` (sieht nur Platzhalter), **dann** ersetzen; ein ersetzter Wert wird nie erneut geprüft (ein Token kann wie ein
   Hostname aussehen) und taucht nie in einer Ablehnung auf.
-- `anfrage(eintrag, methode, pfad, header, body, lauf, frist) -> (exit, ausgabe, host_ok)`: genau ein Request über den Container (Spec § 4.9 Nr. 2); keine Prüfung und kein Zugriff auf die Erlaubtliste (das macht der Aufrufer:
-  `anfrage_pruefen`, `platzhalter_ersetzen`, Neuprüfung des Eintrags). `header` trägt schon die ersetzten Werte. `exit`: 0 Antwort (jeder Status), 1 Fehler oder Frist (`frist` Sekunden, höchstens 45), 2 vom Client abgelehnt
-  (fremder Host/Port/Schema, Pfadregel), 5 Docker (nicht startbar, `docker run` selbst gescheitert). `ausgabe` (`bytes`, wie `poc.py anfrage` auf stdout: `status:`, `header:`, `body:`, entschärft, höchstens `poc.AUSGABE_MAX`);
-  `host_ok` ist wahr, wenn der Client Host, Port und Schema bestätigt hat (Zeile `host_ok` auf seinem stderr; der Host steht nie in der Ausgabe).
+- `anfrage(eintrag, methode, pfad, header, body, lauf, frist, *, takt_frist_s=TAKT_FRIST) -> (exit, ausgabe, host_ok)`: genau ein Request über den Container (Spec § 4.9 Nr. 2); keine Prüfung und kein Zugriff auf die
+  Erlaubtliste (das macht der Aufrufer: `anfrage_pruefen`, `platzhalter_ersetzen`, Neuprüfung des Eintrags). Erste Anweisung ist der Takt (`takt_abwarten`); `takt_frist_s` ist nur die Testnaht dafür. `header` trägt
+  schon die ersetzten Werte. `exit`: 0 Antwort (jeder Status), 1 Fehler oder Frist (`frist` Sekunden, höchstens 45), 2 vom Client abgelehnt (fremder Host/Port/Schema, Pfadregel), 5 Docker (nicht startbar, `docker run`
+  selbst gescheitert). Ist der Takt nicht zu bekommen, gibt `anfrage` `(1, TEXT_TAKT.encode(), False)` zurück und startet **keinen** Container (kein Request; zählt nicht als Request). `ausgabe` (`bytes`, wie
+  `poc.py anfrage` auf stdout: `status:`, `header:`, `body:`, entschärft, höchstens `poc.AUSGABE_MAX`); `host_ok` ist wahr, wenn der Client Host, Port und Schema bestätigt hat (Zeile `host_ok` auf seinem stderr; der
+  Host steht nie in der Ausgabe).
+- `takt_abwarten(eintrag, frist_s=TAKT_FRIST) -> None | Ablehnung`: Takt je Host, prozess- und laufübergreifend (Spec § 4.8 Nr. 9, § 4.9 Nr. 10). Sperrdatei `<tempfile.gettempdir()>/security-audit-staging-<sha256(host)[:16]>.takt`
+  (der Host steht nie im Namen; `O_NOFOLLOW`, normale Datei, Besitzer = aktueller User, Rechte 0600, sonst Ablehnung), `flock` exklusiv mit Frist `frist_s` (Standard 30 s, danach `Ablehnung(TEXT_TAKT)`), darunter `TAKT_SCHLAF`
+  (0,5 s, gemessen mit `time.monotonic()` im sperrenden Prozess; kein Zeitstempel in der Datei, kein Zeitvergleich über Prozesse), dann Freigabe. Erst danach darf der Request starten: Request-Starts je Host liegen
+  mindestens 0,5 s auseinander (2 Requests/s). `None` heißt Takt erhalten. Auch die Staging-Probe (3c) ruft diese Funktion auf, bevor sie einen Request stellt.
 - `Ablehnung(text)`: `NamedTuple` mit dem festen Text (für `isError` des MCP-Werkzeugs; zählt nicht als Request).
 - `_lesarten(text)`: der Text roh und dekodiert (URL, JSON-Escapes, beides hintereinander, bis zu drei Runden). Aus `pentest_mcp.py` hierher verschoben (Plan N5/M3); Verhalten unverändert.
 
@@ -38,13 +44,19 @@ Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
+import hashlib
 import ipaddress
 import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.parse
 from typing import NamedTuple
 
@@ -61,12 +73,16 @@ TEXT_HEADER = "Anfrage abgelehnt: Header nicht erlaubt"
 TEXT_PLATZHALTER = "Anfrage abgelehnt: Platzhalter nur im Header des eigenen Zugangs"
 TEXT_NETZ = "Anfrage abgelehnt: Netzziel im Request (keine Hosts, IP-Adressen oder URLs)"
 TEXT_FEHLER = "Anfrage abgelehnt: Prüfung nicht möglich"
+TEXT_TAKT = "Anfrage abgelehnt: Takt-Sperre nicht erhalten"
 
 # Image des Clients: Multi-Arch-Index von `node:22-slim`, am 2026-12-01 aus `RepoDigests` des lokalen Images gelesen (`docker image inspect node:22-slim --format '{{json .RepoDigests}}'`, Image zuvor einmal von Docker
 # Hub gezogen). Der Code zieht nie selbst (`--pull never`); fehlt das Image, scheitert `docker run` (Exit 5) und `starten` weist darauf hin (Task 3c).
 IMAGE = "node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
 CLIENT_DATEI = os.path.join(HIER, "..", "docker", "staging-anfrage.mjs")
 CONTAINER_FRIST = 45                                                                                                  # Sekunden je Container (der Client selbst: 20 s Timeout)
+TAKT_SCHLAF = 0.5                                                                                                     # Sekunden unter der Sperre: 2 Requests/s je Host (Spec § 4.8 Nr. 9)
+TAKT_FRIST = 30.0                                                                                                     # Sekunden, die ein Aufrufer auf die Sperre wartet
+TAKT_ABFRAGE = 0.02                                                                                                   # Sekunden zwischen zwei Versuchen, die Sperre zu nehmen
 CLIENT_HOST_OK = "host_ok"                                                                                            # Zeile auf stderr des Clients, wenn Host, Port und Schema stimmen
 
 LESEMETHODEN = ("GET", "HEAD", "OPTIONS")
@@ -373,8 +389,49 @@ def _container_argv(name: str, client: str) -> list:
             "--read-only", "--tmpfs", "/tmp", "--name", name, IMAGE, "node", "--input-type=module", "-e", client]
 
 
-def _takt_abwarten(eintrag) -> None:
-    """Einhängestelle für den Takt je Host (Task 2c: Takt-Datei, `flock`, 0,5 s); wird in `anfrage` vor `docker run` aufgerufen. Bis dahin ohne Wirkung."""
+def _takt_pfad(host: str) -> str:
+    """Takt-Datei je Host im Temp-Ordner (Spec § 4.9 Nr. 10); der Host steht nur als Hash im Namen."""
+    return os.path.join(tempfile.gettempdir(), f"security-audit-staging-{hashlib.sha256(host.lower().encode('utf-8')).hexdigest()[:16]}.takt")
+
+
+def _takt_datei_oeffnen(host: str) -> int | None:
+    """Öffnet die Takt-Datei (`O_NOFOLLOW`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei, Besitzer ist der aktuelle User, keine Rechte für Gruppe und andere. Sonst `None`."""
+    try:
+        fd = os.open(_takt_pfad(host), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o600:
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def takt_abwarten(eintrag, frist_s: float = TAKT_FRIST) -> Ablehnung | None:
+    """Takt je Host (Moduldoku): `flock` auf die Takt-Datei, höchstens `frist_s` Sekunden warten, unter der Sperre `TAKT_SCHLAF` Sekunden schlafen, freigeben. `None`: Takt erhalten, der Request darf starten.
+    `Ablehnung(TEXT_TAKT)`: Sperre nicht erhalten oder Takt-Datei nicht verwendbar (fremder Besitzer, Link, falsche Rechte); dann kein Request. Gemessen wird nur mit `time.monotonic()` innerhalb dieses Prozesses."""
+    fd = _takt_datei_oeffnen(eintrag.host)
+    if fd is None:
+        return Ablehnung(TEXT_TAKT)
+    try:
+        ende = time.monotonic() + frist_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as ex:
+                if ex.errno not in (errno.EWOULDBLOCK, errno.EAGAIN) or time.monotonic() >= ende:
+                    return Ablehnung(TEXT_TAKT)
+            time.sleep(TAKT_ABFRAGE)
+        schlaf_ende = time.monotonic() + TAKT_SCHLAF
+        while (rest := schlaf_ende - time.monotonic()) > 0:
+            time.sleep(rest)
+        return None
+    finally:
+        os.close(fd)                                       # gibt die Sperre frei
 
 
 def _container_entfernen(name: str, umgebung: dict) -> None:
@@ -385,9 +442,12 @@ def _container_entfernen(name: str, umgebung: dict) -> None:
         pass
 
 
-def anfrage(eintrag, methode: str, pfad: str, header: list, body: str, lauf: str, frist: float) -> tuple:
-    """Ein Request an das Staging-Ziel über `docker run` mit dem Client `docker/staging-anfrage.mjs` (Moduldoku: Rückgabe `(exit, ausgabe, host_ok)`, Exit 0/1/2/5). Keine Prüfung hier, kein Listenzugriff."""
-    _takt_abwarten(eintrag)
+def anfrage(eintrag, methode: str, pfad: str, header: list, body: str, lauf: str, frist: float, *, takt_frist_s: float = TAKT_FRIST) -> tuple:
+    """Ein Request an das Staging-Ziel über `docker run` mit dem Client `docker/staging-anfrage.mjs` (Moduldoku: Rückgabe `(exit, ausgabe, host_ok)`, Exit 0/1/2/5). Keine Prüfung hier, kein Listenzugriff.
+    Zuerst der Takt je Host; ohne Takt (Sperre nicht erhalten) kein Container: `(1, TEXT_TAKT als bytes, False)`."""
+    ablehnung = takt_abwarten(eintrag, takt_frist_s)
+    if ablehnung is not None:
+        return 1, ablehnung.text.encode("utf-8"), False
     try:
         with open(CLIENT_DATEI, encoding="utf-8") as f:
             client = f.read()
