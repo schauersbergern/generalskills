@@ -278,7 +278,11 @@ _NACHWEIS_ABGELEITET = "aus dem Quellcode abgeleitet, im Test nicht bestätigt (
 # Replay (TF1): fester Zusatz hinter `_NACHWEIS_ANNAHME` bei einem Replay-Ergebnis; `modell` ist durch das Schema auf [A-Za-z0-9 .-] begrenzt
 _NACHWEIS_REPLAY = ("Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung in "
                     "{gefolgt} von {versuche} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
-_GRENZE_REPLAY = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt."
+# Weitergabe an Anthropic: allgemein seit TF2 (beim Replay gehen Prompt und Werkzeuge, beim Pentest-Agenten Auftrag und Antworten der Testinstanz; Spec § 4.7)
+_GRENZE_ANTHROPIC = "Für den Zusatztest haben wir Inhalte der Anwendung an ein Sprachmodell von Anthropic übermittelt."
+# Pentest-Agent (TF2): fester Satz, nur mit dem Zählhinweis des Runners mit mindestens einem Request (Spec § 4.7, § 4.10 Nr. 7, § 4.11 Nr. 5)
+_GRENZE_AGENT = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) die Anwendung in einer isolierten Testinstanz angegriffen; "
+                 "Funde, die sich einer Stelle im Code zuordnen ließen, wurden wie alle anderen geprüft.")
 
 # Management-Zusammenfassung: je Stufe die Auswirkung (nur bei `bestätigt`, enthält „ausnutzbar“, Singular und Plural) und die Empfehlung
 # für bestätigte und für nur unbestätigte Lagen (R1-K11, K13), je als (Singular, Plural): der Singular steht bei genau einer
@@ -330,6 +334,7 @@ _EINGESCHRAENKT = (
      "die Nachstellung in einer Testumgebung war nicht möglich"),
     (("zeitbudget",), "einzelne Prüfungen konnten wegen des Zeitlimits nicht abgeschlossen werden"),
     (("ki.py erkennen fehlgeschlagen", "modell-mock nicht möglich"), "die Prüfung der KI-Funktionen war nicht möglich"),
+    (("prüfung nicht abgeschlossen",), "einzelne Funde waren noch nicht abschließend geprüft"),      # Zwischenstand vor dem Pentest-Agenten (Spec § 4.10 Nr. 2, § 4.11 Nr. 5)
 )
 
 _GRENZEN = (
@@ -339,10 +344,13 @@ _GRENZEN = (
     "Der technische Bericht mit Details liegt Manibase vor.",
     "Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.",
 )
-_GRENZEN_VOR_REPLAY = 2       # der Satz zum Replay steht hinter „Methode“ (Index in `_GRENZEN`)
+_GRENZEN_NACH_METHODE = 2     # die Sätze zu Agent und Anthropic stehen hinter „Methode“ (Index in `_GRENZEN`)
 # Anfänge der festen Hinweise von `replay.py` (Groß-/Kleinschreibung beachtet), die einen gestarteten Versuch ohne Ergebnis zeigen: „Replay ohne Ergebnis (Zeitgrenze|Fehler): <befund>“,
 # „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“. Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
 _REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht")
+# Zählhinweis des Runners `pentest.py` („Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“, genau einer je gestartetem Kind; `fullmatch`, Gruppe 2 sind die Requests):
+# Daran erkennt der Bericht, dass der Agent lief. Ein Test hält Regex und Zahlengrenzen an `pentest_eingabe.ZAEHLHINWEIS_RE` und die Texte an `pentest.ergebnis_bauen` fest.
+_AGENT_ZAEHLHINWEIS = re.compile(r"Pentest-Agent: (0|[1-9][0-9]{0,8}) Kandidaten, (0|[1-9][0-9]{0,8}) Requests \(Docker-Instanz\)")
 _FUSS = "Manibase · vertraulich"
 
 
@@ -416,12 +424,20 @@ def _nachweis(b: dict) -> str:
 
 
 def _grenzen(gelistet: list[dict], hinweise: object) -> tuple[str, ...]:
-    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten Versuch ohne Ergebnis steht der Satz zur
-    Weitergabe an Anthropic hinter „Methode“."""
-    versuch = isinstance(hinweise, list) and any(isinstance(h, str) and h.startswith(_REPLAY_VERSUCH_HINWEISE) for h in hinweise)
-    if not versuch and not any(_replay_ergebnis(b) for b in gelistet):
+    """Sätze unter „Umfang und Grenzen“; hinter „Methode“ steht, wenn der Agent lief (Zählhinweis des Runners mit mindestens einem Request), der Satz zum
+    Angreifer-Agenten und danach, bei jedem Zählhinweis (auch mit 0 Requests), mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten
+    Versuch ohne Ergebnis der Satz zur Weitergabe an Anthropic (je höchstens einmal)."""
+    texte = [h for h in hinweise if isinstance(h, str)] if isinstance(hinweise, list) else []
+    agent = [m for h in texte if (m := _AGENT_ZAEHLHINWEIS.fullmatch(h))]
+    versuch = any(h.startswith(_REPLAY_VERSUCH_HINWEISE) for h in texte)
+    zusatz = []
+    if any(int(m.group(2)) >= 1 for m in agent):
+        zusatz.append(_GRENZE_AGENT)
+    if agent or versuch or any(_replay_ergebnis(b) for b in gelistet):
+        zusatz.append(_GRENZE_ANTHROPIC)
+    if not zusatz:
         return _GRENZEN
-    return (*_GRENZEN[:_GRENZEN_VOR_REPLAY], _GRENZE_REPLAY, *_GRENZEN[_GRENZEN_VOR_REPLAY:])
+    return (*_GRENZEN[:_GRENZEN_NACH_METHODE], *zusatz, *_GRENZEN[_GRENZEN_NACH_METHODE:])
 
 
 def _eingeschraenkt(daten: dict) -> list[str]:

@@ -25,6 +25,8 @@ sys.path.insert(0, SKRIPTE)
 import bericht  # noqa: E402
 import gitkopie  # noqa: E402
 import kundenbericht  # noqa: E402
+import pentest  # noqa: E402
+import pentest_eingabe  # noqa: E402
 import replay  # noqa: E402
 
 KUNDENBERICHT = os.path.join(SKRIPTE, "kundenbericht.py")
@@ -799,7 +801,9 @@ def test_nachweis_je_herkunft():
 
 KI = dict(klasse="K1 Tool mit Wirkung", annahme_modell=True)
 NACHWEIS_ANNAHME = "im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt"
-DATEN_AN_ANTHROPIC = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt."
+DATEN_AN_ANTHROPIC = "Für den Zusatztest haben wir Inhalte der Anwendung an ein Sprachmodell von Anthropic übermittelt."      # allgemein seit TF2 (Spec § 4.7)
+AGENT_SATZ = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) die Anwendung in einer isolierten Testinstanz angegriffen; "
+              "Funde, die sich einer Stelle im Code zuordnen ließen, wurden wie alle anderen geprüft.")
 
 
 def zusatz(g, v=3, modell="Claude Sonnet 5.5"):
@@ -849,6 +853,130 @@ def test_kundenbericht_daten_an_anthropic_auch_ohne_ergebnis():
         assert "Anthropic" not in md_von(befund(**KI), hinweise=[text]), text
     md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1}), hinweise=gesendet)
     assert md.count(DATEN_AN_ANTHROPIC) == 1, "der Satz steht einmal, auch mit Ergebnis und Hinweis"
+
+
+def grenzen_saetze(md):
+    """Die Aufzählungspunkte unter „Umfang und Grenzen“ (ohne Satz zur eingeschränkten Prüfung)."""
+    return [x[2:] for x in abschnitt(md, "## Umfang und Grenzen") if x.startswith("- ")]
+
+
+def test_kundenbericht_mit_quelle(tmp_path):
+    """TF2-D5: `kundenbericht.py` ruft das Schema von `bericht.py`: Ein Bericht mit `quelle` (auch an einem Verdacht) erreicht die PDF-Stufe (Exit 3 = ohne
+    Werkzeuge bis dorthin gekommen), ein ungültiger Wert endet mit Exit 5 `eingabe` und nennt nur ID und Feld, nie den Wert, ohne Kundendateien. Die Herkunft steht
+    nicht im Kundenbericht, und `quelle` allein löst keinen Satz zum Angreifer-Agenten aus (der hängt am Hinweis des Runners, Spec § 4.7)."""
+    daten = bericht_daten(befund(1, quelle=["reviewer"]), befund(2, stufe="P2", quelle=["pentest-agent"]), befund(3, stufe="P3", quelle=["reviewer", "pentest-agent"]),
+                          befund(4, stufe="P2", status="verdacht", datei=None, zeile=None, quelle=["pentest-agent"]))
+    pfad = schreibe(tmp_path / "out", daten)
+    p = lauf(pfad)
+    assert p.returncode == 3, p.stdout + p.stderr
+    with open(kunde_pfad(pfad, "md"), encoding="utf-8") as fh:
+        md = fh.read()
+    assert md == kundenbericht.markdown_erzeugen(daten)
+    assert all(wort not in md for wort in ("Reviewer", "Pentest", "Angreifer", "Anthropic", "quelle")), "Herkunft und Agentensatz fehlen ohne Hinweis des Runners"
+    ungueltig = schreibe(tmp_path / "ungueltig", bericht_daten(befund(1, quelle=["wert-xyz"])))
+    p = lauf(ungueltig)
+    assert p.returncode == 5 and zeilen(p) == ["kategorie: eingabe", "Schemafehler außerhalb der Kundenfelder (1):", "- S-1 quelle"], p.stdout + p.stderr
+    assert "wert-xyz" not in p.stdout + p.stderr
+    assert inhalt(tmp_path / "ungueltig") == [BASIS + ".json"], "bei Exit 5 durch das Schema entstehen keine Kundendateien"
+
+
+def test_agent_satz_nur_bei_requests():
+    """TF2-D9, Spec § 4.10 Nr. 7, § 4.11 Nr. 5: Der Satz zum Angreifer-Agenten steht nur, wenn der Zählhinweis des Runners mit mindestens einem Request vorliegt:
+    nicht ohne Hinweis, nicht bei r = 0, nicht bei einem Hinweis, nach dem der Agent nicht lief (Vorprüfungen), nicht bei einem Text, der den Zählhinweis nur
+    enthält oder ihm ähnelt (`fullmatch`, ASCII-Ziffern, Zahlen bis 999 999 999). Er steht einmal, hinter „Methode“ und vor dem Satz zu Anthropic, und besteht
+    mit dem Rest des Berichts die Schreibregeln."""
+    basis = kundenbericht._GRENZEN
+    for n, r in ((0, 1), (3, 1), (2, 100), (0, 999_999_999)):
+        md = md_von(befund(), hinweise=[pentest_eingabe.zaehlhinweis(n, r)])
+        assert grenzen_saetze(md) == [*basis[:2], AGENT_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]], (n, r)
+    doppelt = [pentest_eingabe.zaehlhinweis(1, 5), pentest_eingabe.zaehlhinweis(2, 7)]
+    assert md_von(befund(), hinweise=doppelt).count(AGENT_SATZ) == 1, "der Satz steht einmal je Bericht"
+    gemischt = [pentest_eingabe.zaehlhinweis(0, 0), pentest_eingabe.zaehlhinweis(1, 1)]
+    assert grenzen_saetze(md_von(befund(), hinweise=gemischt)) == [*basis[:2], AGENT_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]]
+
+    zaehl = pentest_eingabe.zaehlhinweis(3, 5)
+    ohne = [None, pentest_eingabe.zaehlhinweis(0, 0), pentest_eingabe.zaehlhinweis(4, 0)]
+    ohne += [text.format(feld="tools") for text in pentest_eingabe.HINWEISE.values()]
+    ohne += [pentest_eingabe.HINWEIS_ZEITGRENZE, pentest_eingabe.HINWEIS_REQUEST_BUDGET, pentest_eingabe.ungueltig_hinweis(3)]       # ohne Zählhinweis kein Lauf belegt
+    ohne += [zaehl + " ", zaehl + "\n", " " + zaehl, f"Außerhalb des Teilpfads: {zaehl}", zaehl.replace("5 Requests", "05 Requests"),
+             zaehl.replace("5 Requests", "1000000000 Requests"), zaehl.replace("5 Requests", "-1 Requests"), zaehl.replace("5 Requests", "\uff15 Requests"),
+             zaehl.replace("Pentest-Agent", "pentest-agent"), zaehl.replace("Docker-Instanz", "Docker")]
+    for text in ohne:
+        md = md_von(befund(), hinweise=[] if text is None else [text])
+        assert AGENT_SATZ not in md, text
+    for text in ohne[3:]:                                       # nach diesen Texten ging nichts an Anthropic (kein Zählhinweis, auch nicht bei Text, der ihm ähnelt)
+        assert "Anthropic" not in md_von(befund(), hinweise=[text]), text
+    nur_quelle = md_von(befund(quelle=["pentest-agent"]))
+    assert AGENT_SATZ not in nur_quelle and "Anthropic" not in nur_quelle, "die Erkennung hängt am Hinweis, nicht an `quelle`"
+
+    md = md_von(befund(), hinweise=[pentest_eingabe.zaehlhinweis(2, 40), pentest_eingabe.HINWEIS_ZEITGRENZE])
+    for text in (AGENT_SATZ, DATEN_AN_ANTHROPIC, md):
+        assert bericht.text_verstoesse(text) == [], text
+    for zeile in md_zeilen(md):
+        assert bericht.text_verstoesse(zeile) == [], zeile
+
+
+def test_anthropic_satz_bei_agent_ohne_requests():
+    """Plan-Review R1 (W8): Mit dem Zählhinweis steht der Satz zu Anthropic bei jedem gestarteten Agenten, auch bei r = 0 (der Auftrag mit Routen und Zugängen ging
+    an das Modell), der Satz zum Angreifer-Agenten nicht (nichts angegriffen). Er steht einmal, auch mit Replay-Ergebnis und Replay-Hinweis. Der Wortlaut ist allgemein
+    (Spec § 4.7): Er nennt weder Prompt noch Werkzeugbeschreibungen, weil beim Agenten Antworten der Testinstanz gehen."""
+    for hinweise in ([pentest_eingabe.zaehlhinweis(0, 0)], [pentest_eingabe.zaehlhinweis(4, 0)],
+                     [pentest_eingabe.zaehlhinweis(0, 0), pentest_eingabe.HINWEISE["agent-fehler"]],
+                     [pentest_eingabe.zaehlhinweis(0, 0), pentest_eingabe.HINWEIS_ZEITGRENZE]):
+        md = md_von(befund(), hinweise=hinweise)
+        assert grenzen_saetze(md) == [*kundenbericht._GRENZEN[:2], DATEN_AN_ANTHROPIC, *kundenbericht._GRENZEN[2:]], hinweise
+        assert AGENT_SATZ not in md and "Angreifer" not in md, hinweise
+    assert "Prompt" not in DATEN_AN_ANTHROPIC and "Werkzeug" not in DATEN_AN_ANTHROPIC
+    md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1}),
+                hinweise=[pentest_eingabe.zaehlhinweis(1, 9), replay.HINWEISE["abo-limit"]])
+    assert md.count(DATEN_AN_ANTHROPIC) == 1 and md.count(AGENT_SATZ) == 1, "beide Sätze je einmal, auch wenn Agent, Replay-Ergebnis und Replay-Hinweis zusammenkommen"
+    assert grenzen_saetze(md)[2:4] == [AGENT_SATZ, DATEN_AN_ANTHROPIC]
+
+
+def agent_status(**kw):
+    status = {**pentest.LEERER_STATUS, "zustand": "fertig", **kw}
+    assert pentest.status_pruefen(status) == status, status          # der Fall ist ein Status, den `warten` wirklich liest
+    return status
+
+
+def test_agent_hinweise_vertrag():
+    """Spec § 4.10 Nr. 7, Plan-Review R1 (W8): Der Kundenbericht erkennt den Agenten am Text des Runners. Ändert sich der Wortlaut in `pentest_eingabe.py` ohne den
+    Regex im Kundenbericht, schwiege der Bericht über einen Lauf, bei dem Antworten der Testinstanz an Anthropic gingen. Die Hinweise kommen aus `pentest.ergebnis_bauen`
+    (nicht als Kopie) für jeden Endzustand: Kind gestartet (Zählhinweis) ↔ Satz zu Anthropic, mit mindestens einem Request ↔ Satz zum Angreifer-Agenten. Kein Hinweis
+    des Agenten lässt den Bericht als eingeschränkt erscheinen (kein Eintrag aus `_EINGESCHRAENKT` greift: etwa „Zeitbudget“), und das Schema nimmt jeden an."""
+    faelle = [agent_status(kind_gestartet=True, requests=7, kandidaten=2), agent_status(kind_gestartet=True, requests=0, kandidaten=0),
+              agent_status(kind_gestartet=True, requests=12, kandidaten=1, ende="zeitgrenze"), agent_status(kind_gestartet=True, requests=0, ende="zeitgrenze"),
+              agent_status(kind_gestartet=True, requests=100, kandidaten=4, ende="request-budget"),
+              agent_status(kind_gestartet=True, requests=5, kandidaten=3, ungueltig=2), agent_status(kind_gestartet=True, requests=999_999_999, kandidaten=30)]
+    for kategorie in pentest_eingabe.KATEGORIEN:
+        for felder in (pentest.INIT_FELDER if kategorie == "init-pruefung" else (None,)):
+            for gestartet, requests in ((True, 3), (True, 0), (False, 0)):          # False: abgebrochen vor dem Kind (Token-Vorabschätzung, toter Runner)
+                faelle.append(agent_status(zustand="abgebrochen", kategorie=kategorie, feld=felder, kind_gestartet=gestartet, requests=requests))
+    assert len(faelle) > 3 * len(pentest_eingabe.KATEGORIEN)
+    for status in faelle:
+        hinweise = pentest.ergebnis_bauen(status)["hinweise"]
+        daten = bericht_daten(befund(), hinweise=hinweise)
+        assert bericht.pruefe_schema(daten) == [], hinweise
+        md = kundenbericht.markdown_erzeugen(daten)
+        assert md.count(DATEN_AN_ANTHROPIC) == (1 if status["kind_gestartet"] else 0), hinweise
+        assert md.count(AGENT_SATZ) == (1 if status["kind_gestartet"] and status["requests"] >= 1 else 0), hinweise
+        assert kundenbericht._eingeschraenkt(daten) == [] and "Die Prüfung war eingeschränkt" not in md, hinweise
+    for kategorie in (*pentest_eingabe.VORPRUEFUNG_KATEGORIEN, "bereits-gelaufen"):          # Exit 3 und 1 von `starten`: der Agent lief nicht
+        daten = bericht_daten(befund(), hinweise=[pentest_eingabe.HINWEISE[kategorie]])
+        md = kundenbericht.markdown_erzeugen(daten)
+        assert AGENT_SATZ not in md and "Anthropic" not in md and kundenbericht._eingeschraenkt(daten) == [], kategorie
+    # derselbe Regex wie `pentest_eingabe.ZAEHLHINWEIS_RE`: gleiche Treffer, gleiche Zahlen, auch an den Grenzen
+    zaehl = pentest_eingabe.zaehlhinweis(3, 5)
+    proben = [pentest_eingabe.zaehlhinweis(n, r) for n in (0, 9, 999_999_999) for r in (0, 1, 999_999_999)]
+    proben += [zaehl.replace("5 Requests", z + " Requests") for z in ("05", "1000000000", "-1", "x", "", "\uff15", "1\uff15", "1 ")] + [zaehl + "\n", "x" + zaehl]
+    proben += [zaehl.replace("3 Kandidaten", "3\uff15 Kandidaten"), zaehl.replace(", ", ","), zaehl.replace(": ", ":"), zaehl[:-1], zaehl.replace("Requests", "Request"),
+               zaehl.replace("Kandidaten", "Kandidat"), pentest_eingabe.ungueltig_hinweis(2)]
+    for text in proben:
+        erwartet = pentest_eingabe.ZAEHLHINWEIS_RE.fullmatch(text)
+        gefunden = kundenbericht._AGENT_ZAEHLHINWEIS.fullmatch(text)
+        assert (erwartet is None) == (gefunden is None), text
+        if erwartet:
+            assert gefunden.groups() == erwartet.groups(), text
 
 
 def test_gitleaks_titel_fest():
@@ -1047,6 +1175,7 @@ EINGESCHRAENKT = [
     ("Zeitbudget von bericht.py kontext erschöpft", "einzelne Prüfungen konnten wegen des Zeitlimits nicht abgeschlossen werden"),
     ("ki.py erkennen fehlgeschlagen (Exit 1)", "die Prüfung der KI-Funktionen war nicht möglich"),
     ("Modell-Mock nicht möglich: kein Modell", "die Prüfung der KI-Funktionen war nicht möglich"),
+    ("Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)", "einzelne Funde waren noch nicht abschließend geprüft"),
 ]
 SATZ_ENDE = ". Das Ergebnis ist deshalb nicht vollständig."
 
