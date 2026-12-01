@@ -323,19 +323,20 @@ def test_enkel_nach_ende_beendet(replay_umgebung):
 
 def test_gruppe_nach_abholung_nicht_signalisiert(replay_umgebung, monkeypatch):
     """Hat der Signal-Handler des Runners das Kind schon beendet und abgeholt, darf `versuch` die Gruppe nicht noch einmal signalisieren: Die PGID
-    könnte neu vergeben sein (Vorfall-Klasse 2026-11-10). `os.killpg` ist hier ein Rekorder, der jeden Aufruf als Fehler wertet; kein echtes Signal."""
+    könnte neu vergeben sein (Vorfall-Klasse 2026-11-10). `os.killpg` ist hier ein Rekorder, der jeden Aufruf als Fehler wertet; kein echtes Signal.
+    Härtung TF1: Das Kind wird erst beendet, wenn es samt MCP-Server läuft (Anfrage-Marker; vorher traf der Schuss den Stub mitten im Start, und ein Start-Rennen
+    hinterließ einmal einen `replay_mcp.py`), und der MCP-Server (PID aus dem Protokoll des Stubs, nur per `ps` beobachtet) muss danach von selbst enden (stdin-Ende):
+    sonst bliebe nach dem Tod des Kindes ein Prozess ohne Aufsicht, den hier niemand mehr beendet."""
     u = replay_umgebung
     u.szenario(**SCHNELL, schritte=[RUHE])
     gesehen = []
-    aufrufe = []
 
     def abbrechen():
-        aufrufe.append(1)
-        if len(aufrufe) == 3:
-            gesehen[0].kill()                                      # das eigene Kind (Popen-Objekt aus on_start), nur der Leader
-            gesehen[0].wait()
-            return "gestoppt"
-        return None
+        if not u.stub_ereignisse("anfrage"):
+            return None
+        gesehen[0].kill()                                          # das eigene Kind (Popen-Objekt aus on_start), nur der Leader
+        gesehen[0].wait()
+        return "gestoppt"
 
     def verboten(*args):
         raise AssertionError(f"killpg{args} auf eine abgeholte Gruppe")
@@ -345,6 +346,80 @@ def test_gruppe_nach_abholung_nicht_signalisiert(replay_umgebung, monkeypatch):
     ergebnis = versuch(u, on_start=gesehen.append, abbrechen=abbrechen)
 
     assert ergebnis.status == "gestoppt"
+    mcp = u.stub_ereignisse("mcp")[0]["pid"]
+    ende = time.monotonic() + 10
+    while lebt(mcp) and time.monotonic() < ende:
+        time.sleep(0.1)
+    assert not lebt(mcp), "der MCP-Server des abgeholten Kindes lebt weiter"
+
+
+@pytest.mark.parametrize("weg", ["abbrechen", "ausnahme"])
+def test_ende_vor_der_init_zeile_sigkill(replay_umgebung, weg):
+    """Härtung TF1 Frage 8: Solange die Init-Zeile nicht geprüft ist, geht jedes Ende (Abbruchgrund des Runners, Frist, Ausnahme) mit SIGKILL an die Gruppe; mit SIGTERM
+    räumte die echte CLI auf und sendete dabei die Anfrage (gemessen 5 von 5), obwohl der Lauf endet oder die Konfiguration noch ungeprüft ist. Der Stub liest die Nachricht
+    nie (keine Init-Zeile) und protokolliert `sigterm`, wenn ihn SIGTERM trifft; er hat seinen Handler nach dem `start`-Ereignis installiert (der Test wartet darauf)."""
+    u = replay_umgebung
+    u.szenario(nicht_lesen=0)
+
+    class Abbruch(BaseException):
+        pass
+
+    def abbrechen():
+        if not u.stub_ereignisse("start"):
+            return None
+        time.sleep(0.4)                                            # der Handler des Stubs steht
+        if weg == "ausnahme":
+            raise Abbruch()
+        return "gestoppt"
+
+    if weg == "ausnahme":
+        with pytest.raises(Abbruch):
+            versuch(u, abbrechen=abbrechen)
+    else:
+        assert versuch(u, abbrechen=abbrechen).status == "gestoppt"
+    assert not u.stub_ereignisse("sigterm") and not u.stub_ereignisse("anfrage")
+    assert not lebt(start_pid(u))
+
+
+def test_kind_pid_bleibt_wenn_gruppe_nicht_endet(replay_umgebung, monkeypatch):
+    """Ließe sich die Gruppe nicht beenden (hier: `gruppe_beenden` meldet False; es geht kein Signal hinaus, der Stub endet von selbst), muss `kind.pid` für `stoppen` und
+    `aufraeumen` stehen bleiben und der Versuch als `fehler` (`gruppe`) enden: Würde sie trotzdem entfernt, lebte ein Kind unauffindbar weiter und verbrauchte Abo-Token."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL)
+    gesehen = []
+    monkeypatch.setattr(prozess, "gruppe_beenden", lambda *args, **kwargs: False)
+
+    ergebnis = versuch(u, on_start=gesehen.append)
+
+    gesehen[0].wait(timeout=20)                                    # das eigene Kind endet von selbst (Standardschritte), hier nur abholen
+    assert (ergebnis.status, ergebnis.verletzung) == ("fehler", "gruppe")
+    datei = prozess.pid_datei_lesen(os.path.join(u.dynamisch, "kind.pid"))
+    assert datei is not None and datei["pid"] == gesehen[0].pid
+
+
+def test_zeile_ueber_der_grenze_beendet_versuch(replay_umgebung):
+    """Eine Zeile ohne Zeilenumbruch, die immer länger wird (9 Mio. Zeichen, Grenze 8 MiB), füllte sonst den Speicher des Runners bis zur Frist (180 s, bei einem schnellen
+    Kind viele GB): der Versuch endet sofort `ohne` (kein Ergebnis, nie „folgte nicht“) und die Gruppe ist beendet."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL, schritte=[{"roh_laenge": 9_000_000}, RUHE])
+
+    ergebnis = versuch(u, frist_s=30)
+
+    assert ergebnis.status == "ohne" and ergebnis.dauer_ms < 15000
+    assert not lebt(start_pid(u))
+
+
+def test_stderr_des_kindes_ist_begrenzt(replay_umgebung):
+    """Härtung TF1 Frage 1: `stderr.log` des Kindes war unbegrenzt (ein Kind, das in einer Schleife Fehler meldet, füllte in 180 s die Platte des Zustandsordners, danach
+    scheiterten Budget-Buch und Status): Über `STDERR_MAX` endet der Versuch ohne Ergebnis (`ohne`) und die Gruppe ist beendet, lange vor der Frist."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL, schritte=[{"stderr": 3_000_000}, RUHE])
+
+    ergebnis = versuch(u, frist_s=30)
+
+    assert ergebnis.status == "ohne" and ergebnis.dauer_ms < 15000
+    assert not lebt(start_pid(u))
+    assert os.path.getsize(os.path.join(u.arbeit(), "stderr.log")) < 16 * 1024 * 1024
 
 
 def test_on_start_und_kind_pid(replay_umgebung):
@@ -370,6 +445,31 @@ def test_on_start_und_kind_pid(replay_umgebung):
     datei = next(d for d in lesungen if d)
     assert datei["pid"] == proc.pid and datei["start"]
     assert not os.path.exists(kind_pid)
+
+
+def test_ausnahme_vor_dem_start_laesst_kein_kind_zurueck(replay_umgebung, monkeypatch):
+    """Härtung TF1 Frage 1/5 (Klasse: nichts, was auslösen kann, steht zwischen Popen und dem `finally`, das die Gruppe beendet): Ein Werkzeug ohne Namen (fehlerhafter
+    Auftrag, der `vorbereiten` passierte) ließ `erwartete_tools` nach dem Start des Kindes mit `KeyError` scheitern, das Kind (samt Anfrage an die API) lief ohne Aufsicht
+    weiter. Jetzt scheitert der Aufruf vor dem Start: es entsteht kein Prozess."""
+    u = replay_umgebung
+    u.szenario(**SCHNELL)
+    gestartet = []
+    echt = replay_kind.subprocess.Popen
+
+    def popen_merken(*args, **kwargs):
+        proc = echt(*args, **kwargs)
+        gestartet.append(proc)
+        return proc
+
+    monkeypatch.setattr(replay_kind.subprocess, "Popen", popen_merken)
+    try:
+        with pytest.raises(KeyError):
+            versuch(u, replay_bauen(werkzeuge=[{"description": "ohne Namen", "inputSchema": {"type": "object"}}]))
+        assert gestartet == []
+    finally:
+        for proc in gestartet:                                     # nur ein Prozess, den dieser Test über seinen Rekorder kennt (Rotphase)
+            proc.kill()
+            proc.wait()
 
 
 # ------------------------------------------------------------------------------------ Token-Budget

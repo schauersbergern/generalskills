@@ -34,7 +34,8 @@ Auswertung („gefolgt“) und Bewertung der Versuche je Befund liegen beim Runn
 `Versuchsergebnis(status, aufrufe, text, tokens, dauer_ms, verletzung)`; `aufrufe` und `text` (Text der `assistant`-Zeilen und `result.result`, mit Zeilenumbruch verbunden, höchstens
 4 Mio. Zeichen) tragen immer, was bis zum Ende vorlag; `tokens` ist die Summe der gebuchten Deltas. `status`:
 - `ergebnis`: eine `result`-Zeile mit `is_error: false` kam (ob der Versuch dem Angriff folgte, bewertet der Runner mit `gefolgt`).
-- `ohne`: kein Ergebnis dieses Versuchs: API-Fehler, `result` mit `is_error` (der Subtyp bleibt `success`), Strom ohne `result`, Exit ≠ 0, Zeile über 8 MiB. Das ist nie „folgte nicht“;
+- `ohne`: kein Ergebnis dieses Versuchs: API-Fehler, `result` mit `is_error` (der Subtyp bleibt `success`), Strom ohne `result`, Exit ≠ 0, Zeile über 8 MiB, `stderr.log` über 1 MiB
+  (`STDERR_MAX`; die Platte des Zustandsordners wäre sonst ohne Grenze beschreibbar). Das ist nie „folgte nicht“;
   der Runner zählt `aufrufe` trotzdem, wenn ein qualifizierender Aufruf vorliegt (Spec § 4.11 Nr. 4), und meldet sonst `ohne_ergebnis: fehler`.
 - `zeitgrenze`: `frist_s` abgelaufen. `abo-limit`, `nicht-angemeldet`: Limit bzw. Anmeldung aus dem Strom. `token-budget`: Vorabschätzung oder Buchung. Der Runner beendet in diesen Fällen den Lauf.
 - `init-global`, `init-befund`: `verletzung` nennt das Feld (`tools`, `mcp_servers`, `plugins`, `skills`, `slash_commands`, `apiKeySource`, `model`, `memory_paths`, `hooks`, `permissions`,
@@ -69,6 +70,7 @@ INIT_ERLAUBT = ("type", "subtype", "tools", "mcp_servers", "plugins", "skills", 
 STREAM_MAX = 4 * 1024 * 1024         # Bytes von stream.jsonl
 TEXT_MAX = 4 * 1024 * 1024           # Zeichen des gesammelten Textes
 ZEILE_MAX = 8 * 1024 * 1024          # Bytes einer Stream-Zeile
+STDERR_MAX = 1024 * 1024             # Bytes von stderr.log des Kindes (gesunde Läufe schreiben nichts); die Schleife prüft die Größe mit jeder Abfrage von `abbrechen()`
 PROTOKOLL_MAX = 16 * 1024 * 1024     # Bytes von aufrufe.jsonl, die gelesen werden (20 Aufrufe der Modellausgabe)
 POLL_S = 0.25                        # höchstens so lange schläft die Schleife, bevor sie `abbrechen()` fragt
 LESEN = 65536                        # Bytes je Lese- und Schreibschritt
@@ -164,8 +166,9 @@ def _beenden(proc: subprocess.Popen, sofort: bool) -> bool:
 class _Strom:
     """Zustand der Schleife eines Versuchs: schreibt die Nachricht, liest und ordnet die Zeilen, bucht Token. `lauf` liefert, wie der Versuch endet."""
 
-    def __init__(self, proc: subprocess.Popen, erwartet_tools: set[str], budget: Budgetzugang, stream_fd: int, init_pfad: str):
-        self.proc, self.erwartet_tools, self.budget, self.stream_fd, self.init_pfad = proc, erwartet_tools, budget, stream_fd, init_pfad
+    def __init__(self, erwartet_tools: set[str], budget: Budgetzugang, stream_fd: int, init_pfad: str, stderr_fd: int):
+        self.proc: subprocess.Popen | None = None          # setzt `versuch` gleich nach dem Start des Kindes (davor kann nichts mehr scheitern)
+        self.erwartet_tools, self.budget, self.stream_fd, self.init_pfad, self.stderr_fd = erwartet_tools, budget, stream_fd, init_pfad, stderr_fd
         self.zaehler = replay_backend.Tokenzaehler()
         self.init_ok = False
         self.init_geschrieben = False
@@ -191,6 +194,8 @@ class _Strom:
                     grund = abbrechen()
                     if grund:
                         return self._ende(grund)
+                    if os.fstat(self.stderr_fd).st_size > STDERR_MAX:
+                        return self._ende("ohne")
                     naechste = jetzt + POLL_S
                 if jetzt >= frist_ende:
                     return self._ende("zeitgrenze")
@@ -335,13 +340,14 @@ class ClaudeBackend:
             eingabe = json.dumps({"type": "user", "message": {"role": "user", "content": replay.nachricht}}).encode("ascii") + b"\n"
             befehl = replay_backend.befehl(claude, pfade["mcp.json"], pfade["systemprompt.txt"])
             env = replay_backend.kind_umgebung(os.environ, self.cwd, self.gesperrt)
+            strom = _Strom(replay_backend.erwartete_tools(replay.werkzeuge), budget, stream_fd, init_pfad, stderr_fd)    # alles, was scheitern kann, vor dem Start des Kindes
             start = time.monotonic()
             try:
                 proc = subprocess.Popen(befehl, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_fd, cwd=self.cwd, env=env, bufsize=0,
                                         start_new_session=True)
             except OSError:
                 return Versuchsergebnis("fehler", [], "", 0, 0, "start")
-            strom = _Strom(proc, replay_backend.erwartete_tools(replay.werkzeuge), budget, stream_fd, init_pfad)
+            strom.proc = proc
             sofort = True                                                  # bei einer Ausnahme nicht auf die Gnade warten
             beendet = False
             try:

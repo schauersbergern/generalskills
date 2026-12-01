@@ -10,7 +10,9 @@ Nie ein Ziel mit PID <= 1, nie die eigene PID, die eigene Prozessgruppe oder die
   aufrufenden Umgebung ab), gestrippt, Budget 5 s. `None`, wenn es den Prozess nicht gibt oder `ps` scheitert. Der Text wird nur auf
   Gleichheit verglichen, nie gerechnet (kein Uhrsprung-Problem).
 - `pid_datei_schreiben(pfad, pid, befehl)` / `pid_datei_lesen(pfad)`: `{"pid", "start", "befehl"}`, atomar (Temp-Datei, `fsync`,
-  `os.replace`), 0600. `start` ist die Startzeit von `pid` zum Zeitpunkt des Schreibens.
+  `os.replace`), 0600. `start` ist die Startzeit von `pid` zum Zeitpunkt des Schreibens. Ist sie nicht ermittelbar (`ps` scheitert oder der Prozess fehlt),
+  wird nichts geschrieben (`OSError`): Ohne Startzeit ließe sich der Prozess nie mehr beenden (`beenden_wenn_eigen` meldet für einen lebenden Prozess ohne Startzeit
+  `fehler`), und das sollen `starten` und `versuch` beim Start erfahren, nicht erst beim `stoppen`.
 - `gruppe_beenden(pgid, proc=None, gnade=5.0, sofort=False)`: SIGTERM an die Gruppe, bis zur Gnade auf das Ende warten, dann SIGKILL;
   mit `sofort=True` gleich SIGKILL ohne SIGTERM (ein Kind, das nach einer verletzten Init-Prüfung nichts mehr senden soll: SIGTERM ließe
   die Anfrage noch hinaus). Der erste Schuss
@@ -65,8 +67,11 @@ def startzeit(pid: int) -> str | None:
 
 
 def pid_datei_schreiben(pfad: str, pid: int, befehl: str) -> None:
-    """PID, Startzeit und Befehl atomar (Temp-Datei im selben Ordner, `os.replace`) mit Modus 0600 schreiben."""
-    daten = {"pid": pid, "start": startzeit(pid), "befehl": befehl}
+    """PID, Startzeit und Befehl atomar (Temp-Datei im selben Ordner, `os.replace`) mit Modus 0600 schreiben; `OSError`, wenn die Startzeit nicht ermittelbar ist."""
+    start = startzeit(pid)
+    if start is None:
+        raise OSError("Startzeit des Prozesses nicht ermittelbar: keine PID-Datei ohne Startzeit")
+    daten = {"pid": pid, "start": start, "befehl": befehl}
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(pfad)), prefix=".tmp-pid-", suffix=".json")   # mkstemp: 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

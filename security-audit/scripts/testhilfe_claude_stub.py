@@ -13,7 +13,7 @@ ausführt; kein Symlink). Das Verhalten bildet nach, was der Messbericht (CLI 2.
 
 Umgebung (vom Test gesetzt, geht durch die Bereinigung des Kindes):
 - `REPLAY_STUB_PROTOKOLL`: JSONL-Datei, an die der Stub anhängt (`ereignis` = `start` mit `pid`, `argv`, `cwd`, `env`; `systemprompt` mit
-  dem Dateiinhalt; `stdin` mit der gelesenen Zeile; `anfrage`; `sigterm`; `aufruf` mit der MCP-Antwort; `enkel` mit der PID).
+  dem Dateiinhalt; `stdin` mit der gelesenen Zeile; `anfrage`; `sigterm`; `aufruf` mit der MCP-Antwort; `enkel` mit der PID; `mcp` mit der PID des MCP-Servers, den der Stub gestartet hat).
 - `REPLAY_STUB_SZENARIO`: JSON-Objekt, alle Schlüssel optional:
   - `vor_init`: Liste von Stream-Zeilen (Objekte), die vor der Init-Zeile ausgegeben werden.
   - `init`: Felder, die die Init-Zeile überschreiben oder ergänzen; `init_ohne`: Schlüssel, die entfallen.
@@ -25,7 +25,8 @@ Umgebung (vom Test gesetzt, geht durch die Bereinigung des Kindes):
     `{"zeile": {...}}` (Stream-Zeile), `{"roh": "text"}` (Zeile, die kein JSON ist), `{"aufruf": {"name", "arguments"}}` (`tools/call` am MCP-Server),
     `{"warten": s}`, `{"haengen": true}` (schläft ohne Ende), `{"enkel": true, "stdout_erben": false}` (ein schlafender Enkelprozess in der Gruppe;
     erbt er stdout, bleibt der Strom offen), `{"fuellen": {"anzahl": n, "bytes": b}}` (n `assistant`-Zeilen mit je b Bytes Text),
-    `{"beenden": code}` (sofort mit diesem Exit-Code, ohne weitere Zeilen).
+    `{"beenden": code}` (sofort mit diesem Exit-Code, ohne weitere Zeilen), `{"roh_laenge": n}` (n Zeichen ohne Zeilenumbruch auf stdout: eine endlose Zeile),
+    `{"stderr": n}` (n Zeichen auf stderr).
   - `exit`: Exit-Code am Ende (Standard 0).
   - `folge`: Liste von Szenario-Objekten für Läufe mit mehreren Versuchen (Runner-Tests): Der n-te Start als Modell-CLI (n ab 0, gezählt an den `start`-Ereignissen des
     Protokolls ohne `auth status`) nimmt `folge[min(n, len(folge) - 1)]` und legt es über die übrigen Schlüssel (ersetzt sie, keine tiefe Mischung).
@@ -98,6 +99,7 @@ class _Mcp:
             self.name, eintrag = next(iter(server.items()))
             self.proc = subprocess.Popen([eintrag["command"], *eintrag.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL)
+            _protokoll("mcp", pid=self.proc.pid)
             self._anfrage("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub", "version": "1"}})
             self.proc.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             self.proc.stdin.flush()
@@ -164,6 +166,16 @@ def _schritt(schritt, mcp):
             _schreiben({"type": "assistant", "message": {"id": "msg_fuellen", "model": MODELL, "content": [{"type": "text", "text": text}]}})
     elif "beenden" in schritt:
         raise SystemExit(schritt["beenden"])
+    elif "roh_laenge" in schritt:
+        rest = schritt["roh_laenge"]
+        while rest > 0:
+            teil = min(rest, 65536)
+            sys.stdout.write("x" * teil)
+            sys.stdout.flush()
+            rest -= teil
+    elif "stderr" in schritt:
+        sys.stderr.write("e" * schritt["stderr"])
+        sys.stderr.flush()
 
 
 def _auth(szenario):

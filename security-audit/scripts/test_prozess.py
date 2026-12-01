@@ -151,6 +151,17 @@ def test_pid_eins_und_eigene_gruppe_kein_signal(monkeypatch, tmp_path, ziel_name
     assert aufrufe == []
 
 
+def test_pid_datei_ohne_startzeit_wird_nicht_geschrieben(monkeypatch, tmp_path):
+    """Härtung TF1 Frage 5: Scheitert `ps` beim Schreiben (Zeitüberschreitung unter Last), stünde `start: null` in der Datei, und `beenden_wenn_eigen` liefe für den lebenden
+    Prozess immer auf `fehler`: ein Runner (oder Kind), der sich nie mehr beenden ließe, ohne dass `starten` es gemeldet hätte. Ohne Startzeit entsteht keine Datei
+    (OSError, die Aufrufer `starten` und `versuch` melden sie und beenden den eben gestarteten Prozess), auch keine Temp-Datei."""
+    monkeypatch.setattr(prozess, "startzeit", lambda pid: None)
+    pfad = tmp_path / "runner.pid"
+    with pytest.raises(OSError):
+        prozess.pid_datei_schreiben(str(pfad), os.getpid(), "replay")
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_zombie_leader_gruppe_beendet(prozesse):
     """Auf macOS liefert `getpgid` für einen Zombie-Leader ESRCH und `killpg` EPERM; der Enkel lebt weiter und überlebte jede Logik, die
     daraus „Gruppe weg“ schließt. Der Leader wird nicht abgeholt, bis `gruppe_beenden` ihn per `proc` abholt."""
