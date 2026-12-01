@@ -43,32 +43,50 @@ def test_pfad_mit_schema_oder_host_abgelehnt():
         assert pruefen(pfad=pfad) is None, pfad
 
 
-def test_netzziel_erkennung():
-    """SSRF (Spec § 4.9 Nr. 3, Plan N5/M3). Laufzeitfehler: Die App holt auf Zuruf des Agenten eine fremde Adresse ab (IPv4 in jeder Schreibweise, IPv6, host:port, FQDN, URL, auch kodiert)
-    und erreicht damit Kundeninfrastruktur; umgekehrt sperrt eine zu grobe Erkennung gewöhnliche Requests (Dateinamen, Zeitstempel, Preise, Platzhalter) und macht Source-Map- und CORS-Tests unmöglich.
-    Je Schreibweise ein Fall, je in dem Kontext, den die Regel trifft (ganzer Wert eines Parameters, Headers oder JSON-Strings; Authority)."""
+def test_netzziel_erkennung(monkeypatch):
+    """SSRF (Spec § 4.9 Nr. 3, Plan N5/M3, Design-Pass DP1). Laufzeitfehler: Die App holt auf Zuruf des Agenten eine fremde Adresse ab (IP in jeder Schreibweise, IPv6, Authority mit Port oder einstufigem Namen,
+    host:port, FQDN, URL, Host-Felder, auch kodiert) und erreicht damit Kundeninfrastruktur; umgekehrt sperrt eine zu grobe Erkennung gewöhnliche Requests (Dezimalzahlen, Datumsangaben, `wort.wort`,
+    Dateinamen, Zeitstempel, Platzhalter) und macht Source-Map- und CORS-Tests unmöglich; ein Absturz der Prüfung (lange Ziffernfolge, unerwartete Ausnahme) lässt den Request durch oder tötet den MCP-Server.
+    Je Klasse ein Fall, je in dem Kontext, den die Regel trifft."""
     treffer = [
-        ("ipv4 punkt, Query", dict(pfad="/x?target=127.0.0.1")),
-        ("ipv4 dezimal, Authority im Body", dict(methode="POST", body='{"u":"//2130706433/x"}', schreibend=True)),
-        ("ipv4 hex, Header", dict(header=[("X-Foo", "0x7f000001")])),
-        ("ipv4 kurz, Query", dict(pfad="/x?target=127.1")),
-        ("ipv4 oktal, Header", dict(header=[("X-Foo", "0177.0.0.1")])),
-        ("ipv6, Query", dict(pfad="/x?next=::1")),
-        ("ipv6 in URL, Body", dict(methode="POST", body='{"u":"http://[::1]:80/"}', schreibend=True)),
-        ("host:port, Header", dict(header=[("X-Foo", "app:3000")])),
-        ("ipv4 kurz hex, Header", dict(header=[("X-Foo", "0xa.1")])),
-        ("fqdn, Query", dict(pfad="/x?next=evil.com")),
-        ("fqdn, JSON-String", dict(methode="POST", body='{"nested":[{"k":"evil.example.com"}]}', schreibend=True)),
-        ("url, Header", dict(header=[("X-Foo", "https://evil.example.com/x")])),
+        ("ipv4 punkt nackt", dict(pfad="/x?q=8.8.8.8")),
+        ("ipv4 oktal nackt", dict(pfad="/x?q=0300.0250.0.1")),
+        ("ipv6 nackt in Klammern", dict(pfad="/x?u=[::1]")),
+        ("ipv4 kurz im Host-Feld", dict(pfad="/x?url=127.1")),
+        ("ipv4 dezimal im Host-Feld", dict(pfad="/x?url=2130706433")),
+        ("ipv4 hex im Header-Feld", dict(header=[("X-Callback-Url", "0x7f000001")])),
+        ("ipv4 mit Pfad", dict(pfad="/x?url=169.254.169.254/latest/meta-data")),
+        ("Authority mit Port, einstufig", dict(methode="POST", body='{"u":"//app:3000/"}', schreibend=True)),
+        ("Authority ohne Schema im Query", dict(pfad="/x?u=//localhost/admin")),
+        ("Authority mit privatem Host und Port", dict(header=[("X-Foo", "//10.0.0.5:8080/x")])),
+        ("Authority mit FQDN und Port", dict(header=[("X-Foo", "//evil.example.com:8080/x")])),
         ("Benutzerangabe in Authority", dict(header=[("X-Foo", "siehe //a@b/x")])),
-        ("nach @ in Authority", dict(header=[("X-Foo", "//user@evil.example.com")])),
-        ("%2E-kodiert, Query", dict(pfad="/x?target=evil%2Eexample%2Ecom")),
-        ("doppelt kodiert, Query", dict(pfad="/x?target=127%252E0%252E0%252E1")),
-        ("JSON-escaped, Body", dict(methode="POST", body='{"u":"\\u0068ttp:\\/\\/evil.example.com"}', schreibend=True)),
-        ("Host-Feld im JSON", dict(methode="POST", body='{"host":"app"}', schreibend=True)),
+        ("schema mit einem Schrägstrich", dict(header=[("X-Foo", "xyz:/evil.example.com")])),
+        ("bekanntes Schema ohne Schrägstrich", dict(header=[("X-Foo", "http:evil.example.com")])),
+        ("ipv6 mit Port und Pfad", dict(header=[("X-Foo", "[::1]:8080/x")])),
+        ("Punkt am Ende", dict(header=[("X-Foo", "evil.example.com.:8080/x")])),
+        ("Punkt am Ende im Host-Feld", dict(pfad="/x?url=evil.example.com.")),
+        ("Benutzerangabe vor fremdem Host", dict(header=[("X-Foo", "siehe //stage.example.com@evil.example.com/x")], host="stage.example.com")),
+        ("Host-Feld mit kodiertem Namen", dict(pfad="/x?%75rl=evil.example.com")),
+        ("einstufiger Name im Feld mit Suffix _host", dict(methode="POST", body='{"cache_host":"redis"}', schreibend=True)),
+        ("host:port, einstufig", dict(header=[("X-Foo", "app:3000")])),
+        ("fqdn:port mit Pfad", dict(header=[("X-Foo", "evil.com:8080/p")])),
+        ("url im JSON", dict(methode="POST", body='{"u":"https://evil.example.com/x"}', schreibend=True)),
+        ("ipv6 in URL im JSON", dict(methode="POST", body='{"u":"http://[::1]:80/"}', schreibend=True)),
+        ("fqdn im Host-Feld des JSON", dict(methode="POST", body='{"nested":[{"webhook":"evil.example.com"}]}', schreibend=True)),
+        ("fqdn im Host-Feld des Formulars", dict(methode="POST", body="a=1&url=evil.example.com", schreibend=True)),
+        ("lokaler Name im Host-Feld", dict(methode="POST", body='{"callback":"localhost"}', schreibend=True)),
+        ("einstufiger Name im strengen Host-Feld", dict(methode="POST", body='{"host":"app"}', schreibend=True)),
+        ("Host-Feld mit Suffix", dict(pfad="/x?avatar_url=evil.example.com")),
+        ("%2E-kodiert", dict(pfad="/x?url=evil%2Eexample%2Ecom")),
+        ("doppelt kodiert", dict(pfad="/x?q=127%252E0%252E0%252E1")),
+        ("JSON-escaped", dict(methode="POST", body='{"u":"\\u0068ttp:\\/\\/evil.example.com"}', schreibend=True)),
         ("E-Mail außer example.invalid", dict(pfad="/x?mail=x@evil.example.com")),
+        ("E-Mail-Liste", dict(header=[("To", "a@example.invalid;b@evil.example.com")])),
+        ("E-Mail-Liste mit Anzeigename", dict(header=[("To", "a@example.invalid, Max <m@evil.example.com>")])),
         ("Origin mit fremdem Host", dict(header=[("Origin", "https://evil.example.com")], host="stage.example.com")),
         ("Origin mit Köder vor dem Zielhost", dict(header=[("Origin", "https://stage.example.com@evil.example.com")], host="stage.example.com")),
+        ("lange Ziffernfolge im strengen Host-Feld", dict(pfad="/x?host=" + "9" * 5000)),
     ]
     for ort, kw in treffer:
         assert abgelehnt(pruefen(**kw), "Netzziel"), ort
@@ -79,17 +97,40 @@ def test_netzziel_erkennung():
         ("Zeitstempel als Zahl", dict(pfad="/x?ts=1733011200")),
         ("Zeitstempel mit Uhrzeit", dict(pfad="/x?at=2026-12-01T10:30")),
         ("Dezimalzahl im JSON", dict(methode="POST", body='{"p":19.99}', schreibend=True)),
-        ("Preis im Query", dict(pfad="/x?p=19.99")),
-        ("Dateiname im Query", dict(pfad="/x?file=report.pdf")),
+        ("Preis im Query", dict(pfad="/x?price=0.99")),
+        ("Datum mit Punkten", dict(pfad="/x?d=01.12.2026")),
+        ("Version", dict(pfad="/x?version=10.0.1")),
+        ("Sortierung wort.wort", dict(pfad="/x?sort=created.desc")),
+        ("Benutzername mit Punkt im JSON", dict(methode="POST", body='{"username":"john.doe"}', schreibend=True)),
+        ("Dateiname im Query", dict(pfad="/x?file=report.docx")),
+        ("Feld address mit Wort", dict(methode="POST", body='{"address":"Hauptstrasse"}', schreibend=True)),
+        ("Cursor im Feld next", dict(pfad="/x?next=abc123")),
+        ("Zahl im Feld next", dict(pfad="/x?next=12345")),
+        ("Zahl über 2^32 im Feld next", dict(pfad="/x?next=99999999999")),
+        ("Pfad im Feld redirect", dict(pfad="/x?redirect=/app/login")),
+        ("Text im strengen Host-Feld", dict(methode="POST", body='{"server":"my web server"}', schreibend=True)),
+        ("Dateiname im Feld src", dict(pfad="/x?src=logo.png")),
+        ("Dateiname mit Query im Wert", dict(pfad="/x?f=app.js?v=3")),
+        ("Uhrzeit nackt im Header", dict(header=[("X-Foo", "10:30")])),
+        ("Base64 mit //", dict(methode="POST", body='{"d":"QUJDRA//xyz"}', schreibend=True)),
+        ("lange Ziffernfolge im Query", dict(pfad="/x?ts=" + "9" * 5000)),
+        ("Token wie ein Hostname im Header", dict(header=[("X-Token", JWT_WERT)])),
         ("E-Mail example.invalid", dict(pfad="/x?email=x@example.invalid")),
+        ("URL unter .invalid im Host-Feld", dict(methode="POST", body='{"host":"https://example.invalid/x"}', schreibend=True)),
         ("Origin example.invalid", dict(header=[("Origin", "https://example.invalid")])),
+        ("Origin example.invalid mit Port", dict(header=[("Origin", "https://example.invalid:8443")])),
         ("Referer Zielhost", dict(header=[("Referer", "https://stage.example.com/seite")], host="stage.example.com")),
-        ("Zielhost als Wert", dict(pfad="/x?h=stage.example.com", host="stage.example.com")),
+        ("Zielhost im Host-Feld", dict(pfad="/x?url=stage.example.com", host="stage.example.com")),
         ("Platzhalter vor dem Ersetzen", dict(header=[("X-Api-Key", "<ZUGANG:a.b.de>")],
-                                                  zugaenge=[{"name": "a.b.de", "header_name": "X-Api-Key", "header_wert": WERT}])),
+                                              zugaenge=[{"name": "a.b.de", "header_name": "X-Api-Key", "header_wert": WERT}])),
     ]
     for ort, kw in erlaubt:
         assert pruefen(**kw) is None, ort
+
+    def kaputt(*_):
+        raise RuntimeError("unerwartet")
+    monkeypatch.setattr(staging, "_netzziel", kaputt)
+    assert abgelehnt(pruefen(), "nicht möglich")
 
 
 def test_override_und_methoden_ohne_schreibend():
@@ -100,7 +141,7 @@ def test_override_und_methoden_ohne_schreibend():
     for methode in ("GET", "HEAD", "OPTIONS"):
         assert pruefen(methode=methode) is None, methode
     for kw in (dict(header=[("X-HTTP-Method-Override", "DELETE")]), dict(header=[("x-method-override", "PUT")]), dict(header=[("X-HTTP-Method", "PATCH")]),
-               dict(pfad="/x?_method=DELETE"), dict(pfad="/x?a=1&%5F%5Fmethod=PUT"),
+               dict(header=[("X_HTTP_Method_Override", "DELETE")]), dict(pfad="/x?_METHOD=DELETE"), dict(pfad="/x?a=1&%5F%5Fmethod=PUT"),
                dict(body='{"_method":"DELETE"}'), dict(body="a=1&__method=PUT")):
         assert abgelehnt(pruefen(**kw), "Override"), kw
     assert pruefen(pfad="/x?my_method=1", body='{"my_method":"a"}') is None
@@ -130,7 +171,7 @@ def test_platzhalter_nur_im_eigenen_header():
 def test_verbotene_header_abgelehnt():
     """Spec § 4.8 Nr. 5 (Plan M4). Laufzeitfehler: Der Agent wählt per `Host`, `X-Forwarded-Host`, `Forwarded` & Co. einen anderen virtuellen Host oder Pfad am selben Eingang und umgeht
     damit die Erlaubtliste (auch mit Freigabe `schreibend`); Groß-/Kleinschreibung des Namens ändert daran nichts."""
-    for name in ("Host", "host", "X-Forwarded-Host", "X-Forwarded-For", "Forwarded", "X-Original-URL", "X-Rewrite-URL"):
+    for name in ("Host", "host", "X-Host", "X-Forwarded-Host", "X_Forwarded_Host", "X-Forwarded-Server", "X-Forwarded-For", "Forwarded", "X-Original-URL", "X-Rewrite-URL"):
         assert abgelehnt(pruefen(header=[(name, "admin")]), "Header"), name
         assert abgelehnt(pruefen(header=[(name, "admin")], schreibend=True), "Header"), name
     assert pruefen(header=[("X-Request-Id", "1"), ("Accept", "*/*"), ("Cookie", "a=b")]) is None

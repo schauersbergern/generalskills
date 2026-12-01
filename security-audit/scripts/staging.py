@@ -15,15 +15,20 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
 - `Ablehnung(text)`: `NamedTuple` mit dem festen Text (für `isError` des MCP-Werkzeugs; zählt nicht als Request).
 - `_lesarten(text)`: der Text roh und dekodiert (URL, JSON-Escapes, beides hintereinander, bis zu drei Runden). Aus `pentest_mcp.py` hierher verschoben (Plan N5/M3); Verhalten unverändert.
 
-Netzziel-Erkennung (Spec § 4.9 Nr. 3, Plan M3): Erkennung, keine Sperre des Netzes. Je Lesart zählt als Treffer:
-- eine URL (`<schema>://…`; bei `Origin` und `Referer` nur mit anderem Host als dem Zielhost und nicht unter `.invalid`), eine Authority nach `//` mit Benutzerangabe (`@`) oder einem Netzziel als Host;
-- ein Netzziel als **ganzer Wert** eines Query-Parameters, eines Headers oder eines JSON-Strings (bzw. des Texts eines Nicht-JSON-Bodys und seiner Formularwerte): IPv4 in Punktschreibweise (vierteilig in jeder
-  Zahlenform; kurz nur mit `0x`/Oktal oder loopback-nahem Anfang: `127.1`, `0.1`, `10.0.1`, `192.168.1`), IPv4 hex (`0x7f000001`), IPv6, `host:port` (mit IPv4, FQDN, `localhost`, `app`, `db`, `llm`, `metadata`),
-  ein FQDN-artiger Wert (`[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}`, mindestens zwei Labels, außer mit Dateiendung wie `.js`/`.map`/`.pdf`, außer `example.invalid` und dem Zielhost), eine E-Mail-Adresse außer `@example.invalid`;
-- in Parametern/JSON-Feldern namens `host`, `hostname`, `ip`, `addr`, `address`, `server`, `target`, `domain` zusätzlich jede Dezimal-Ganzzahl bis 2^32 und jeder einstufige Name.
-Keine Treffer: Pfadsegmente und Dateinamen im Pfad, Zahlen (`/users/1001`, `?ts=1733011200`), Dezimalzahlen (`19.99`), Zeitstempel (`10:30`), der Platzhalter vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query,
-`Origin`/`Referer` mit Zielhost oder `.invalid`. Grenzen (gehören in `dynamisch.md`): Ein Netzziel mitten in einem längeren Wert (`a=besuche evil.example.com`) wird nicht erkannt; eine Dezimal-Ganzzahl als
-IP außerhalb von Authority und Host-Feldern ist von einem Zeitstempel nicht zu unterscheiden; Schreibweisen, die die Erkennung nicht kennt, kommen durch. Die echte Grenze ist das fehlende interne Netz des Staging-Ziels.
+Netzziel-Erkennung (Spec § 4.9 Nr. 3, Plan M3, Design-Pass DP1): Erkennung nach Kontext, keine Sperre des Netzes. Geprüft wird jeder **ganze Wert** (Query-/Formularwert, JSON-String, Header-Wert; Name und Wert
+in allen `_lesarten`). Host = Authority ohne Benutzerangabe, Port, Klammern und Punkt am Ende, klein geschrieben; ausgenommen sind der Zielhost und `*.invalid`. Ein Wert ist Treffer, wenn
+- (a) er mit einem Schema beginnt, auf das `/` oder `\\` folgt (auch `http:/x`) oder das ein bekanntes Netzschema ist (`http:x`): jeder Host, auch einstufig oder leer (`file:///`);
+- (b) er eine Authority nach `//` enthält (nicht hinter Buchstabe, Ziffer, `+` oder `/`, damit Base64 kein Treffer ist; `://` zählt mit): jeder Host, auch einstufig (`//app:3000/`, `?u=//localhost/admin`, `//a@b`);
+- (c) er die Form `host[:port][/…|?…|#…]` hat: mit Port oder Pfad jede IPv4-Schreibweise (Punkt, kurz, hex, oktal, Dezimal über 255), IPv6, ein FQDN (außer mit Dateiendung ohne Port) und, nur mit Port, ein
+  einstufiger Name mit Buchstabe am Anfang; **nackt** (ohne Port und Pfad) nur vierteilige Punkt-IPv4 in jeder Zahlenform und IPv6 (`8.8.8.8`, `0300.0250.0.1`, `[::1]`);
+- (d) er in einem Host-Feld steht (Name des Parameters oder JSON-Schlüssels, Groß-/Kleinschreibung und `-`/`_` egal, auch Suffix `_url`/`Url`/`_uri`/`_host`): `HOST_FELDER_STRENG` (host, hostname, ip, addr,
+  server, domain): jeder Host; die übrigen (`HOST_FELDER`: url, uri, link, src, href, callback, webhook, redirect, next, dest, proxy, endpoint, feed, …): ein lokaler Name (`localhost`, `app`, `db`, `llm`,
+  `metadata`), IPv4 in jeder Schreibweise (Dezimal ab 2^24), IPv6, ein FQDN (außer mit Dateiendung);
+- (e) er nur aus E-Mail-Adressen besteht (Liste mit `,`/`;`, `Name <a@b>`), außer `@example.invalid`.
+Keine Treffer: Pfadsegmente und Dateinamen im Pfad, Zahlen, Dezimalzahlen und Datumsangaben (`0.99`, `01.12.2026`, `version=10.0.1`), Zeitstempel (`2026-12-01T10:30`), `sort=created.desc`, `john.doe`, der Platzhalter
+vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung.
+Grenzen (gehören in `dynamisch.md`): ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
+`@` im Pfad (sperrt `/@vite/…`); die echte Grenze ist das fehlende interne Netz des Staging-Ziels.
 """
 from __future__ import annotations
 
@@ -47,27 +52,34 @@ TEXT_OVERRIDE = "Anfrage abgelehnt: Methoden-Override nicht freigegeben"
 TEXT_HEADER = "Anfrage abgelehnt: Header nicht erlaubt"
 TEXT_PLATZHALTER = "Anfrage abgelehnt: Platzhalter nur im Header des eigenen Zugangs"
 TEXT_NETZ = "Anfrage abgelehnt: Netzziel im Request (keine Hosts, IP-Adressen oder URLs)"
+TEXT_FEHLER = "Anfrage abgelehnt: Prüfung nicht möglich"
 
 LESEMETHODEN = ("GET", "HEAD", "OPTIONS")
-VERBOTENE_HEADER = ("host", "x-forwarded-host", "x-forwarded-for", "forwarded", "x-original-url", "x-rewrite-url")     # Spec § 4.8 Nr. 5
+VERBOTENE_HEADER = ("host", "x-host", "x-forwarded-host", "x-forwarded-server", "x-forwarded-for", "forwarded", "x-original-url", "x-rewrite-url")     # Spec § 4.8 Nr. 5, DP1 Nr. 6
 OVERRIDE_HEADER = ("x-http-method-override", "x-http-method", "x-method-override")                                      # Spec § 4.9 Nr. 4
-HOST_FELDER = ("host", "hostname", "ip", "addr", "address", "server", "target", "domain")
+HOST_FELDER_STRENG = ("host", "hostname", "ip", "addr", "server", "domain")
+HOST_FELDER = HOST_FELDER_STRENG + ("url", "uri", "link", "src", "href", "callback", "webhook", "redirect", "redirect_uri", "return_to", "next", "dest", "destination", "proxy", "endpoint", "feed")
 LOKALE_NAMEN = ("localhost", "app", "db", "llm", "metadata")
-KEIN_NETZZIEL = ("example.invalid",)                                                                                  # dazu der Zielhost (`eintrag.host`)
+BEKANNTE_SCHEMATA = ("http", "https", "ftp", "ftps", "sftp", "tftp", "ws", "wss", "file", "gopher", "ldap", "ldaps", "dict")
+KEIN_NETZZIEL = ("example.invalid",)                                                                                  # nur für E-Mail-Adressen; Hosts: Zielhost und `*.invalid`
 DATEIENDUNGEN = frozenset((
-    "js", "mjs", "cjs", "map", "css", "json", "html", "htm", "txt", "xml", "csv", "md", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff", "woff2", "ttf", "eot", "pdf",
-    "yml", "yaml", "log", "ts", "tsx", "jsx", "php", "ini", "conf", "lock"))
+    "js", "mjs", "cjs", "map", "css", "json", "html", "htm", "txt", "xml", "csv", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff", "woff2", "ttf", "eot", "pdf",
+    "yml", "yaml", "log", "ts", "tsx", "jsx", "php", "ini", "conf", "lock", "doc", "docx", "xls", "xlsx", "pptx", "rtf", "mp3", "mp4", "wav"))
+_ZAHL_MAX = 39                                                                                                        # Zeichen je IPv4-Teil; länger ist keine IP (keine `int()`-Umwandlung über der Grenze)
 
 _OVERRIDE_PARAM_RE = re.compile(r"(?<![A-Za-z0-9])_{1,2}method(?![A-Za-z0-9_])", re.I)     # `_method`/`__method` als Name; nicht `my_method`
 _PLATZHALTER_RE = re.compile(r"<ZUGANG:([^<>\r\n]*)>", re.I)
 _PLATZHALTER_ANFANG_RE = re.compile(r"<ZUGANG:", re.I)
-_URL_RE = re.compile(r"(?P<doppelpunkt>:)?[/\\]{2}(?P<auth>[^/\\?#\s\"'<>]*)")             # `://auth` oder `//auth`
+_AUTHORITY_RE = re.compile(r"(?<![A-Za-z0-9+/\\])[/\\]{2,}(?P<auth>[^/\\?#\s\"'<>]*)")        # `//auth`, `://auth` (nicht mitten in Base64)
+_SCHEMA_RE = re.compile(r"(?P<schema>[a-z][a-z0-9+.-]*):(?P<rest>.*)", re.S)
 _FQDN_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}")           # mindestens zwei Labels (auch `evil.com`); die Spec nennt `+` statt `*` (dann nur ab drei Labels)
-_HOST_PORT_RE = re.compile(r"(?P<host>\[[^\]\s]+\]|[^:\s\[\]]+)(?::(?P<port>[0-9]{1,5}))?")
-_EMAIL_RE = re.compile(r"[^@\s]+@(?P<domain>[^@\s]+)")
+_HOST_PORT_RE = re.compile(r"(?P<host>\[[^\]\s]+\]|[^:/?#\s\[\]]+)(?::(?P<port>[0-9]{1,5}))?(?P<rest>[/?#]\S*)?")
+_ADRESSE_RE = re.compile(r"[^@\s<>,;]+@(?P<domain>[^@\s<>,;]+)")
+_ANZEIGE_ADRESSE_RE = re.compile(r"[^<>]*<(?P<adresse>[^<>\s]+)>")
 _ZAHL_TEIL_RE = re.compile(r"0x[0-9a-f]+|[0-9]+")
 _LABEL_RE = re.compile(r"[a-z][a-z0-9-]*")
-_IPV4_MAX = 2 ** 32 - 1
+_FELD_SUFFIX_RE = re.compile(r"(?:^|_)(?:url|uri|host)$")
+_FELD_SUFFIX_CAMEL_RE = re.compile(r"[a-z](?:Url|Uri|Host)$")
 
 
 class Ablehnung(NamedTuple):
@@ -102,31 +114,27 @@ def _lesarten(text: str) -> list[str]:
 
 # ------------------------------------------------------------------------------------ Netzziel-Erkennung
 
-def _zahl(teil: str) -> int | None:
-    """Ein Teil einer IPv4-Schreibweise: `0x7f` (hex), `0177` (oktal, nur Ziffern 0 bis 7), sonst dezimal."""
-    if teil.startswith("0x"):
-        return int(teil, 16)
-    if len(teil) > 1 and teil.startswith("0") and set(teil) <= set("01234567"):
-        return int(teil, 8)
-    return int(teil)
+def _teil(t: str) -> int | None:
+    """Ein Teil einer IPv4-Schreibweise: `0x7f` (hex), `0177` (oktal, nur Ziffern 0 bis 7), sonst dezimal; über `_ZAHL_MAX` Zeichen oder anders aufgebaut `None`."""
+    if len(t) > _ZAHL_MAX or not _ZAHL_TEIL_RE.fullmatch(t):
+        return None
+    if t.startswith("0x"):
+        return int(t, 16)
+    if len(t) > 1 and t.startswith("0") and set(t) <= set("01234567"):
+        return int(t, 8)
+    return int(t)
 
 
-def _ipv4(host: str, streng: bool) -> bool:
-    """Ist `host` eine IPv4-Adresse in einer der Schreibweisen von `inet_aton`? Vierteilig in jeder Zahlenform; ein Teil nur hex, oder (`streng`: Authority und Host-Felder) auch dezimal; zwei und drei
-    Teile (`127.1`) nur mit Hex-/Oktalteil oder loopback-nahem Anfang (sonst wären `19.99` und `1.2.3` Treffer)."""
+def _ipv4(host: str) -> list | None:
+    """Die Werte der Teile, wenn `host` eine IPv4-Adresse in einer Schreibweise von `inet_aton` ist (1 bis 4 Teile, hex/oktal/dezimal, Wertgrenzen je Teilezahl), sonst `None`."""
     teile = host.split(".")
-    if not (1 <= len(teile) <= 4 and all(_ZAHL_TEIL_RE.fullmatch(t) for t in teile)):
-        return False
-    werte = [_zahl(t) for t in teile]
-    grenzen = {1: (_IPV4_MAX,), 2: (255, 2 ** 24 - 1), 3: (255, 255, 65535), 4: (255, 255, 255, 255)}[len(teile)]
-    if any(w > g for w, g in zip(werte, grenzen)):
-        return False
-    kodiert = any(t.startswith("0x") or (len(t) > 1 and t.startswith("0")) for t in teile)
-    if len(teile) == 1:
-        return teile[0].startswith("0x") or streng
-    if len(teile) == 4 or kodiert:
-        return True
-    return werte[0] in ((0, 127) if len(teile) == 2 else (0, 10, 127, 169, 172, 192))
+    if not 1 <= len(teile) <= 4:
+        return None
+    werte = [_teil(t) for t in teile]
+    grenzen = {1: (2 ** 32 - 1,), 2: (255, 2 ** 24 - 1), 3: (255, 255, 65535), 4: (255, 255, 255, 255)}[len(teile)]
+    if None in werte or any(w > g for w, g in zip(werte, grenzen)):
+        return None
+    return werte
 
 
 def _ipv6(text: str) -> bool:
@@ -137,49 +145,98 @@ def _ipv6(text: str) -> bool:
     return True
 
 
-def _fremder_host(host: str, host_ok: tuple, streng: bool = False) -> bool:
-    """Ein Host, der nicht der Zielhost ist: IPv4, IPv6, FQDN-artiger Name ohne Dateiendung; `streng` zusätzlich Dezimal-Ganzzahl und einstufiger Name."""
-    if host in host_ok:
-        return False
-    if _ipv6(host) or _ipv4(host, streng):
-        return True
-    if _FQDN_RE.fullmatch(host) and host.rsplit(".", 1)[1] not in DATEIENDUNGEN:
-        return True
-    return streng and bool(_LABEL_RE.fullmatch(host))
+def _ausgenommen(host: str, host_ok: tuple) -> bool:
+    return host in host_ok or host == "invalid" or host.endswith(".invalid")
 
 
-def _ganzer_wert(wert: str, host_ok: tuple, feld: str) -> bool:
-    """Ist der ganze Wert ein Netzziel (Moduldoku)? `feld` ist der Name des Parameters oder JSON-Felds (leer, wenn es keinen gibt)."""
-    w = wert.strip().lower()
-    if not w:
+def _authority_host(text: str) -> str:
+    """Der Host am Anfang von `text` (nach Schema und Schrägstrichen): Authority bis `/`, `\\`, `?`, `#` oder Leerraum, ohne Benutzerangabe, Klammern, Port und Punkt am Ende, klein."""
+    auth = re.split(r"[/\\?#\s]", text.lstrip("/\\"), maxsplit=1)[0].rsplit("@", 1)[-1]
+    host = auth[1:auth.find("]")] if auth.startswith("[") and "]" in auth else re.sub(r":[0-9]*$", "", auth)
+    return host.lower().rstrip(".")
+
+
+def _adressen_treffer(w: str) -> bool:
+    """(e): der Wert besteht nur aus E-Mail-Adressen (auch `Name <a@b>`, Liste mit `,`/`;`), und eine davon hat eine andere Domain als `example.invalid`."""
+    domains = []
+    for teil in re.split(r"[,;]", w):
+        teil = teil.strip()
+        anzeige = _ANZEIGE_ADRESSE_RE.fullmatch(teil)
+        m = _ADRESSE_RE.fullmatch(anzeige.group("adresse") if anzeige else teil)
+        if not m:
+            return False
+        domains.append(m.group("domain"))
+    return any(d not in KEIN_NETZZIEL for d in domains)
+
+
+def _host_feld(name: str) -> tuple:
+    """`(ist Host-Feld, streng)`: Name aus `HOST_FELDER` (egal ob `-` oder `_`) oder mit Suffix `_url`/`Url`/`_uri`/`_host`; streng nur für `HOST_FELDER_STRENG` und `_host`."""
+    klein = name.strip().lower().replace("-", "_")
+    host_suffix = bool(re.search(r"(?:^|_)host$", klein)) or bool(re.search(r"[a-z]Host$", name.strip()))
+    suffix = bool(_FELD_SUFFIX_RE.search(klein) or _FELD_SUFFIX_CAMEL_RE.search(name.strip()))
+    return klein in HOST_FELDER or suffix, klein in HOST_FELDER_STRENG or host_suffix
+
+
+def _feld_treffer(w: str, host_ok: tuple, streng: bool) -> bool:
+    """(d): der Wert in einem Host-Feld (Moduldoku); ein Wert mit Leerraum oder ein Pfad mit nur einem `/` am Anfang ist kein Host."""
+    if re.search(r"\s", w) or (w.startswith("/") and not w.startswith("//")):
         return False
-    if feld.strip().lower() in HOST_FELDER:
-        return w not in host_ok and (_fremder_host(w, host_ok, True) or _ganzer_wert(w, host_ok, ""))
-    email = _EMAIL_RE.fullmatch(w)
-    if email:
-        return email.group("domain") not in KEIN_NETZZIEL
+    host = _authority_host(w)
+    if not host or _ausgenommen(host, host_ok):
+        return False
+    if streng or host in LOKALE_NAMEN or _ipv6(host):
+        return True
+    ip = _ipv4(host)
+    if ip is not None:
+        return len(ip) > 1 or ip[0] >= 2 ** 24 or host.startswith("0x")
+    return bool(_FQDN_RE.fullmatch(host)) and host.rsplit(".", 1)[1] not in DATEIENDUNGEN
+
+
+def _form_treffer(w: str, host_ok: tuple) -> bool:
+    """(c): `host[:port][/…|?…|#…]`; nackt nur vierteilige Punkt-IPv4 und IPv6, mit Port oder Pfad mehr (Moduldoku)."""
     if _ipv6(w):
         return True
     m = _HOST_PORT_RE.fullmatch(w)
     if not m:
         return False
-    host, port = m.group("host"), m.group("port")
-    if port is not None and host in LOKALE_NAMEN:
+    host, port, rest = m.group("host").lower().rstrip("."), m.group("port"), m.group("rest")
+    if _ausgenommen(host, host_ok):
+        return False
+    ip = _ipv4(host)
+    if port is None and not rest:
+        return ip is not None and len(host.split(".")) == 4
+    if host.startswith("["):
+        return _ipv6(host)
+    if ip is not None:
+        return len(ip) > 1 or ip[0] > 255 or host.startswith("0x")
+    if _FQDN_RE.fullmatch(host):
+        return port is not None or host.rsplit(".", 1)[1] not in DATEIENDUNGEN
+    return port is not None and bool(_LABEL_RE.fullmatch(host))
+
+
+def _wert_treffer(wert: str, feld: str, host_ok: tuple) -> bool:
+    """Ist der ganze Wert (in dieser Lesart) ein Netzziel? Reihenfolge: (e) Adressen, (b) Authority, (a) Schema, danach (d) Host-Feld und (c) Form; hatte der Wert eine URL, nur deren Host zählt."""
+    w = wert.strip().lower()
+    if not w:
+        return False
+    if _adressen_treffer(w):
         return True
-    return _fremder_host(host, host_ok)
-
-
-def _authority_treffer(lesart: str, host_ok: tuple, ausnahme: bool) -> bool:
-    """URL (`://`) oder Authority nach `//` mit `@` oder Netzziel als Host. `ausnahme` (Origin/Referer): eine URL mit dem Zielhost oder einem Host unter `.invalid` ist keine."""
-    for m in _URL_RE.finditer(lesart):
-        auth = m.group("auth")
-        host_teil = auth.rsplit("@", 1)[-1]
-        host = (host_teil[:host_teil.find("]") + 1] if host_teil.startswith("[") else host_teil.rsplit(":", 1)[0] if re.search(r":[0-9]*$", host_teil) else host_teil).lower()
-        if ausnahme and "@" not in auth and (host in host_ok or host.endswith(".invalid")):
-            continue
-        if m.group("doppelpunkt") or "@" in auth or (auth and (_fremder_host(host, host_ok) or _ipv4(host, True))):
+    hat_url = False
+    for m in _AUTHORITY_RE.finditer(w):
+        hat_url = True
+        host = _authority_host(m.group("auth"))
+        if host and not _ausgenommen(host, host_ok):
             return True
-    return False
+    schema = _SCHEMA_RE.match(w)
+    if schema and (schema.group("rest").startswith(("/", "\\")) or (schema.group("schema") in BEKANNTE_SCHEMATA and schema.group("rest"))):
+        hat_url = True
+        host = _authority_host(schema.group("rest"))
+        if not _ausgenommen(host, host_ok):
+            return True
+    if hat_url:
+        return False
+    ist_feld, streng = _host_feld(feld)
+    return (ist_feld and _feld_treffer(w, host_ok, streng)) or _form_treffer(w, host_ok)
 
 
 def _query_paare(query: str):
@@ -217,23 +274,15 @@ def _body_paare(body: str):
 def _paare_treffer(paare, host_ok: tuple) -> bool:
     for name, wert in paare:
         for n in _lesarten(name):
-            if any(_ganzer_wert(w, host_ok, n) for w in _lesarten(wert)):
+            if any(_wert_treffer(w, n, host_ok) for w in _lesarten(wert)):
                 return True
     return False
 
 
 def _netzziel(pfad: str, header: list, body: str, host: str) -> bool:
-    host_ok = (host.lower(),) + KEIN_NETZZIEL
+    host_ok = (host.lower(),)
     query = pfad.partition("?")[2].partition("#")[0]
-    if _paare_treffer(_query_paare(query), host_ok) or any(_authority_treffer(l, host_ok, False) for l in _lesarten(pfad)):
-        return True
-    for name, wert in header:
-        ausnahme = name.strip().lower() in ("origin", "referer")
-        if _paare_treffer([("", wert)], host_ok) or any(_authority_treffer(l, host_ok, ausnahme) for l in _lesarten(wert)):
-            return True
-    if body and (_paare_treffer(_body_paare(body), host_ok) or any(_authority_treffer(l, host_ok, False) for l in _lesarten(body))):
-        return True
-    return False
+    return _paare_treffer(_query_paare(query), host_ok) or _paare_treffer(header, host_ok) or (bool(body) and _paare_treffer(_body_paare(body), host_ok))
 
 
 # ------------------------------------------------------------------------------------ übrige Prüfungen
@@ -264,8 +313,15 @@ def _platzhalter_header_ungueltig(header: list, eintrag) -> bool:
 
 
 def anfrage_pruefen(methode: str, pfad: str, header: list, body: str, eintrag) -> Ablehnung | None:
-    """Die Anfrage gegen die Regeln der Moduldoku prüfen: `None` (erlaubt) oder die erste `Ablehnung`. Die Werte werden nie verändert."""
-    namen = [n.strip().lower() for n, _ in header]
+    """Die Anfrage gegen die Regeln der Moduldoku prüfen: `None` (erlaubt) oder die erste `Ablehnung`. Die Werte werden nie verändert. Jede unerwartete Ausnahme ist eine Ablehnung (fail-closed)."""
+    try:
+        return _anfrage_pruefen(methode, pfad, header, body, eintrag)
+    except Exception:
+        return Ablehnung(TEXT_FEHLER)
+
+
+def _anfrage_pruefen(methode: str, pfad: str, header: list, body: str, eintrag) -> Ablehnung | None:
+    namen = [n.strip().lower().replace("_", "-") for n, _ in header]
     if not eintrag.schreibend and methode not in LESEMETHODEN:
         return Ablehnung(TEXT_METHODE)
     if any(n in VERBOTENE_HEADER for n in namen):
