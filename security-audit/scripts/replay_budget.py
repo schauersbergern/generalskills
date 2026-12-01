@@ -5,7 +5,9 @@ Ein Buch je Lauf im Ordner `<zustand>/dynamisch/`: `tokens.json` (`{"replay": n,
 Ausgabe, Cache-Schreiben; ohne Cache-Lesen), getrennt nach Teil: `replay` bucht der Replay-Runner, `agent` TF2. Mehrere Prozesse
 schreiben dasselbe Buch; jeder Zugriff (Buchen wie Lesen) läuft deshalb unter einer exklusiven Sperre (`fcntl.flock` auf `tokens.lock`,
 einer eigenen Datei, die nie ersetzt wird: die Sperre bliebe an einer ersetzten `tokens.json` am alten Inode hängen). Wer die Sperre
-nicht bekommt, wartet; jeder Halter hält sie nur für ein Lesen und Ersetzen. `tokens.json` wird atomar ersetzt (Temp-Datei im selben Ordner,
+nicht bekommt, wartet (nicht blockierend in Schritten von 5 ms, damit ein Signal-Handler sofort unterbricht); jeder Halter hält sie nur
+für ein Lesen und Ersetzen. Nach `SPERR_FRIST` (30 s) gibt der Wartende auf: `BudgetFehler`, das Buch bleibt unverändert (ein Halter, der
+sie nie freigibt, etwa ein angehaltener Prozess, ließe den Runner sonst ohne Frist im Buchen hängen). `tokens.json` wird atomar ersetzt (Temp-Datei im selben Ordner,
 `fsync`, `os.replace`, 0600): Ein Leser sieht nie eine halbe Datei. Fehlt `tokens.json`, steht jeder Teil auf 0.
 
 - `Budget(ordner, teil)`: `teil` ist `replay` oder `agent`. Der Ordner wird bei Bedarf angelegt (eine Ebene, 0700; der Elternordner muss
@@ -17,8 +19,8 @@ nicht bekommt, wartet; jeder Halter hält sie nur für ein Lesen und Ersetzen. `
 - `rest()`: Token, die dem eigenen Teil noch bleiben, `min(Teilgrenze - Teil, Gesamtgrenze - Summe)`, nie negativ.
 - `stand()`: `{"replay": n, "agent": m}`.
 
-Fehler: `BudgetFehler` bei unbrauchbarem Buch (kein JSON-Objekt, Wert kein int >= 0, größer als 4 KiB, kein reguläres File) und bei
-ungültigem Aufruf (unbekannter Teil, `delta` kein int oder negativ; ein Buch wird in beiden Fällen nicht verändert, nie als 0 gelesen und
+Fehler: `BudgetFehler` bei unbrauchbarem Buch (kein JSON-Objekt, Wert kein int >= 0, größer als 4 KiB, kein reguläres File), bei einer
+Sperre, die länger als `SPERR_FRIST` gehalten wird, und bei ungültigem Aufruf (unbekannter Teil, `delta` kein int oder negativ; ein Buch wird in beiden Fällen nicht verändert, nie als 0 gelesen und
 überschrieben). Dateifehler (Platte, Rechte) bleiben `OSError`. Die Meldungen nennen nie Dateiinhalte.
 """
 from __future__ import annotations
@@ -29,10 +31,13 @@ import json
 import os
 import stat
 import tempfile
+import time
 
 TOKENS_DATEI = "tokens.json"
 SPERR_DATEI = "tokens.lock"
 DATEI_MAX = 4096                        # größere Bücher gelten als unbrauchbar
+SPERR_FRIST = 30.0                      # Sekunden, die ein Zugriff auf die Sperre wartet (monotone Uhr)
+SPERR_ABSTAND = 0.005                   # Sekunden zwischen zwei Versuchen, die Sperre zu nehmen
 TEILE = ("replay", "agent")
 GESAMT_STANDARD = 2_000_000
 REPLAY_STANDARD = 500_000
@@ -90,15 +95,23 @@ class Budget:
 
     @contextlib.contextmanager
     def _gesperrt(self):
-        """Exklusive Sperre auf `tokens.lock` (wartet, bis sie frei ist); der Deskriptor wird je Zugriff neu geöffnet, damit sich auch zwei
-        Threads eines Prozesses ausschließen (flock hängt am offenen Deskriptor)."""
+        """Exklusive Sperre auf `tokens.lock` (wartet höchstens `SPERR_FRIST`, sonst `BudgetFehler`); der Deskriptor wird je Zugriff neu geöffnet, damit
+        sich auch zwei Threads eines Prozesses ausschließen (flock hängt am offenen Deskriptor)."""
         try:
             os.mkdir(self.ordner, 0o700)
         except FileExistsError:
             pass
         fd = os.open(os.path.join(self.ordner, SPERR_DATEI), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            ende = time.monotonic() + SPERR_FRIST
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= ende:
+                        raise BudgetFehler("tokens.lock blieb länger als 30 s gesperrt") from None
+                    time.sleep(SPERR_ABSTAND)
             yield
         finally:
             os.close(fd)

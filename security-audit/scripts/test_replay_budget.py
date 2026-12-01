@@ -8,6 +8,7 @@ Popen-Objekt (`kill` im Teardown); nie eine PID aus einer Datei, nie eine Gruppe
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -140,6 +141,40 @@ def test_buchen_wartet_auf_gehaltene_sperre(tmp_path, kinder):
     assert kinder.enden_mit_null() == [0, 0, 0], kinder.fehlerausgabe()
     assert sorted(_vermerke(marker, "gebucht")) == [0, 1, 2]
     assert replay_budget.Budget(str(ordner), "replay").stand() == {"replay": 300, "agent": 0}
+
+
+@pytest.fixture
+def wecker():
+    """Ein Test, der ohne Frist an der Sperre hängt, endet nach 60 s mit einer Ausnahme (nur der eigene Prozess, kein Kindprozess)."""
+    def melden(signum, frame):
+        raise AssertionError("Test hängt an der Sperre (keine Frist)")
+    alt = signal.signal(signal.SIGALRM, melden)
+    signal.alarm(60)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, alt)
+
+
+def test_sperre_gibt_nach_frist_auf(tmp_path, monkeypatch, wecker):
+    """Härtung TF1 Frage 1: Hält ein Prozess `tokens.lock` ohne Ende (angehalten, hängt am Dateisystem), blockierte `buchen` den Runner für immer: Er fragt dann weder
+    `abbrechen()` (Versuchsfrist, Gesamtbudget, Herzschlag) noch kommt `warten` je über Exit 5 hinaus, und die Hauptsession wartet ohne Obergrenze. Nach `SPERR_FRIST`
+    wirft jeder Zugriff `BudgetFehler` (der Runner endet mit `runner-abgebrochen`, `starten` mit Exit 1); das Buch bleibt unverändert, und danach arbeitet es normal."""
+    ordner = tmp_path / "dynamisch"
+    ordner.mkdir()
+    monkeypatch.setattr(replay_budget, "SPERR_FRIST", 0.3)
+    buch = replay_budget.Budget(str(ordner), "replay")
+    sperre = os.open(ordner / "tokens.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(sperre, fcntl.LOCK_EX)
+    try:
+        for aufruf in (lambda: buch.buchen(5), buch.rest, buch.stand):
+            beginn = time.monotonic()
+            with pytest.raises(replay_budget.BudgetFehler):
+                aufruf()
+            assert 0.2 <= time.monotonic() - beginn < 10
+        assert not (ordner / "tokens.json").exists()
+    finally:
+        os.close(sperre)
+    assert buch.buchen(5) is True and buch.stand() == {"replay": 5, "agent": 0}
 
 
 def test_parallele_buchungen_ergeben_exakte_summe(tmp_path, kinder):
