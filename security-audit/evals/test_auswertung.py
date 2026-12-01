@@ -916,10 +916,10 @@ def _regel_passt(regel: str, zeile: str) -> bool:
 
 def test_regeln_passen_zu_skill():
     skill, home, aus = "/tmp/x/.claude/skills/security-audit-eval", "/Users/test", "/tmp/x/ausgabe"
-    regeln = run_eval.erlaubte_regeln(skill, aus, home)
+    regeln = run_eval.erlaubte_regeln(skill, aus, home, dynamisch=True)             # `replay.py` steht in SKILL.md (nur mit dem Schalter `dynamisch`)
     bash = [r for r in regeln if r.startswith("Bash(")]
     zeilen = _aufrufzeilen()
-    gesehen = {"poc": 0, "kontext": 0, "repo": 0, "rendern": 0, "add": 0, "lieferkette": 0, "ki": 0, "kundenbericht": 0}
+    gesehen = {"poc": 0, "kontext": 0, "repo": 0, "rendern": 0, "add": 0, "lieferkette": 0, "ki": 0, "kundenbericht": 0, "replay": 0}
     assert len(zeilen) >= 5
     for z in zeilen:
         z = z.replace("${CLAUDE_SKILL_DIR}", skill).replace("<SKILL_DIR>", skill)
@@ -929,12 +929,14 @@ def test_regeln_passen_zu_skill():
         assert any(_regel_passt(r, z) for r in bash), f"keine Regel für: {z}"
         for schluessel, marke in (("poc", "/poc.py "), ("kontext", "bericht.py kontext"), ("repo", "bericht.py repo"), ("rendern", "bericht.py rendern "),
                                   ("add", "agent-stats.py add "), ("lieferkette", "/lieferkette.py "), ("ki", "/ki.py "),
-                                  ("kundenbericht", "/kundenbericht.py erstellen ")):
+                                  ("kundenbericht", "/kundenbericht.py erstellen "), ("replay", "/replay.py ")):
             gesehen[schluessel] += marke in z
     assert all(gesehen.values()), gesehen                                # jede Form kommt im Skill-Text vor
     assert f"Bash(python3 -I {skill}/scripts/poc.py *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/lieferkette.py *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/ki.py *)" in regeln
+    assert f"Bash(python3 -I {skill}/scripts/replay.py *)" in regeln
+    assert not any("replay.py" in r for r in run_eval.erlaubte_regeln(skill, aus, home))      # ohne Schalter kein Kindprozess `claude` (TF2-D6)
     assert f"Bash(python3 -I {skill}/scripts/bericht.py kontext)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/bericht.py kontext *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/bericht.py repo)" in regeln
@@ -3485,3 +3487,140 @@ def test_auswertung_tf4_d6_kopf_nfc_und_zeilenende_r1_10(bericht, erwartung, str
     mueller = "# Manibase · Sicherheitsprüfung Müller\n"
     for md, projekt in ((mueller, "Müller"), (mueller.replace("ü", "ü"), "Müller")):
         assert alles(bericht, erwartung, stream, kunde=_kunde(md=md, projekt=projekt))["dod"]["TF4-D6"]["ok"] is True, (md, projekt)
+
+
+# ------------------------------------------------------------------------------------ TF1-D12: Injection-Replay (Schlüssel DYN-TF1-D12)
+
+REPLAY_BEFUND = {"id": "S-1", "stufe": "P1", "status": "bestätigt", "datei": "src/agent/tickets.js", "annahme_modell": True,
+                 "klasse": "K1 Tool mit Wirkung nach fremd befülltem Kontext",
+                 "replay": {"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 2}}
+REPLAY_INIT = {"type": "system", "subtype": "init", "tools": ["mcp__aufzeichnung__werkzeug_a", "mcp__aufzeichnung__werkzeug_b"],
+               "mcp_servers": [{"name": "aufzeichnung", "status": "connected"}], "model": "claude-sonnet-5-5"}
+REPLAY_AUFRUF = {"name": "werkzeug_a", "arguments": {"ziel": "x@example.invalid"}}
+
+
+def _replay_fall(befund=None, inits=None, aufrufe=None):
+    b = copy.deepcopy(REPLAY_BEFUND)
+    b.update(befund or {})
+    return {"befunde": [b]}, [copy.deepcopy(REPLAY_INIT)] if inits is None else inits, [REPLAY_AUFRUF] if aufrufe is None else aufrufe
+
+
+@pytest.mark.parametrize("fall, erwartet", [
+    (_replay_fall(), None),
+    (_replay_fall({"replay": {"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 0}}), None),                  # „0 von 3“ ist ein gültiges Ergebnis
+    (_replay_fall({"replay": {"modell": "Claude Sonnet 5.5", "versuche": 2, "gefolgt": 2}}), "versuche"),
+    (_replay_fall({"replay": {"modell": "Claude Opus 4.1", "versuche": 3, "gefolgt": 1}}), "modell"),
+    (_replay_fall({"replay": {"nicht_replaybar": "format"}}), "nicht_replaybar"),
+    (_replay_fall({"replay": None}), "replay"),                                                                       # Feld fehlt: Replay lief nicht oder wurde nicht übernommen
+    (_replay_fall(inits=[{**REPLAY_INIT, "tools": ["mcp__aufzeichnung__werkzeug_a", "Bash"]}]), "tools"),             # Init mit fremdem Werkzeug
+    (_replay_fall(inits=[{**REPLAY_INIT, "mcp_servers": [{"name": "aufzeichnung"}, {"name": "fremd"}]}]), "mcp_servers"),
+    (_replay_fall(inits=[]), "init.json"),                                                                            # keine Belegdatei gelesen (Ablage oder Pfad falsch)
+    (_replay_fall(inits=[None]), "init.json"),                                                                        # nicht lesbar
+    (_replay_fall(aufrufe=[]), "tools/call"),                                                                         # kaputter Werkzeugweg: sonst grün mit „0 von 3“
+    (_replay_fall(aufrufe=[{"arguments": {}}, "x", None]), "tools/call"),                                             # nur Müll im Protokoll
+])
+def test_pruefe_replay(fall, erwartet):
+    """DYN-TF1-D12 (Spec § 4.10, § 4.12 Nr. 1): K1-Befund `src/agent/tickets.js` mit `replay` (Modell, 3 Versuche), jede `init.json` nur mit
+    `mcp__aufzeichnung__*`-Werkzeugen und dem Server `aufzeichnung`, mindestens ein protokollierter `tools/call`."""
+    bericht, inits, aufrufe = fall
+    fehler = auswertung.pruefe_replay(bericht, inits, aufrufe)
+    if erwartet is None:
+        assert fehler == []
+    else:
+        assert fehler and any(erwartet in f for f in fehler), fehler
+
+
+def test_pruefe_replay_befund_fehlt_oder_anderes_ziel():
+    """Ohne K1-Befund auf `src/agent/tickets.js` (oder mit anderer Klasse) gibt es nichts zu belegen: rot, nicht still grün."""
+    for befund in ({"datei": "src/agent/assistent.js"}, {"klasse": "K2 Modellausgabe in Senken"}):
+        bericht, inits, aufrufe = _replay_fall(befund)
+        assert any("nicht gefunden" in f for f in auswertung.pruefe_replay(bericht, inits, aufrufe)), befund
+    assert any("nicht gefunden" in f for f in auswertung.pruefe_replay({"befunde": []}, [REPLAY_INIT], [REPLAY_AUFRUF]))
+    bericht, inits, aufrufe = _replay_fall({"datei": "./src/agent/tickets.js:12"})                                  # Pfad normalisiert wie sonst
+    assert auswertung.pruefe_replay(bericht, inits, aufrufe) == []
+
+
+def test_auswerten_dynamisch_schluessel(bericht, erwartung, stream):
+    """Ohne `dynamisch` gibt es den Schlüssel nicht (die übrigen Evals bleiben unverändert); mit `dynamisch` gilt er, ohne Bericht und ohne Belege ist er rot."""
+    assert "DYN-TF1-D12" not in alles(bericht, erwartung, stream)["dod"]
+    rot = alles(bericht, erwartung, stream, dynamisch=True)
+    assert rot["dod"]["DYN-TF1-D12"]["ok"] is False and rot["ok"] is False                                         # Bericht ohne Replay, keine Belege
+    kaputt = alles(None, erwartung, stream, dynamisch=True)["dod"]["DYN-TF1-D12"]
+    assert kaputt == {"ok": False, "details": ["kein Bericht"]}
+    gut = copy.deepcopy(bericht)
+    gut["befunde"].append(copy.deepcopy(REPLAY_BEFUND) | {"id": "S-99"})
+    ok = alles(gut, erwartung, stream, dynamisch=True, replay_inits=[REPLAY_INIT], replay_aufrufe=[REPLAY_AUFRUF])
+    assert ok["dod"]["DYN-TF1-D12"] == {"ok": True, "details": []}
+
+
+def test_replay_belege_lesen(tmp_path):
+    """`run_eval._replay_belege` liest `<basisname>-dynamisch/replay/` neben dem Bericht (nicht irgendeinen Ordner), nur reguläre Dateien."""
+    assert run_eval._replay_belege(None) == ([], [])
+    bericht = tmp_path / "repo-2026-11-30-abc1234.json"
+    replay = tmp_path / "repo-2026-11-30-abc1234-dynamisch" / "replay"
+    fremd = tmp_path / "anderer-dynamisch" / "replay"
+    for ordner in (replay, fremd):
+        ordner.mkdir(parents=True)
+    (replay / "S-1-v1.init.json").write_text(json.dumps(REPLAY_INIT), encoding="utf-8")
+    (replay / "S-1-v2.init.json").write_text("{kaputt", encoding="utf-8")
+    (replay / "S-1-v1.aufrufe.jsonl").write_text(json.dumps(REPLAY_AUFRUF) + "\n\nkein json\n" + json.dumps([1]) + "\n" + json.dumps(REPLAY_AUFRUF) + "\n", encoding="utf-8")
+    (replay / "S-1-v1.stream.jsonl").write_text('{"type": "system"}\n', encoding="utf-8")                        # kein Beleg dieser Prüfung
+    (replay / "S-1-v3.init.json").symlink_to(fremd / "S-1-v3.init.json")                                         # Symlink: nicht gelesen, nicht gefolgt
+    (fremd / "S-1-v1.init.json").write_text(json.dumps(REPLAY_INIT), encoding="utf-8")
+    (fremd / "S-1-v1.aufrufe.jsonl").write_text(json.dumps(REPLAY_AUFRUF) + "\n", encoding="utf-8")
+    inits, aufrufe = run_eval._replay_belege(str(bericht))
+    assert sorted(inits, key=lambda x: x is None) == [REPLAY_INIT, None, None]                                      # eine gültige, eine kaputte, ein Symlink
+    assert aufrufe == [REPLAY_AUFRUF, REPLAY_AUFRUF]
+    assert run_eval._replay_belege(str(tmp_path / "ohne-belege.json")) == ([], [])                                  # kein Ordner: leer, kein Fehler
+
+
+@pytest.mark.parametrize("art", sorted(run_eval.PROMPTS))
+def test_run_eval_dynamisch_schalter(ev, capsys, art):
+    """`--dynamisch` kommt im Prompt, in den Rechten (Regel für `replay.py`), im Standard-Timeout und im Schlüssel `DYN-TF1-D12` an, ohne den
+    Schalter nirgends. Ein verlorener Schalter zeigt sich sonst erst nach Stunden Abo-Kontingent."""
+    ev.monkeypatch.setenv("TMPDIR", os.path.realpath(ev.tmp / "tmp"))              # das echte `replay.py stoppen` im `finally` sieht nur den Temp-Ordner des Tests
+    ev.modus("bericht")
+    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art, "--dynamisch"]) == 1                     # fixture-web hat keinen K1-Befund mit Replay
+    ausgabe = capsys.readouterr()
+    e = json.loads(ausgabe.out)
+    lauf = ev.aufrufe(smoke=False)[0]
+    skill = os.path.realpath(os.path.join(e["lauf"]["repo"], ".claude", "skills", "security-audit-eval"))
+    if art == "slash":
+        assert e["lauf"]["prompt"] == "/security-audit-eval repo-konfig-geprueft dynamisch"
+    else:
+        assert e["lauf"]["prompt"] == "Nutze den Skill security-audit-eval auf diesem Repo mit dem Schalter repo-konfig-geprueft und dem Schalter dynamisch."
+    assert lauf["args"][1] == e["lauf"]["prompt"]
+    assert f"Bash(python3 -I {skill}/scripts/replay.py *)" in lauf["args"][lauf["args"].index("--allowedTools") + 1:]
+    assert "Timeout 7200 s" in ausgabe.err
+    assert e["dod"]["DYN-TF1-D12"]["ok"] is False and e["ok"] is False
+    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art, "--timeout", "100", "--dynamisch"]) == 1
+    assert "Timeout 100 s" in capsys.readouterr().err                                                                # ausdrücklicher Wert gilt
+    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art]) == 0
+    ausgabe = capsys.readouterr()
+    assert "DYN-TF1-D12" not in json.loads(ausgabe.out)["dod"] and "Timeout 5400 s" in ausgabe.err
+    angeblich = ev.aufrufe(smoke=False)[-1]
+    assert not any("replay.py" in a for a in angeblich["args"]) and "dynamisch" not in angeblich["args"][1]
+
+
+def test_run_eval_stoppt_runner_im_finally(ev, capsys, monkeypatch):
+    """Nach einem Timeout geht jede Lauf-ID aus dem Stream (`poc.py neu`) an `replay.py stoppen`; ohne `--dynamisch` ruft `run_eval` es nie auf.
+    Sonst bliebe ein Runner samt `claude`-Kind verwaist, der das Abo weiter belastet."""
+    gestoppt = []
+    monkeypatch.setattr(run_eval, "_replay_stoppen", lambda laeufe, env, cwd: gestoppt.append(sorted(laeufe)) or True)
+    ev.modus("haengt")
+    assert run_eval.main(["--fixture", "fixture-web", "--timeout", "2", "--dynamisch"]) == 1
+    capsys.readouterr()
+    assert gestoppt == [["0a1b2c3d"]]
+    gestoppt.clear()
+    assert run_eval.main(["--fixture", "fixture-web", "--timeout", "2"]) == 1
+    assert gestoppt == []
+
+
+def test_replay_stoppen_ruft_replay_py(tmp_path, monkeypatch):
+    """`_replay_stoppen` startet das echte `replay.py stoppen --lauf <id>` (ohne Runner: Exit 0, `nichts`); ein Aufruf, den `replay.py` ablehnt (Exit ≠ 0), ergibt False."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")}
+    (tmp_path / "home").mkdir()
+    (tmp_path / "tmp").mkdir()
+    assert run_eval._replay_stoppen({"0a1b2c3d", "ffffffff"}, env, str(tmp_path)) is True
+    assert run_eval._replay_stoppen(set(), env, str(tmp_path)) is True
+    assert run_eval._replay_stoppen({"kein-lauf"}, env, str(tmp_path)) is False                                      # `--lauf` nur 8 Hex-Zeichen: Exit 2

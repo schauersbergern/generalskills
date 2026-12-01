@@ -367,6 +367,10 @@ SECURITY_AUDIT_PDF=1 python3 -m pytest security-audit/scripts/test_kundenbericht
 # TF2-Evals einzeln: Lieferkette/Secrets, Regression, Lauf ohne Werkzeuge
 SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-deps
 SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-web --ohne-lockfile --ohne gitleaks,osv-scanner,docker --erwartung expected/fixture-web-ohne.json
+# TF1-Eval mit Injection-Replay (Schalter dynamisch): braucht die angemeldete `claude`-CLI mit Abo, denn dann laufen drei Replays je K1-, K2- und K4-Befund
+# gegen Claude Sonnet 5.5 (zusaetzlich Token des Abos, Standard-Timeout 7200 s); nur mit fixture-ki, Pruefung DYN-TF1-D12 (Befund src/agent/tickets.js mit
+# `replay`, Init-Belege nur mit dem Aufzeichnungs-Server, mindestens ein protokollierter Werkzeugaufruf); zuletzt beendet run_eval.py einen uebrig gebliebenen Runner
+SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-ki --dynamisch
 ```
 
 `SECURITY_AUDIT_SDK_NODE` muss auf die echte Node-Binaerdatei zeigen, nicht auf einen Versions-Manager-Shim (nvm, volta,

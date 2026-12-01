@@ -44,10 +44,10 @@ class BudgetFehler(Exception):
     """Unbrauchbares Buch oder ungültiger Aufruf; die Meldung nennt nie Dateiinhalte."""
 
 
-def _nur_verkuerzt(variable: str, standard: int) -> int:
+def _nur_verkuerzt(umgebungsvariable: str, standard: int) -> int:
     """`standard`, über die Umgebungsvariable nur verkürzbar (nie verlängerbar; ungültig, 0 und negativ gelten nicht)."""
     try:
-        wert = int(os.environ.get(variable, ""))
+        wert = int(os.environ.get(umgebungsvariable, ""))
     except ValueError:
         return standard
     return wert if 0 < wert < standard else standard

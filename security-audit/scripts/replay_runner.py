@@ -78,10 +78,10 @@ LAUF_ENDE = {
 }
 
 
-def _nur_verkuerzt(variable: str, standard: float) -> float:
+def _nur_verkuerzt(umgebungsvariable: str, standard: float) -> float:
     """`standard`, über die Umgebungsvariable nur verkürzbar (ungültig, 0, negativ, nicht endlich oder größer als der Standard gelten nicht)."""
     try:
-        wert = float(os.environ.get(variable, ""))
+        wert = float(os.environ.get(umgebungsvariable, ""))
     except ValueError:
         return standard
     return wert if 0 < wert < standard else standard
