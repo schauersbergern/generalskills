@@ -29,8 +29,8 @@ Schnittstelle: `Rahmen(ordnername, *, skript, befehl, status_datei, status_pruef
   Zustand eines früheren Starts weg (`zuruecksetzen`: Status, `runner.pid`, `start.json`, frischer `herzschlag`), ruft `voraussetzungen()` (Vorprüfungen des CLI, hier dürfen
   `Abbruch`-Ausnahmen entstehen), schreibt `start.json` und startet den Runner (`runner_starten`); danach schließt es seinen Deskriptor der Sperre. Der Aufrufer prüft Argumente und Auftrag
   vorher (ohne Sperre) und gibt danach seine Ausgabe.
-- `warten(ordner, sekunden) -> int`: 0 (fertig: `ergebnis_bauen(status)` als JSON-Zeile), 4 (vorzeitig: `kategorie: <k>`, `hinweis: <Text>`, danach das Ergebnis-JSON mit allem, was schon erhoben wurde)
-  oder 5 (läuft noch; der Aufrufer meldet `laeuft`); die Ausgabe für Exit 4 steht auch einzeln als `vorzeitig(status, kategorie)` bereit. `RahmenFehler("kein-runner")`, wenn für den Lauf nie ein Runner gestartet wurde. `stoppen(ordner) -> "beendet" | "nichts"`
+- `warten(ordner, sekunden) -> int`: 0 (fertig: `ergebnis_bauen(status)` als JSON-Zeile), 4 (vorzeitig: `kategorie: <k>`, `hinweis: <Text>`, danach das Ergebnis-JSON mit allem, was schon erhoben wurde;
+  ist der Runner ohne Endstatus verschwunden, beendet `warten` zuvor das Kind, das er hinterließ: `kind_eines_toten_runners_beenden`) oder 5 (läuft noch; der Aufrufer meldet `laeuft`); die Ausgabe für Exit 4 steht auch einzeln als `vorzeitig(status, kategorie)` bereit. `RahmenFehler("kein-runner")`, wenn für den Lauf nie ein Runner gestartet wurde. `stoppen(ordner) -> "beendet" | "nichts"`
   (`prozess.stoppen_fuer`; `RahmenFehler("stoppen-fehlgeschlagen")`, wenn ein Signal nötig war und scheiterte).
 - Runner: `runner_einstieg(lauf, laufen)` (der interne Einstieg `--intern-laufen`: `chdir`, prüfen, dass jemand die Sperre hält, dann `laufen(lauf) -> int`),
   `abbruch_ueberwachung(ordner, frist_s, herzschlag_s) -> Ueberwachung`; `Ueberwachung.signal_handler_installieren()`, `.abbrechen() -> str | None`, `.im_fenster(funktion, *args)`.
@@ -462,10 +462,18 @@ class Rahmen:
             if status is not None and status["zustand"] == "abgebrochen":
                 return self.vorzeitig(status, status["kategorie"])
             if not lebt:
+                self.kind_eines_toten_runners_beenden(ordner)
                 return self.vorzeitig(status or self.leerer_status, GRUND_RUNNER)
             if jetzt >= ende:
                 return 5
             time.sleep(min(POLL, max(ende - jetzt, 0.0)))
+
+    def kind_eines_toten_runners_beenden(self, ordner: str) -> None:
+        """Der Runner ist ohne Endstatus verschwunden (SIGKILL, Absturz): Ein Kind, das er hinterließ (`kind.pid`, nur bei passender PID und Startzeit, `prozess.beenden_wenn_eigen`), hat
+        keine Frist und keine Token-Zählung mehr und läuft weiter, bis es von selbst endet; die Hauptsession fährt nach Exit 4 mit `neustart` fort. Es wird hier beendet. Gelingt das nicht,
+        steht eine Zeile ohne Werte auf stderr; `warten` meldet trotzdem."""
+        if prozess.beenden_wenn_eigen(os.path.join(ordner, KIND_PID_DATEI), gnade=prozess.KIND_GNADE) == "fehler":
+            print(f"{self.skript_name}: Kindprozess des beendeten Runners ließ sich nicht beenden ({self.skript_name} stoppen oder poc.py aufraeumen)", file=sys.stderr)
 
     def stoppen(self, ordner: str) -> str:
         """Runner und danach dessen Kindgruppe beenden (`prozess.stoppen_fuer`, nur eigene Prozesse); `beendet` oder `nichts`, `RahmenFehler("stoppen-fehlgeschlagen")` bei `fehler`."""
