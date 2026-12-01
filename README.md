@@ -306,7 +306,7 @@ for a in opus-xhigh opus-high sonnet-xhigh sonnet-high; do ln -sfn ~/Projects/sk
 
 `pr-review-loop`, `auto-feature` und `feature-file` setzen `effort: xhigh` im Frontmatter, `auto-feature` und `feature-file` zusaetzlich `model: opus`; `fix-findings` setzt `effort: high`.
 Die Subagenten bekommen Effort ueber die Agent-Typen `opus-xhigh`/`opus-high`/`sonnet-xhigh`/`sonnet-high`; fehlen sie,
-weichen die Skills auf `general-purpose` mit explizitem `model` aus und melden „Effort nicht garantiert“.
+weichen die Skills auf `general-purpose` mit explizitem `model` aus und melden „Effort nicht garantiert“ (Ausnahme `opus-high`: Dort läuft das TF auf `opus-xhigh`).
 `security-audit` wird **nicht global verlinkt**. Er läuft nur auf ausdrücklichen Bedarf und nie im agentischen Workflow (`auto-feature`, `pr-review-loop`, `fix-findings`). Für ein Audit verlinkst du ihn vorübergehend mit `ln -sfn ~/Projects/skillz/nikskills/security-audit ~/.claude/skills/security-audit` Erst wenn auch die Befundliste per `/fix-findings` abgearbeitet ist, entfernst du ihn wieder mit `unlink ~/.claude/skills/security-audit`, denn `fix-findings` liest auf dem Audit-Weg `scripts/bericht.py` über diesen Link.
 `security-audit` nutzt `opus-xhigh` fuer Reviewer und Pruefer, sonst `general-purpose` mit `model: opus` und „Effort nicht garantiert“.
 
