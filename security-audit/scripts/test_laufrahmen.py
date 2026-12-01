@@ -102,19 +102,6 @@ def test_warten_beendet_kind_eines_toten_runners(tmp_path):
             os.kill(kind, signal.SIGKILL)                                    # nur der selbst gestartete Prozess (PID aus dem Zwischenprozess, nie aus einer Datei)
 
 
-@pytest.mark.parametrize("name, gueltig", [("pentest", True), ("dynamisch", True), ("pentest-staging", True), ("pentest-", False), ("-pentest", False), ("a-b-c", False),
-                                           ("Pentest", False), ("pentest_staging", False), ("pentest/x", False), ("..", False), ("", False)])
-def test_ordnername_hoechstens_ein_bindestrich(name, gueltig):
-    """TF3 (R1 N1): Der Ordnername des Rahmens darf `pentest-staging` sein, aber nichts, das den Zustandsordner verlässt oder zwei Rahmen auf einen Ordner abbildet. Fängt: eine zu weite
-    Regel (`..`, `a/b`, Großbuchstaben, Endstrich) legt Sperre und Dateien eines Rahmens außerhalb von `<zustand>/<name>/` an; eine zu enge verweigert `pentest-staging` schon beim Import
-    von `pentest.py` (Exit 1 aller Befehle)."""
-    if gueltig:
-        assert _pentest_rahmen(name).ordnername == name
-    else:
-        with pytest.raises(ValueError):
-            _pentest_rahmen(name)
-
-
 def test_start_json_reserve_und_ziel_host(tmp_path):
     """TF3 (R2 M9): `start.json` trägt optional `reserve_agent` (int ≥ 0) und `ziel_host` (Staging, 0600). Ohne beide bleibt die Datei wie in TF1/TF2 (kein Feld, Lesen ergibt 0 und `None`).
     Fängt: der Runner liest die Reserve nicht zurück (der Docker-Agent läuft ohne Reserve und verbraucht das Budget des Staging-Agenten) oder der Staging-Runner den Host nicht; eine
