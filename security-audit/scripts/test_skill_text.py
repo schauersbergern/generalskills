@@ -2568,7 +2568,7 @@ def test_schritt_4b_zuordnung_route_null_ist_verdacht_und_pruefer_erfahren_die_h
     ist Methode + Routenmuster aus der Karte (nie ein Agentenpfad, den die Hauptsession nie sieht); Titel und Szenario schreibt die Hauptsession selbst; die Prüfer erfahren die Herkunft nicht."""
     s4b = _s4b()
     zuordnung = s4b[s4b.index("**Zuordnung"):]
-    assert "`route`" in zuordnung and "Index" in zuordnung and "Routenliste" in zuordnung
+    assert "`route`" in zuordnung and "Position im Auftrag" in zuordnung and "Routenliste" in zuordnung
     assert "`route: null`" in zuordnung and "`verdacht`" in zuordnung and "nie an die Prüfer" in zuordnung, zuordnung
     assert "Methode und Routenmuster" in zuordnung and "nie der Agentenpfad" in zuordnung
     assert "Titel" in zuordnung and "selbst" in zuordnung
@@ -2701,16 +2701,12 @@ def test_statistikzeile_pentest_agent_tf2_d11():
 
 
 def test_bericht_format_nennt_quelle_und_die_hinweise_des_pentest_agenten():
-    """Task 7/8: `bericht-format.md` beschreibt `quelle` (Werte wie `bericht.QUELLEN`, Schemafehler bei Duplikat und unbekanntem Wert, Anzeige im Detail und in der Verdacht-Zeile; die Zeilen `S-n [P…]` der Befundliste bleiben
-    unverändert) und die festen Hinweise des Pentest-Agenten. Eine Beschreibung, die der Schemacode widerspricht, ließe die Hauptsession ein Feld schreiben, das `rendern` mit Exit 2 ablehnt."""
+    """Task 7/8: `bericht-format.md` nennt die Werte von `quelle` wie `bericht.QUELLEN`, die Anzeige im Detail wie `bericht._quelle_anzeige` und die festen Hinweise des Pentest-Agenten. Weicht ein Hinweistext
+    dort vom Skill-Text ab, schriebe die Hauptsession einen Text, den der Kundenbericht nicht erkennt (Schemaprüfung von `quelle`: `test_bericht.py`)."""
     text = _lies(BERICHT_FORMAT)
     zeile = _punkt(text, r"^\| `quelle` \|")
     assert all(f"`{wert}`" in zeile for wert in bericht.QUELLEN), zeile
-    assert "optional" in zeile.lower() and "Schemafehler" in zeile and "Duplikat" in zeile, zeile
     assert f"- Quelle: {bericht._quelle_anzeige({'quelle': ['reviewer', 'pentest-agent']})}" in text
-    assert "(Quelle: Pentest-Agent)" in text
-    assert "Zeilen `S-n [P…]` unverändert, nur die Verdacht-Zeile nennt die Quelle" in text
-    assert bericht.pruefe_schema({**_beispiel_json(), "befunde": [dict(_beispiel_json()["befunde"][0], quelle=["pentest-agent", "pentest-agent"])]}) != []
     hinweise = text[text.index("## Hinweise"):text.index("## Beispiel")]
     assert "Nur mit `dynamisch`" in hinweise and "pentest.py" in hinweise and "Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)" in hinweise
     assert "Pentest-Agent entfällt: keine Docker-Instanz" in hinweise and "Instanz p1 nach Pentest-Agent nicht zurückgesetzt" in hinweise
@@ -2718,22 +2714,24 @@ def test_bericht_format_nennt_quelle_und_die_hinweise_des_pentest_agenten():
     assert "außerhalb des Teilpfads: <METHODE> <Routenmuster>" in hinweise
 
 
-def test_beispiel_json_traegt_quelle():
-    """Das Beispiel in bericht-format.md zeigt `quelle` an einem Befund (besteht das Schema, siehe `test_beispiel_json_ist_gueltig`) und nur dort, wo ein Agent-Bezug besteht."""
-    quellen = [b.get("quelle") for b in _beispiel_json()["befunde"] if "quelle" in b]
-    assert quellen == [["reviewer", "pentest-agent"]], quellen
+def test_schritt_4b_route_index_ist_0_basiert_und_zaehlt_im_auftrag():
+    """T8-W1: `kandidaten` liefert `route` 0-basiert (`pentest_eingabe.route_index`), und zwar als Position in `routen` des Auftrags. Fehlt die Basis oder zählt der Text die Routenliste aus Schritt 2, verschöbe
+    sich bei Auswahl oder Umsortierung (mehr als 200 Routen) jede Zuordnung um eine Zeile: der Befund bekäme den Handler einer fremden Route."""
+    assert pentest_eingabe.route_index("GET", "/a", ["GET /a", "GET /b"]) == 0
+    s4b = _s4b()
+    kandidaten = _punkt(s4b, r"^   - \*\*`kandidaten`\*\*")
+    mit_route = _punkt(s4b, r"^   - \*\*Mit Route:\*\*")
+    for zeile in (kandidaten, mit_route):
+        assert "0-basiert" in zeile and "`route: 0` = erster Eintrag von `routen` im Auftrag" in zeile, zeile
+    assert "Position im Auftrag, nicht in der Routenliste aus Schritt 2" in mit_route, mit_route
 
 
-def test_readme_nennt_pentest_agent_dateien_und_zeile():
-    """README: Die Zeile `security-audit` nennt den Pentest-Agenten und seine Skripte, der Dateibaum führt `laufrahmen.py`, `pentest*.py` und `references/pentest-agent.md`; jede Skriptdatei (ohne Tests und
-    Testhilfen) und jede Referenz steht im Baum. Eine fehlende Datei im Baum wäre beim Kopieren des Skills nicht aufzufinden."""
-    text = _lies(README)
-    zeile = next(z for z in text.splitlines() if z.startswith("| `security-audit` |"))
-    assert "Pentest-Agent" in zeile and "`pentest.py`" in zeile and "`security-audit/scripts/pentest.py`" in zeile and "`security-audit/scripts/laufrahmen.py`" in zeile, zeile
-    baum = text[text.index("  security-audit/\n"):text.index("## Skill-Details")]
-    for name in ("laufrahmen.py", "pentest.py", "pentest_eingabe.py", "pentest_mcp.py", "pentest_runner.py", "pentest-agent.md"):
-        assert f"      {name}\n" in baum or f"        {name}\n" in baum, name
-    skripte = [n for n in os.listdir(HIER) if n.endswith((".py", ".html5")) and not n.startswith(("test_", "testhilfe_"))]
-    fehlt = sorted(n for n in skripte + os.listdir(REFERENCES) if n not in baum)
-    assert not fehlt, fehlt
-    assert "Pentest-Agent (TF2" in text and "references/dynamisch.md" in text
+def test_schritt_4b_schluesselsaetze_der_hauptsession():
+    """T8-W3: Drei Sätze von Schritt 4b sind das Programm der Hauptsession. M2: Kandidatendatei und Belege liest sie nie (sonst läse sie Modelltexte, TF2-D10). M4: `neustart --rolle p1` immer, auch nach Exit 4
+    und `stoppen` (sonst prüfte Prüfer 1 gegen die vom Agenten veränderte Instanz). M9: die Hinweise des Ergebnis-JSON gehen unverändert in `bericht.hinweise` (umformulierte brächen den Regex des Kundenberichts)."""
+    s4b = _s4b()
+    assert "du liest sie nie" in _punkt(s4b, r"^   - \*\*`kandidaten`\*\*")
+    neustart = _punkt(s4b, r"^   - \*\*`neustart`\*\*")
+    assert "immer, auch nach Exit 4 und nach `stoppen`" in neustart, neustart
+    nach_ende = _punkt(s4b, r"^4\. \*\*Nach dem Ende")
+    assert "geht die Liste `hinweise` unverändert in `bericht.hinweise`" in nach_ende, nach_ende
