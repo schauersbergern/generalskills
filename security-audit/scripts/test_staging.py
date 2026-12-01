@@ -457,23 +457,33 @@ import json, os, sys, time
 with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "t": time.monotonic_ns()}}) + "\\n")
 """
-BEOBACHTUNG_S = 2.0          # so lange darf nach der Barriere keiner den Takt erhalten (ein Takt ohne Sperre käme nach 0,5 s zurück)
 
-# Hilfsprozess für `test_takt_wartet_auf_gehaltene_sperre`: schreibt „bereit“, fordert den Takt an, prüft direkt danach, ob „freigegeben“ existiert, meldet das Ergebnis.
+# Hilfsprozess für `test_takt_wartet_auf_gehaltene_sperre`: schreibt „bereit“ und fordert den Takt an. `time.sleep` ist durch einen Rekorder ersetzt: Aufrufe mit `s >= 0.1` sind der Takt-Schlaf unter der Sperre
+# (die Abfrage zwischen zwei Sperrversuchen schläft `TAKT_ABFRAGE` = 0,02 s). Beim Eintritt in den Schlaf hält der Prozess die Sperre; der Rekorder hält fest, ob „freigegeben“ existiert und ob ein anderer
+# Hilfsprozess gerade im Schlaf ist (`ein-<nr>` ohne `aus-<nr>`). Nur Reihenfolge der Marker, kein Zeitvergleich.
 TAKT_HILFSPROZESS = """
-import datetime, json, os, sys, time
+import datetime, glob, json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 import staging, ziele
 marker, nr, host = sys.argv[2], sys.argv[3], sys.argv[4]
 e = ziele.Eintrag(host, "https", 443, datetime.date(2026, 12, 31), [], False, None)
+echt = time.sleep
+befund = {"eintritte": 0, "freigegeben": None, "parallel": None}
+def schlaf(s):
+    if s < 0.1:
+        return echt(s)
+    befund["eintritte"] += 1
+    befund["freigegeben"] = os.path.exists(os.path.join(marker, "freigegeben"))
+    open(os.path.join(marker, "ein-" + nr), "w").close()
+    befund["parallel"] = len(glob.glob(os.path.join(marker, "ein-*"))) - 1 - len(glob.glob(os.path.join(marker, "aus-*")))
+    echt(s)
+    open(os.path.join(marker, "aus-" + nr), "w").close()
+time.sleep = schlaf
 open(os.path.join(marker, "bereit-" + nr), "w").close()
 ablehnung = staging.takt_abwarten(e, frist_s=25)
-zeit = time.monotonic_ns()
-sah_freigabe = os.path.exists(os.path.join(marker, "freigegeben"))
-open(os.path.join(marker, "erhalten-" + nr), "w").close()
-print(json.dumps({"takt": ablehnung is None, "freigegeben": sah_freigabe, "zeit": zeit}))
+befund["takt"] = ablehnung is None
+print(json.dumps(befund))
 """
-TAKT_ABSTAND_MIN = 0.25      # Sekunden zwischen zwei Takt-Erhalten; erwartet sind 0,5 s abzüglich der Zeit, die ein Hilfsprozess nach der Freigabe bis zur Zeitmessung braucht
 
 
 def takt_datei(host):
@@ -523,13 +533,12 @@ def test_takt_zehn_requests_mindestens_4_5_s(umg_takt):
 
 
 def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
-    """Review Focus 1/5. Laufzeitfehler: Der Takt sperrt nicht prozessübergreifend (kein `flock`, falscher Dateiname, Sperre nicht exklusiv oder eine bereits gehaltene Sperre wird nach dem ersten Fehlversuch
-    übergangen): zwei MCP-Server oder Läufe gegen denselben Host nehmen sich gegenseitig den Takt nicht ab und feuern gleichzeitig. Der Test hält die Sperre der Takt-Datei selbst und startet 3 eigene
-    Hilfsprozesse. Barriere über Marker-Dateien: jeder schreibt „bereit“, der Test wartet auf alle drei, beobachtet `BEOBACHTUNG_S` lang, dass keiner den Takt erhält („erhalten“-Marker; ein Takt ohne
-    Sperre käme nach 0,5 s), schreibt **erst unmittelbar vor dem Freigeben** „freigegeben“ und gibt frei. Jeder Hilfsprozess prüft direkt nach Erhalt des Takts, ob „freigegeben“ existiert. Erwartet: alle
-    drei erhalten den Takt, alle sahen „freigegeben“. Der Nachweis ist die Marker-Reihenfolge; das Beobachtungsfenster gibt nur einem fehlerhaften Takt die Gelegenheit, früher zurückzukehren.
-    Zusätzlich liegen die drei Zeitpunkte des Erhalts (`time.monotonic_ns()` je Hilfsprozess, systemweit gleich) mindestens `TAKT_ABSTAND_MIN` auseinander: Der Schlaf liegt unter der Sperre, nicht nach der
-    Freigabe, und die Sperre ist exklusiv (sonst schliefen die drei gleichzeitig und die Request-Starts lägen beieinander statt 0,5 s auseinander)."""
+    """Review Focus 1/5. Laufzeitfehler: Der Takt sperrt nicht prozessübergreifend (kein `flock`, falscher Dateiname oder Host im Namen, Sperre nicht exklusiv, eine gehaltene Sperre wird nach dem ersten
+    Fehlversuch übergangen, der Schlaf liegt nach der Freigabe statt darunter): zwei MCP-Server oder Läufe gegen denselben Host nehmen sich den Takt nicht ab und feuern gleichzeitig. Der Test hält die Sperre
+    der Takt-Datei selbst und startet 3 eigene Hilfsprozesse. Rein über die Reihenfolge von Marker-Dateien, ohne Wartefenster und ohne Zeitvergleich: jeder schreibt „bereit“, der Test wartet auf alle drei,
+    schreibt **erst unmittelbar vor dem Freigeben** „freigegeben“ und gibt frei. Im Hilfsprozess ist `time.sleep` ein Rekorder; der Takt-Schlaf (Aufruf mit `s >= 0.1`) ist der Moment, in dem der Prozess die Sperre
+    hält. Dort prüft er (a) existiert „freigegeben“, (b) ist kein anderer Hilfsprozess im Schlaf (`ein-*` minus `aus-*`). Erwartet je Hilfsprozess: ein Eintritt in den Schlaf, „freigegeben“ gesehen, kein
+    anderer im Schlaf, Takt erhalten."""
     marker = tmp_path / "marker"
     marker.mkdir()
     kinder = []
@@ -538,7 +547,6 @@ def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
         for nr in range(3):
             kinder.append(subprocess.Popen([sys.executable, "-I", "-c", TAKT_HILFSPROZESS, HIER, str(marker), str(nr), ZIELHOST], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         assert warte_auf(lambda: len(list(marker.glob("bereit-*"))) == 3, 30), "Hilfsprozesse nicht bereit"
-        assert not warte_auf(lambda: any(marker.glob("erhalten-*")), BEOBACHTUNG_S), "Takt erhalten, obwohl der Test die Sperre hält"
         (marker / "freigegeben").write_text("x")
         os.close(fd)                                   # gibt die Sperre frei
         fd = None
@@ -554,26 +562,30 @@ def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
             if k.poll() is None:
                 k.kill()                               # nur die eigenen Kinder
                 k.wait()
-    assert [{k: v for k, v in e.items() if k != "zeit"} for e in ergebnisse] == [{"takt": True, "freigegeben": True}] * 3
-    zeiten = sorted(e["zeit"] for e in ergebnisse)
-    abstaende = [(b - a) / 1e9 for a, b in zip(zeiten, zeiten[1:])]
-    assert min(abstaende) >= TAKT_ABSTAND_MIN, abstaende
+    assert ergebnisse == [{"eintritte": 1, "freigegeben": True, "parallel": 0, "takt": True}] * 3, ergebnisse
 
 
 def test_takt_sperrfrist_30s_ergibt_ablehnung(umg_takt):
-    """Plan N2/M9. Laufzeitfehler: Nach Ablauf der Sperrfrist (Standard 30 s, hier per `takt_frist_s=0.5`) läuft der Request trotzdem, oder die Frist wird ignoriert (Warten bis 30 s statt 0,5 s) oder gar
-    nicht abgewartet (sofortige Ablehnung beim ersten Fehlversuch, dann wartet der Takt nie auf andere Aufrufer). Erwartet: Der Test hält die Sperre; `anfrage` wartet die Frist ab und gibt die Ablehnung
-    „Takt-Sperre nicht erhalten“ zurück, Exit 1, `host_ok` falsch, und der Fake-`docker` sah keinen Aufruf. Gegenprobe: nach der Freigabe läuft der nächste Aufruf normal (der Fake ist nicht untauglich)."""
+    """Plan N2/M9. Laufzeitfehler: Nach Ablauf der Sperrfrist (Standard 30 s, hier per `takt_frist_s=0.5`) läuft der Request trotzdem, oder die Frist wird ignoriert (Warten bis 30 s statt 0,5 s; der Aufruf läuft
+    deshalb in einem Thread mit harter Obergrenze von 10 s, damit der Test rot wird statt zu hängen) oder gar nicht abgewartet (sofortige Ablehnung beim ersten Fehlversuch, dann wartet der Takt nie auf andere
+    Aufrufer). Erwartet: Der Test hält die Sperre; `anfrage` wartet mindestens die Frist ab und gibt die Ablehnung „Takt-Sperre nicht erhalten“ zurück, Exit 1, `host_ok` falsch, und der Fake-`docker` sah
+    keinen Aufruf. Gegenprobe: nach der Freigabe läuft der nächste Aufruf normal (der Fake ist nicht untauglich)."""
     fake_docker_start(umg_takt)
     fd = takt_halten(ZIELHOST)
+    ergebnis = []
+    aufruf = threading.Thread(target=lambda: ergebnis.append(umg_takt.anfrage(takt_frist_s=0.5)), daemon=True)
     try:
         start = time.monotonic()
-        ergebnis = umg_takt.anfrage(takt_frist_s=0.5)
+        aufruf.start()
+        aufruf.join(10)
         dauer = time.monotonic() - start
+        haengt = aufruf.is_alive()
     finally:
-        os.close(fd)
-    assert ergebnis == (1, "Anfrage abgelehnt: Takt-Sperre nicht erhalten".encode("utf-8"), False)
-    assert 0.5 <= dauer < 10, dauer
+        os.close(fd)                                   # gibt die Sperre frei; ein hängender Aufruf läuft damit zu Ende
+        aufruf.join(10)
+    assert not haengt, "Takt wartet länger als 10 s trotz takt_frist_s=0.5"
+    assert ergebnis == [(1, "Anfrage abgelehnt: Takt-Sperre nicht erhalten".encode("utf-8"), False)]
+    assert dauer >= 0.5, dauer
     assert umg_takt.docker_aufrufe() == []
     assert umg_takt.anfrage()[0] == 0
     assert len(umg_takt.docker_aufrufe()) == 1

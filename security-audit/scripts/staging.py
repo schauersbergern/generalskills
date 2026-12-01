@@ -20,7 +20,7 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
   `poc.py anfrage` auf stdout: `status:`, `header:`, `body:`, entschärft, höchstens `poc.AUSGABE_MAX`); `host_ok` ist wahr, wenn der Client Host, Port und Schema bestätigt hat (Zeile `host_ok` auf seinem stderr; der
   Host steht nie in der Ausgabe).
 - `takt_abwarten(eintrag, frist_s=TAKT_FRIST) -> None | Ablehnung`: Takt je Host, prozess- und laufübergreifend (Spec § 4.8 Nr. 9, § 4.9 Nr. 10). Sperrdatei `<tempfile.gettempdir()>/security-audit-staging-<sha256(host)[:16]>.takt`
-  (der Host steht nie im Namen; `O_NOFOLLOW`, normale Datei, Besitzer = aktueller User, Rechte 0600, sonst Ablehnung), `flock` exklusiv mit Frist `frist_s` (Standard 30 s, danach `Ablehnung(TEXT_TAKT)`), darunter `TAKT_SCHLAF`
+  (der Host steht nie im Namen; `O_NOFOLLOW`, normale Datei, Besitzer = aktueller User, sonst Ablehnung; Rechte 0600), `flock` exklusiv mit Frist `frist_s` (Standard 30 s, danach `Ablehnung(TEXT_TAKT)`), darunter `TAKT_SCHLAF`
   (0,5 s, gemessen mit `time.monotonic()` im sperrenden Prozess; kein Zeitstempel in der Datei, kein Zeitvergleich über Prozesse), dann Freigabe. Erst danach darf der Request starten: Request-Starts je Host liegen
   mindestens 0,5 s auseinander (2 Requests/s). `None` heißt Takt erhalten. Auch die Staging-Probe (3c) ruft diese Funktion auf, bevor sie einen Request stellt.
 - `Ablehnung(text)`: `NamedTuple` mit dem festen Text (für `isError` des MCP-Werkzeugs; zählt nicht als Request).
@@ -395,14 +395,17 @@ def _takt_pfad(host: str) -> str:
 
 
 def _takt_datei_oeffnen(host: str) -> int | None:
-    """Öffnet die Takt-Datei (`O_NOFOLLOW`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei, Besitzer ist der aktuelle User, keine Rechte für Gruppe und andere. Sonst `None`."""
+    """Öffnet die Takt-Datei (`O_NOFOLLOW`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei und Besitzer ist der aktuelle User (sonst `None`); abweichende Rechte der eigenen Datei
+    (anderer Modus, ungewöhnliche umask) werden auf 0600 gesetzt, damit die Takt-Datei den Takt nicht dauerhaft blockiert."""
     try:
-        fd = os.open(_takt_pfad(host), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+        fd = os.open(_takt_pfad(host), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)       # nur lesend: `flock` braucht kein Schreibrecht, die Datei bleibt leer
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o600:
+        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid():
+            if stat.S_IMODE(st.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
             return fd
     except OSError:
         pass
@@ -412,7 +415,7 @@ def _takt_datei_oeffnen(host: str) -> int | None:
 
 def takt_abwarten(eintrag, frist_s: float = TAKT_FRIST) -> Ablehnung | None:
     """Takt je Host (Moduldoku): `flock` auf die Takt-Datei, höchstens `frist_s` Sekunden warten, unter der Sperre `TAKT_SCHLAF` Sekunden schlafen, freigeben. `None`: Takt erhalten, der Request darf starten.
-    `Ablehnung(TEXT_TAKT)`: Sperre nicht erhalten oder Takt-Datei nicht verwendbar (fremder Besitzer, Link, falsche Rechte); dann kein Request. Gemessen wird nur mit `time.monotonic()` innerhalb dieses Prozesses."""
+    `Ablehnung(TEXT_TAKT)`: Sperre nicht erhalten oder Takt-Datei nicht verwendbar (fremder Besitzer, Link, keine normale Datei; Grenze: im gemeinsamen `/tmp` unter Linux sperrt die Takt-Datei eines anderen Nutzers Staging aus); dann kein Request. Gemessen wird nur mit `time.monotonic()` innerhalb dieses Prozesses."""
     fd = _takt_datei_oeffnen(eintrag.host)
     if fd is None:
         return Ablehnung(TEXT_TAKT)
