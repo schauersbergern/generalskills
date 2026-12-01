@@ -9,6 +9,7 @@ Server auf 127.0.0.1, Testhosts liegen unter `.invalid`. Nie ein Request nach au
 import http.server
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -294,9 +295,9 @@ class Umgebung:
     def docker_aufrufe(self):
         return [json.loads(z) for z in self.log.read_text().splitlines()]
 
-    def anfrage(self, methode="GET", pfad="/ok", header=(), body="", host=ZIELHOST, schema="http", port=80):
+    def anfrage(self, methode="GET", pfad="/ok", header=(), body="", host=ZIELHOST, schema="http", port=80, frist=30):
         e = ziele.Eintrag(host, schema, port, datetime.date(2026, 12, 31), [], True, None)
-        return staging.anfrage(e, methode, pfad, list(header), body, LAUF, 30)
+        return staging.anfrage(e, methode, pfad, list(header), body, LAUF, frist)
 
 
 @pytest.fixture
@@ -334,15 +335,19 @@ def test_client_argv_mit_host_node(umg, monkeypatch):
     aufrufe = umg.docker_aufrufe()
     assert len(aufrufe) == 4
     client = open(os.path.join(HIER, "..", "docker", "staging-anfrage.mjs"), encoding="utf-8").read()
+    namen = set()
     for a in aufrufe:
         argv = a["argv"]
-        assert argv[:2] == ["run", "-i"] and argv[argv.index("--name") + 1].startswith(f"security-audit-{LAUF}-staging-")
+        name = argv[argv.index("--name") + 1]
+        namen.add(name)
+        assert argv[:2] == ["run", "-i"] and re.fullmatch(rf"security-audit-{LAUF}-staging-[0-9a-f]{{6}}", name), name
+        assert not any(ZIELHOST in x or WERT in x for x in argv)          # auch der Containername nennt weder Host noch Zugang
         argv[argv.index("--name") + 1] = "NAME"
         assert argv == ["run", "-i", "--rm", "--pull", "never", "--user", "node", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64",
                         "--read-only", "--tmpfs", "/tmp", "--name", "NAME", staging.IMAGE, "node", "--input-type=module", "-e", client], argv
-        assert not any(ZIELHOST in x or WERT in x for x in argv)
         assert not [k for k in a["env"] if k.startswith(("CLAUDE", "ANTHROPIC", "NODE_TLS", "NODE_EXTRA", LOOPBACK_VARIABLE))], sorted(a["env"])
         assert a["env"]["PATH"] == os.environ["PATH"] and a["env"]["HOME"] == os.environ["HOME"]
+    assert len(namen) == len(aufrufe)     # je Aufruf ein eigener Name (sonst kollidieren parallele Container)
     assert staging.IMAGE.startswith("node:22-slim@sha256:") and len(staging.IMAGE.split("sha256:")[1]) == 64
 
 
@@ -390,3 +395,38 @@ def test_loopback_variable_nie_in_docker_argv(umg, monkeypatch):
     assert argv.count("-e") == 1 and "--env" not in argv and "--env-file" not in argv and not any(a.startswith(("-e=", "--env")) for a in argv)
     assert not any("127.0.0.1:9" in a for a in argv) and not any(LOOPBACK_VARIABLE in a for a in argv[:argv.index("-e")])     # nur der Client-Text (nach `-e`) nennt den Namen
     assert LOOPBACK_VARIABLE not in aufruf["env"]
+
+
+FAKE_DOCKER_FEHLER = """#!{python}
+import json, os, sys, time
+argv = sys.argv[1:]
+with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
+    f.write(json.dumps({{"argv": argv}}) + "\\n")
+if argv[:1] == ["run"]:
+    config = json.load(open(os.environ["FAKE_DOCKER_CONFIG"]))
+    time.sleep(config["schlaf"])
+    sys.exit(config["exit"])
+"""
+
+
+def test_anfrage_fehlerpfade_frist_docker_exit(umg, tmp_path, monkeypatch):
+    """Plan N7 (Exit-Codes 1 und 5). Laufzeitfehler: Nach Fristablauf läuft `docker run` weiter und der Container bleibt stehen (kein Kill, kein `docker rm -f`), oder die Frist des Aufrufers über 45 s wird nicht
+    gekappt; ein Exit von `docker` außerhalb von 0/1/2 (125 Daemon/Image fehlt, 137 OOM) wird unverändert durchgereicht, und fehlendes `docker` wirft eine Ausnahme statt Exit 5, sodass der Aufrufer (4a)
+    undefinierte Exit-Codes bekommt; `host_ok` bleibt in allen drei Fällen falsch."""
+    import time
+    fake = umg.bin / "docker"
+    fake.write_text(FAKE_DOCKER_FEHLER.format(python=sys.executable))
+    config = tmp_path / "docker.json"
+    monkeypatch.setenv("FAKE_DOCKER_CONFIG", str(config))
+    monkeypatch.setattr(staging, "CONTAINER_FRIST", 1)
+    config.write_text(json.dumps({"schlaf": 20, "exit": 0}))
+    start = time.monotonic()
+    assert umg.anfrage(frist=600) == (1, b"", False)                      # Frist 600 s des Aufrufers wird auf CONTAINER_FRIST gekappt
+    assert time.monotonic() - start < 8                                   # `docker run` wurde beendet (sonst wartet der Aufruf auf das Ende des Fake)
+    run, rm = umg.docker_aufrufe()
+    assert run["argv"][0] == "run" and rm["argv"] == ["rm", "-f", run["argv"][run["argv"].index("--name") + 1]]
+    for code in (125, 137):
+        config.write_text(json.dumps({"schlaf": 0, "exit": code}))
+        assert umg.anfrage(frist=30) == (5, b"", False), code
+    monkeypatch.setenv("PATH", str(tmp_path / "ohne-docker"))
+    assert umg.anfrage(frist=30) == (5, b"", False)

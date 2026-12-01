@@ -8,7 +8,7 @@
 
 const MAX_BODY = 4096;
 const TIMEOUT_MS = 20000;
-const EINGABE_MAX = 256 * 1024;
+const EINGABE_MAX = 512 * 1024;
 const REQUEST_BODY_MAX = 64 * 1024;
 
 function abbruch(text, code) {
