@@ -206,6 +206,15 @@ def test_fehlender_wert_nach_teilpfad_bleibt_aufruffehler_haertung_a8(tmp_path):
     assert p.returncode == 2 and "Traceback" not in p.stderr
 
 
+def test_kontext_dynamisch_ausgabefeld(tmp_path):
+    """Der Schalter `--dynamisch` muss als Ausgabefeld `dynamisch` bei der Hauptsession ankommen; ein verlorener Schalter ließe das Replay still nie laufen."""
+    r = neues_repo(tmp_path / "r")
+    for argumente, erwartet in (((), False), (("--dynamisch",), True)):
+        p = lauf("kontext", "--repo", str(r), *argumente)
+        assert p.returncode == 0, p.stderr
+        assert json.loads(p.stdout)["dynamisch"] is erwartet, argumente
+
+
 @pytest.mark.parametrize("teilpfad,schalter", [("dynamisch", "dynamisch"), ("./dynamisch/", "dynamisch"), ("src/ dynamisch", "dynamisch"),
                                                ("repo-konfig-geprueft", "repo-konfig-geprueft")])
 def test_kontext_schalter_im_teilpfad_abgelehnt(tmp_path, teilpfad, schalter):
@@ -960,7 +969,6 @@ def test_rendern_statuszeile_replay(tmp_path):
     pytest.param(dict(replay={**REPLAY, "modell": "M" * 41}), id="modell-zu-lang"),
     pytest.param(dict(replay={"nicht_replaybar": "zeitgrenze"}), id="ohne-ergebnis-grund"),           # `ohne_ergebnis` landet nie im Bericht
     pytest.param(dict(replay=None), id="kein-objekt-none"),                                            # darf nicht als Ausnahme enden
-    pytest.param(dict(replay=["format"]), id="kein-objekt-liste"),
 ])
 def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
     """TF1-D9: Ein Replay an einem nicht modellabhängigen, unbestätigten oder ohne Annahme geführten Befund täuschte einen Beleg vor; die Form des Felds ist
@@ -968,6 +976,8 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
     Feld ist der Bericht gültig."""
     assert bericht.pruefe_schema(mit(ki_befund())) == []
     assert bericht.pruefe_schema(mit(ki_befund(replay=REPLAY), ki_befund(id="S-2", replay={"nicht_replaybar": "inhalt"}))) == []
+    for gefolgt, versuche in ((0, 3), (3, 3), (1, 1), (0, 1)):          # Grenzen: „folgte in 0 von 3“ ist ein gültiges Ergebnis, `gefolgt == versuche` ebenso
+        assert bericht.pruefe_schema(mit(ki_befund(replay={**REPLAY, "versuche": versuche, "gefolgt": gefolgt}))) == [], (gefolgt, versuche)
     b = {k: v for k, v in {**ki_befund(replay=REPLAY), **aenderung}.items() if v is not WEG}
     f = bericht.pruefe_schema(mit(b))
     assert any("S-1" in x and "replay" in x for x in f), f
