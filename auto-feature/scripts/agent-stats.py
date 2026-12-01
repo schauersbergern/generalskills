@@ -47,9 +47,9 @@ MESSPHASEN = [
     {"name": "Implementierer", "seit": "2026-12-01", "ziel": 20, "art": "impl",
      "a": ("Impl-M", "sonnet-high"), "b": ("Impl-V", "sonnet-xhigh")},
 ]
-# Ordner, die die Suche nach Statistik-Dateien in Repos überspringt (Worktree-Kopien, Abhängigkeiten).
-OHNE_ORDNER = {"node_modules", ".git", ".worktrees", ".venv", "venv", "dist", "build", ".next",
-               "__pycache__"}
+# Ordner, die die Suche nach Statistik-Dateien in Repos überspringt (Abhängigkeiten, Build). Worktree-Kopien
+# sind Kandidaten wie jede andere Datei: die Dubletten-Auswahl entscheidet.
+OHNE_ORDNER = {"node_modules", ".git", ".venv", "venv", "dist", "build", ".next", "__pycache__"}
 # Preisverhältnisse relativ zu frischem Input desselben Modells (Anthropic-Listenpreise, für Opus und
 # Sonnet gleich). Cache-Writes: 5-min-Cache ×1,25, 1-h-Cache ×2. Modelle nicht untereinander verrechnen.
 FAKTOR = {"input": 1.0, "cache_write_5m": 1.25, "cache_write_1h": 2.0, "cache_read": 0.1, "output": 5.0}
@@ -413,13 +413,12 @@ def repo_name(ordner, cache):
 
 
 def repo_dateien(start):
-    """Statistik-Dateien (*-agent-stats.md) unter start, ohne Worktree-Kopien und Abhängigkeiten;
-    je Datei (Repo-Name, Pfad)."""
+    """Statistik-Dateien (*-agent-stats.md) unter start, ohne Abhängigkeiten; je Datei (Repo-Name, Pfad).
+    Worktree-Kopien gehören dazu (Dubletten löst cmd_summarize_all auf)."""
     cache, out = {}, []
     start = os.path.expanduser(start)
     for ordner, unter, dateien in os.walk(start):
-        unter[:] = [u for u in unter if u not in OHNE_ORDNER
-                    and not (os.path.basename(ordner) == ".claude" and u == "worktrees")]
+        unter[:] = [u for u in unter if u not in OHNE_ORDNER]
         for d in dateien:
             if d.endswith("-agent-stats.md"):
                 name = repo_name(ordner, cache) or os.path.relpath(ordner, start).split(os.sep)[0]
@@ -432,13 +431,16 @@ def thread_ie(text):
     mehrdeutige Beschreibungen fallen weg."""
     out = {}
     for z in text.splitlines():
-        if not z.lstrip().startswith("|") or "↳" not in z:
+        if not z.lstrip().startswith("|"):
             continue
         c = zellen(z)
+        if not c or "↳" not in c[0]:
+            continue
         name = c[0].split("↳", 1)[1].strip()
         name = name.split(":", 1)[1].strip() if ":" in name else name
-        ie = zahl(c[-1])
-        out[name] = None if name in out else ie
+        tf, rolle, _ = beschreibung_teilen(name)
+        schluessel = f"{tf} {rolle}" if tf != "–" else rolle
+        out[schluessel] = None if schluessel in out else zahl(c[-1])
     return out
 
 
@@ -456,8 +458,9 @@ def je_lauf(n, nenner):
 def messphasen(rows):
     """Stand der laufenden Messphasen aus MESSPHASEN."""
     def tasknr(rolle):
-        m = re.search(r"\bT(\d+)", rolle)
-        return m.group(1) if m else None
+        """Identität des Tasks aus der vollen Kennung: T6a und T6b sind zwei Tasks, T1+2 und T1+T2 einer."""
+        m = re.search(r"\bT(\d+[a-z]*(?:\+T?\d+[a-z]*)*)", rolle, re.I)
+        return m.group(1).lower().replace("+t", "+") if m else None
 
     if not any(r["gruppe"] == m["a"][0] for m in MESSPHASEN for r in rows):
         return ["Messphasen: noch keine Zeilen der Messgruppen ("
@@ -469,8 +472,8 @@ def messphasen(rows):
     for m in MESSPHASEN:
         ns = []
         for g, t in (m["a"], m["b"]):
-            v = [r for r in rows if r["gruppe"] == g and r["typ"] == t and r["zeit"] >= m["seit"]
-                 and not r["abgebrochen"]]
+            v = [r for r in rows if r["gruppe"] == g and r["typ"] == t and not r["abgebrochen"]
+                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", r["zeit"]) and r["zeit"] >= m["seit"]]
             if m["art"] == "review":
                 bew = [r for r in v if r["bwk"]]
                 betr = [r for r in v if r["betr"] is not None]
@@ -479,18 +482,23 @@ def messphasen(rows):
                          je_lauf(sum(r["betr"] for r in betr), len(betr)), "–"]
                 basis = v
             else:
-                # Ein Task zählt, sobald ein Task-Review oder Re-Review dazu bewertet ist; Fix-Runden =
-                # Fortsetzungen des Implementierers plus frische Fixer desselben Tasks.
-                tasks = []
+                # Ein Task (Datei, TF, volle Kennung) zählt einmal, sobald sein Task-Review bewertet ist;
+                # B+W und betriebsrelevant zählen auch die Re-Reviews. Fix-Runden = Fortsetzungen der
+                # Implementierer-Zeilen plus frische Fixer desselben Tasks.
+                je_task = {}
                 for r in v:
                     nr = tasknr(r["rolle"])
-                    gleich = [x for x in rows if x["datei"] == r["datei"] and x["tf"] == r["tf"]
+                    if nr is not None:
+                        je_task.setdefault((r["datei"], r["tf"], nr), []).append(r)
+                tasks = []
+                for (datei, tf, nr), impl in je_task.items():
+                    gleich = [x for x in rows if x["datei"] == datei and x["tf"] == tf
                               and tasknr(x["rolle"]) == nr]
-                    rev = [x for x in gleich if x["gruppe"] in ("Task-Review", "Re-Review") and x["bwk"]]
-                    if rev:
+                    if any(x["gruppe"] == "Task-Review" and x["bwk"] for x in gleich):
+                        rev = [x for x in gleich if x["gruppe"] in ("Task-Review", "Re-Review") and x["bwk"]]
                         fixer = sum(1 for x in gleich if x["gruppe"] == "Fix")
                         tasks.append((sum(sum(x["bwk"][:2]) for x in rev),
-                                      sum(x["betr"] or 0 for x in rev), r["fix"] + fixer))
+                                      sum(x["betr"] or 0 for x in rev), sum(x["fix"] for x in impl) + fixer))
                 n = len(tasks)
                 werte = [je_lauf(sum(x[0] for x in tasks), n), je_lauf(sum(x[1] for x in tasks), n),
                          je_lauf(sum(x[2] for x in tasks), n)]
@@ -529,7 +537,14 @@ def cmd_summarize_all(a):
         r = lies_zeilen(pfad, uebersprungen)
         schluessel = (repo.lower(), name)
         alt = gewaehlt.get(schluessel)
-        wert = (len(r), os.path.getmtime(pfad))
+        with open(pfad, encoding="utf-8") as f:
+            inhalt = f.read()
+        # Meiste Zeilen; bei Gleichstand mehr Urteile und Threads, dann Datei außerhalb eines Worktree-Ordners
+        # (Haupt-Checkout), zuletzt die jüngere. Die mtime allein entscheidet nie: bewerte, Re-Import und
+        # Threads ändern die Zeilenzahl nicht.
+        urteile = sum(1 for x in r if x["bwk"] or x["betr"] is not None) + inhalt.count("↳")
+        im_worktree = any(f"{os.sep}{o}{os.sep}" in pfad for o in (".worktrees", os.path.join(".claude", "worktrees")))
+        wert = (len(r), urteile, not im_worktree, os.path.getmtime(pfad))
         if alt is None or wert > alt[0]:
             gewaehlt[schluessel] = (wert, repo, pfad, r, uebersprungen)
     doppelt = betrachtet - len(gewaehlt)
@@ -719,6 +734,16 @@ def tf_norm(tf):
     return re.sub(r"^(?:PR\s*#?|#)", "", str(tf).strip(), flags=re.I).casefold()
 
 
+def beschreibung_teilen(beschr):
+    """Agent-Beschreibung in (TF, Rolle, Präfix erkannt); gleiche Schreibweise wie die Zeilen aus `import`:
+    „PR12“ wird „12“, „TF2a“ und „tf6:“ werden „TF2A“ und „TF6“."""
+    m = PRAEFIX.match(beschr)
+    tf, rolle = ((m.group(2) or m.group(1)), m.group(3)) if m else ("–", beschr)
+    if m and not tf.isdigit():
+        tf = "audit" if tf.lower() == "audit" else tf.upper()
+    return tf, rolle, bool(m)
+
+
 def zeitstempel(text):
     try:
         return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
@@ -813,10 +838,7 @@ def cmd_import(a):
             geschachtelt += 1  # läuft unter einem Subagenten; dessen <usage> enthält ihn nicht, die Statistik führt nur die Agenten der Hauptsession
             continue
         beschr = einzeilig((meta.get("description") or aid).strip())
-        m = PRAEFIX.match(beschr)
-        tf, rolle = ((m.group(2) or m.group(1)), m.group(3)) if m else ("–", beschr)
-        if m and not tf.isdigit():
-            tf = "audit" if tf.lower() == "audit" else tf.upper()
+        tf, rolle, m = beschreibung_teilen(beschr)
         if nur_tf and tf_norm(tf) not in nur_tf:
             if not m:
                 ohne_praefix.append(beschr)
