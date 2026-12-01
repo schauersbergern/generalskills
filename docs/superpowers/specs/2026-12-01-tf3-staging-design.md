@@ -118,6 +118,32 @@ Mit `dynamisch` und `ziel=<host>` greift der TF2-Agent nach dem Docker-Lauf zus�
    - Protokoll: der Ordner `pentest-staging/` ist das Ziel; `agent.anfragen.jsonl` bekommt kein Zielfeld (TF3-D8 prüft Nikolaus über den Ordner).
    - Token: gemeinsamer Teil `agent` 1,5 Mio.; der Docker-Lauf darf höchstens 1,0 Mio. davon nutzen, wenn `ziel=` gesetzt ist (`--reserve-staging` intern), damit 0,5 Mio. für Staging bleiben. Grenze in `dynamisch.md`.
 
+### 4.9 Nachträge aus Spec-Review R2 (gehen allem Vorherigen vor, auch § 2 und § 6)
+
+1. **`staging.py` ist eine reine Bibliothek, kein CLI (R2-W7, ersetzt § 4.8 Nr. 1):** `scripts/staging.py` hat keinen `__main__`-Einstieg; `pentest_mcp.py` (im MCP-Server-Prozess) und die Probe in `pentest.py starten` rufen `staging.anfrage(…)` im eigenen Prozess auf. Damit gibt es keinen Aufrufweg für die Session; die PPID-Abstammungsprüfung entfällt. Bedrohungsmodell (ehrlich, in `dynamisch.md`): Die Grenze gegen eine manipulierte Hauptsession sind deren Rechte (Eval: keine Regel für Netzwerkwerkzeuge); der Skill verhindert, dass ein **Skript-Aufruf** der Session Staging erreicht, und verhindert durch die Erlaubtliste, dass der Agent fremde Hosts erreicht. Session-Bash-Befehle mit `staging` bleiben ein Netzregel-Verstoß (Eval).
+2. **Client-Übergabe per stdin (R2-B1, ersetzt Argumente in § 4.2):** `docker run -i … node:22-slim@sha256:<digest> node --input-type=module -e <inhalt von docker/staging-anfrage.mjs>` ohne weitere Argumente; Schema, Host, Port, Methode, Pfad, Header und Body gehen als ein JSON-Objekt über stdin (Host und Zugänge nie in argv, nie in `ps`). Pflichttest: genau die argv, die `staging.py` baut (ohne das Präfix bis einschließlich Image), läuft mit Host-Node gegen einen lokalen Test-Server (Fake-`docker` startet per `execvp` echtes Node, Muster `test_poc.py:3459-3462`); die Loopback-Lockerung kommt dabei über die Umgebungsvariable `SECURITY_AUDIT_STAGING_TEST_LOOPBACK=1`, die `staging.py` nie an `docker run` weitergibt (Test dafür). Digest von `node:22-slim` wird in `staging.py` als Konstante festgelegt (Plan-Phase misst ihn ohne Netz aus dem lokalen Image oder lässt ihn offen mit `--pull never` + Hinweis bei fehlendem Image).
+3. **SSRF im Staging-Modus ausgeschlossen (R2-W1):** Der Staging-Prompt verbietet SSRF-Tests ganz (kein Abruf fremder Adressen über die App). `staging.py`/`pentest_mcp.py` lehnen im Staging-Modus jeden Wert in Pfad/Query/Header/Body ab, der wie ein Netzziel aussieht: IPv4 in jeder Schreibweise (Punkt, Dezimal-Ganzzahl, Hex, Oktal, Kurzform), IPv6-Literale, `host:port`, jeder FQDN-artige Token (`[a-z0-9-]+(\.[a-z0-9-]+)+\.[a-z]{2,}`) außer dem Staging-Host selbst (der dem Modell ohnehin unbekannt ist) und `example.invalid`, URLs jeder Art. Die Regel ist Erkennung; Grenze in `dynamisch.md` (Staging hat kein internes Netz; ein dennoch gefundener SSRF-Weg kann in die Kundeninfrastruktur reichen).
+4. **Methoden-Override gesperrt (R2-W2):** Ohne `schreibend` werden zusätzlich Header `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override` und Parameter `_method`/`__method` (Query, Body) abgelehnt; „GET mit Seiteneffekt“ ist Grenze in `dynamisch.md`.
+5. **Platzhalter gebunden (R2-W3):** `<ZUGANG:name>` wird nur im Header mit genau dem `header_name` dieses Zugangs ersetzt (Groß-/Kleinschreibung egal); anderswo (andere Header, Pfad, Body) → Werkzeugfehler. Reihenfolge: erst alle Prüfungen (Netzregel, Override, Methoden), dann ersetzen. Antworten maskieren Zugangswerte als `<ZUGANG:name>` (zusätzlich zu den bisherigen Formen auch Base64 der Werte).
+6. **Synthetische Maskennamen (R2-W4):** Maskierpaare für Zugänge heißen `ZUGANG_1` … (bestehen `poc.ENV_NAME_RE`), der Host `ZIEL`; die Anzeige im Datenblock bleibt `<ZUGANG:name>`.
+7. **Host-Prüfung nur bei Staging-Bericht (R2-W5, ersetzt § 4.8 Nr. 8 teilweise):** `rendern`/`erstellen` prüfen gegen die Hosts der Erlaubtliste nur, wenn der Bericht eine `quelle` `pentest-agent-staging` oder einen Staging-Zählhinweis enthält. Tests setzen `HOME` auf ein Temp-Verzeichnis.
+8. **Gesamtbudget für `starten --ziel` (R2-W6):** 540 s; jeder Schritt (Anmeldung, p1-Probe, Pull, Staging-Probe, Docker-Version) bekommt den Rest; Ablauf → Exit 3 `zeitgrenze-start` mit Hinweis.
+9. **Andockpunkte ergänzt (R2-W8):** `laufrahmen.py` (Schema von `start.json` bekommt optional `ziel_art`; Runner-Einstieg mit Ziel), `pentest.py` (Argumente `--ziel`/`--staging`, `RAHMEN` je Ziel, `pentest_ordner`/`beleg_ordner` je Ziel), `replay_kind.py:317` (Stream-Maskierung als optionaler Parameter der Sitzung, Standard aus → TF1/TF2 unverändert), `pentest_mcp.py:552` (Kandidatendatei im Staging-Modus maskiert). Erlaubte Teständerungen zusätzlich: `test_laufrahmen.py`, `test_replay_kind.py` (nur neue Fälle; bestehende unverändert grün).
+10. **Kleinere Festlegungen (R2-Klein):**
+    - Eigene Kategorie `keine-instanz-staging` mit eigenem Hinweis; `keine-instanz` bleibt für p1.
+    - Client-Exit-Codes: 0 Antwort, 1 Fehler/Zeit, 2 ungültig, 4 Ziel abgelaufen/entzogen (Liste beim Aufruf erneut geprüft), 5 Docker; mitten im Lauf beendet Exit 4 die Sitzung → `warten` Exit 4 Kategorie `ziel-abgelaufen`.
+    - Prompt-Varianten für Staging: Netz („freigegebene Staging-Umgebung, nicht isoliert“), Platzhalter-Nutzung, ändernde Anfragen nur bei `schreibend`.
+    - Token-Reserve: `start.json` des Docker-Laufs trägt `reserve_agent: 500000`, wenn `ziel=` gesetzt ist; `replay_budget.Budget` bekommt einen optionalen Parameter `reserve`, der `rest()` entsprechend kürzt.
+    - TF3-D8 prüfbar: `agent.anfragen.jsonl` im Staging-Lauf mit festem Feld `ziel: "staging"` und `host_ok: true` (vom Client bestätigt, Host selbst nicht).
+    - Takt-Datei: `O_NOFOLLOW`, Besitzerprüfung, Rechte 0600; auch die Probe nimmt den Takt.
+    - Tests mit „falschem Runner“ nutzen eigene Hilfsprozesse, nie die PID von pytest.
+    - Kundensatz Staging ohne Rückbezug: „Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) eine freigegebene Staging-Umgebung mit synthetischen Testdaten untersucht; Beobachtungen dort wurden ausschließlich in der isolierten Testinstanz nachgeprüft.“
+    - Vermerk „nur auf Staging beobachtet (Stand der Staging-Umgebung kann vom geprüften Commit abweichen)“; Grenze in `dynamisch.md`.
+    - `ziele.py` lehnt zusätzlich `.localhost` und Hosts mit Punkt am Ende ab; optionales Feld `repo` je Eintrag (gesetzt → nur für Audits dieses Repos, Vergleich mit `kontext.repo`).
+    - Hinweis „Pentest-Agent (Staging): Kandidaten ohne Route in pentest-staging/kandidaten.jsonl“ (fester Text, ohne Inhalt), wenn es Kandidaten mit `route: null` gibt.
+    - SKILL.md: bei `ziel-nicht-freigegeben` kein zweiter Versuch, keine Host-Variante.
+    - § 2 und § 6 sind durch § 4.8/4.9 überholt, wo sie widersprechen (CLI-Unterbefehl, Zugänge an Anthropic, `--pull missing`).
+
 ## 5. Abnahmekriterien (DoD)
 
 | ID | Nachweis | Kriterium | Umsetzung |
@@ -146,4 +172,4 @@ Mit `dynamisch` und `ziel=<host>` greift der TF2-Agent nach dem Docker-Lauf zus�
 
 ## 7. Offene Review-Punkte
 
-R1 (opus-xhigh): 1 Blocker, 7 Wichtig, 19 Klein; alle angenommen (§ 4.8). Abweichung vom Ist-Text des Feature-Files: eigenes Skript `staging.py` statt `poc.py`-Unterbefehl (Sicherheit, R1-B1).
+R1 (opus-xhigh): 1 Blocker, 7 Wichtig, 19 Klein; alle angenommen (§ 4.8). Abweichung vom Ist-Text des Feature-Files: eigenes Skript `staging.py` statt `poc.py`-Unterbefehl (Sicherheit, R1-B1). R2 (opus-xhigh, frisch): 1 Blocker, 8 Wichtig, 18 Klein; alle angenommen (§ 4.9; `staging.py` wird reine Bibliothek ohne CLI).
