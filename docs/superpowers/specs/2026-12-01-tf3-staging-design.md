@@ -81,6 +81,43 @@ Mit `dynamisch` und `ziel=<host>` greift der TF2-Agent nach dem Docker-Lauf zus�
 - `references/dynamisch.md`: Abschnitt „Staging-Ziel“ (Erlaubtliste-Format, Gründe, Exit-Codes, Hinweise, Grenzen: Staging-Daten gehen an Anthropic, Weiterleitungen nicht verfolgt, 2 Requests/s, kein Beleg).
 - README: Zeile und Ops-Hinweis (Erlaubtliste anlegen, Rechte 600).
 
+### 4.8 Nachträge aus Spec-Review R1 (gehen § 3–4.7 vor)
+
+1. **Kein `poc.py`-Unterbefehl, sondern eigenes Skript mit Abstammungsprüfung (R1-B1):** Der Staging-Client heißt `scripts/staging.py anfrage …` (kein Session-Bash-Recht deckt ihn: die Eval-Regel `poc.py *` greift nicht; SKILL.md nennt ihn nie als Aufrufzeile). Er läuft nur, wenn (a) `<zustand>/pentest-staging/runner.lock` gehalten wird (lebender Runner), (b) `start.json` dort genau diesen Host nennt, (c) der Aufrufer über die PPID-Kette vom Runner abstammt (PID **und** Startzeit von `runner.pid` abgeglichen, höchstens 6 Ebenen: Runner → claude → MCP-Server → staging.py). Sonst Exit 2 „nicht im Staging-Lauf“ ohne Request. Die Probe von `starten` ist eine interne Funktion von `pentest.py` unter der Sperre (keine Abstammungsprüfung nötig, gleicher Prozess). Abweichung vom Ist-Text des Feature-Files („neues Unterkommando“): Sicherheitsgrund, kein „Entschieden“-Punkt. Netzregel/`test_skill_text`: Ein Session-Bash-Befehl mit `staging.py` ist ein Verstoß (Eval `pruefe_netz` und Vertragstest).
+2. **Zugänge nie an das Modell (R1-W1):** Der Datenblock der Nutzernachricht nennt Zugänge nur als Platzhalter `<ZUGANG:name>` (mit `header_name`); der MCP-Server ersetzt Platzhalter in Header-Werten vor dem Client-Aufruf durch die Werte aus dem MCP-Auftrag. Damit stehen die Werte weder im Stream noch in Kandidaten. Zusätzlich maskiert der Runner `agent.stream.jsonl` und die Kandidatendatei beim Schreiben mit derselben `Maskierung` (Host + Zugänge + `--env`), und das Aufrufprotokoll ebenso. Gilt nur für Staging; TF2-Docker bleibt unverändert.
+3. **Kein Host-Mount (R1-W2):** Das Client-Skript geht als `node --input-type=module -e <inhalt>` in den Container (Inhalt aus `docker/staging-anfrage.mjs` gelesen, Body weiter per stdin). `poc.py:8`/`test_poc.py:1876-1881` bleiben gültig.
+4. **Standardport (R1-W3):** Der Client vergleicht den effektiven Port (`url.port || (schema == "https" ? 443 : 80)`). Test mit 443/80.
+5. **Staging-Modus schreibt nur mit Freigabe, keine SSRF-Ziele (R1-W4):** Eintragsfeld `schreibend` (Standard `false`): ohne Freigabe nur GET, HEAD, OPTIONS (andere Methoden → Werkzeugfehler, zählt nicht). Im Staging-Modus ist **jede** Host-Angabe in Pfad, Header oder Body (auch `app`, `db`, `localhost`, Loopback, `{"host": …}`-Felder nach Erkennungsregel, E-Mail-Adressen außer `@example.invalid`) ein Werkzeugfehler. Header `Host`, `X-Forwarded-Host`, `X-Forwarded-For`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL` werden abgelehnt. Prompt (Staging-Text): keine Mails, Webhooks, Zahlungen; E-Mail-Adressen nur `@example.invalid`; keine Daten löschen.
+6. **Kundenbericht getrennt (R1-W5):** Zwei Regexe (Docker/Staging). Der Docker-Satz nur bei Docker-Zählhinweis mit r ≥ 1; der Staging-Satz nur bei Staging-Zählhinweis mit r ≥ 1. Der Staging-Lauf startet nur, wenn `p1` läuft (`rolle-p1.json` + Probe wie TF2); sonst Exit 3 `keine-instanz` mit Hinweis „Pentest-Agent (Staging) entfällt: keine Docker-Instanz zum Nachprüfen“.
+7. **Status von Staging-Befunden (R1-W6):**
+
+| Lage | Status |
+|---|---|
+| Staging-Kandidat ohne Route | `verdacht`, `beschreibung` mit „nur auf Staging beobachtet“ |
+| mit Route, Prüfer bestätigt in Docker | `bestätigt` (Beleg aus Docker) |
+| mit Route, Prüfer widerlegt oder nicht nachstellbar, `quelle` nur `pentest-agent-staging` | `unbestätigt` mit Vermerk „nur auf Staging beobachtet“ (nie „Verworfen“), `code_pfad` aus der Zuordnung |
+| mit Route, gemischte `quelle` (auch Reviewer/Docker-Agent) | Prüferurteil wie bisher; wird es „verworfen“, steht der Vermerk „auf Staging beobachtet“ in `grund` |
+
+8. **Host nie im Bericht — mit Mechanismus (R1-W7):** `bericht.py rendern` und `kundenbericht.py erstellen` lesen die Hosts der Erlaubtliste (falls lesbar; fehlt sie, keine Prüfung) und lehnen jedes Befund- und Kundenfeld sowie jeden Hinweis ab, der einen davon enthält (Groß-/Kleinschreibung egal): Schemafehler „Staging-Host im Bericht“ ohne Wert, Exit 2 bzw. Kundenbericht-Kategorie `inhalt`. Testbar.
+9. **Kleinere Festlegungen (R1-Klein):**
+   - Host und Zugangswerte unter 6 Zeichen → `starten` Exit 3 `maskierung`; Host wird ohne Beachtung der Schreibweise maskiert.
+   - `SECURITY_AUDIT_ZIELE` entfällt; Tests setzen `HOME` (wie `test_poc.py:86-93`).
+   - Tests: End-zu-End mit Fake-`docker` prüft „kein `docker run`“ bei abgelehntem Ziel (TF3-D1); Redirect- und Pfadtests laufen mit Node auf dem Host gegen 127.0.0.1 über eine Testnaht des Clients, die die Host-Regeln für den Test lockert (`--test-loopback`, nur vom Testcode gesetzt, nie von `staging.py`).
+   - Rate-Limit: Sperrdatei je Host-Hash im Temp-Ordner (`<tmp>/security-audit-staging-<sha256(host)[:16]>.takt`), `flock` mit Frist 30 s, 0,5 s schlafen **unter** der Sperre, freigeben, dann Request. Gilt prozess- und laufübergreifend je Host.
+   - `node:22-slim` per explizitem `docker pull` mit `PULL_TIMEOUT` in `starten` (Probe), danach `--pull never`; Container mit `--user node`.
+   - `ziele.py` lehnt alle IP-Literale ab (auch `2130706433`, `0x7f.1`, `127.1`), einstufige Namen, `.local`, `.lan`, `.home.arpa`, `.internal`, `metadata`; DNS-Antworten auf private IPs bleiben ungeprüft (Grenze in `dynamisch.md`).
+   - Alle Staging-Hinweise mit Präfix „Pentest-Agent (Staging)“; Zählhinweis „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“.
+   - `pentest_mcp.py`: eigene Fehlertexte je Exit-Code im Staging-Modus; Exit 3 des Clients mitten im Lauf (Eintrag abgelaufen) beendet die Sitzung (Runner erkennt es im Protokoll, Kategorie `ziel-abgelaufen`).
+   - Reihenfolge in `starten --ziel`: Erlaubtliste zuerst (vor `claude`), damit TF3-D1 unabhängig von der CLI ist. Kategorie `ziel-nicht-freigegeben` (Exit 2) unterscheidet sich von `argumente`/`auftrag` nur über die Kategoriezeile; SKILL.md trennt danach.
+   - Body-Grenze: Request-Body ≤ 64 KiB (wie TF2), Antwort-Body ≤ 4096 Bytes. Client-Pfadregel = `poc._typ_pfad` plus: kein `://` irgendwo, kein `@`.
+   - Kategorie `ziele-rechte` für Rechteverstoß.
+   - `warten`/`stoppen`/`kandidaten` nehmen `--staging` (entschieden).
+   - Zugänge der Erlaubtliste **ersetzen** im Staging-Lauf die Seed-Zugänge des Auftrags.
+   - TLS: keine eigene CA; `NODE_TLS_REJECT_UNAUTHORIZED` und `NODE_EXTRA_CA_CERTS` werden nie in den Container gereicht; interne CA → `keine-instanz` (Grenze in `dynamisch.md`).
+   - Erlaubte TF2-Teständerungen (abschließend): `test_pentest_mcp.py` (Auftragsschlüssel `ziel`), `test_pentest.py` (Rahmen-Parameter, `--ziel`/`--staging`), `test_pentest_runner.py` (Sitzung mit Ziel), `test_bericht.py`/`test_kundenbericht.py` (dritte `quelle`, getrennte Regexe), `test_skill_text.py` (Verträge), `test_poc.py` (`RUNNER_ORDNER`). Alle übrigen TF1/TF2-Tests unverändert grün.
+   - Protokoll: der Ordner `pentest-staging/` ist das Ziel; `agent.anfragen.jsonl` bekommt kein Zielfeld (TF3-D8 prüft Nikolaus über den Ordner).
+   - Token: gemeinsamer Teil `agent` 1,5 Mio.; der Docker-Lauf darf höchstens 1,0 Mio. davon nutzen, wenn `ziel=` gesetzt ist (`--reserve-staging` intern), damit 0,5 Mio. für Staging bleiben. Grenze in `dynamisch.md`.
+
 ## 5. Abnahmekriterien (DoD)
 
 | ID | Nachweis | Kriterium | Umsetzung |
@@ -109,4 +146,4 @@ Mit `dynamisch` und `ziel=<host>` greift der TF2-Agent nach dem Docker-Lauf zus�
 
 ## 7. Offene Review-Punkte
 
-(nach den Reviews)
+R1 (opus-xhigh): 1 Blocker, 7 Wichtig, 19 Klein; alle angenommen (§ 4.8). Abweichung vom Ist-Text des Feature-Files: eigenes Skript `staging.py` statt `poc.py`-Unterbefehl (Sicherheit, R1-B1).
