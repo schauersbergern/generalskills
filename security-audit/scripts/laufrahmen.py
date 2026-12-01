@@ -8,10 +8,13 @@ Sicherheitsgrenze wie `prozess.py`: Signale gehen nur über `prozess.py` an Grup
 (nie `pkill`, nie ein Name). Nach außen (stdout und stderr an die Hauptsession) gelangen nur feste Wörter, Zahlen und die festen Hinweistexte des CLI, nie Text aus Auftrag, Modell
 oder Mitschnitt: `warten` gibt nur aus, was `status_pruefen` geprüft und `ergebnis_bauen` neu aufgebaut hat.
 
-Schnittstelle: `Rahmen(ordnername, *, skript, befehl, status_datei, status_pruefen, ergebnis_bauen, kategorien, hinweise, leerer_status, sperre_gehalten=None)`
-- `ordnername`: Unterordner des Zustandsordners (`<realpath(tmp)>/security-audit-<lauf>/<ordnername>/`): `dynamisch` (Replay) oder `pentest` (Agent). Alle Dateien des Rahmens liegen darin;
+Schnittstelle: `Rahmen(ordnername, *, skript, befehl, status_datei, status_pruefen, ergebnis_bauen, kategorien, hinweise, leerer_status, sperre_gehalten=None, intern_argument=None)`
+- `ordnername`: Unterordner des Zustandsordners (`<realpath(tmp)>/security-audit-<lauf>/<ordnername>/`): `dynamisch` (Replay), `pentest` (Agent, Docker-Instanz) oder `pentest-staging` (Agent,
+  Staging-Ziel, TF3); erlaubt sind `[a-z]+` und `[a-z]+-[a-z]+` (`ORDNER_RE`: kein Punkt, kein Schrägstrich). Alle Dateien des Rahmens liegen darin;
   zwei Rahmen mit verschiedenem Namen teilen weder Sperre noch PID-Datei noch Herzschlag noch Status (`test_laufrahmen.py::test_zwei_rahmen_getrennte_sperren`).
-- `skript`: absoluter Pfad des CLI; `starten` startet es als `<python> -I <skript> --intern-laufen <lauf>` (der Name steht auch in den Meldungen auf stderr). `befehl`: Name in `runner.pid`.
+- `skript`: absoluter Pfad des CLI; `starten` startet es als `<python> -I <skript> --intern-laufen <lauf> [<intern_argument>]` (der Name steht auch in den Meldungen auf stderr).
+  `intern_argument` (optional, `[a-z]+`): das dritte Argument des internen Einstiegs, das dem CLI die Zielart des Rahmens nennt (`staging`; ohne Angabe nur zwei Argumente, wie `replay.py`).
+  `befehl`: Name in `runner.pid`.
 - `status_datei`: Dateiname des Status (`replay-status.json`). `status_pruefen(daten) -> dict | None` ist die **einzige** Prüfung des Status (Schema und Normalisierung gehören dem CLI;
   ein ungültiger Status gilt wie ein fehlender), `ergebnis_bauen(status) -> dict` baut daraus die Ausgabe von `warten`. Beide sind Funktionen, kein Schema-Dict: Wer die Rahmen von
   `replay.py` baut, übergibt `lambda daten: status_pruefen(daten)` usw., die beim Aufruf im Modul nachschlagen (so greifen Patches auf `replay.*` weiter).
@@ -23,16 +26,20 @@ Schnittstelle: `Rahmen(ordnername, *, skript, befehl, status_datei, status_pruef
   der `kategorien`), `feld` (nur bei Kategorie `init-pruefung`).
 - Ordner und Dateien: `ordner(lauf)`, `ordner_betreten(lauf)` (legt `<zustand>/<ordnername>/` an, 0700, und wechselt per `chdir` dorthin, bevor irgendetwas anderes geschieht),
   `herzschlag_pfad/herzschlag_beruehren(ordner)`, `status_schreiben/status_lesen(ordner)` (`status_schreiben` prüft vorher mit `status_pruefen`, `ValueError` bei Verstoß: ein Fehler des
-  Runners soll nicht erst `warten` überraschen; atomar), `start_lesen(ordner)` (`start.json`: `{"version": 1, "lauf", "auftrag", "repo"}`, absolute Pfade; `ValueError`).
+  Runners soll nicht erst `warten` überraschen; atomar), `start_lesen(ordner)` (`start.json`: `{"version": 1, "lauf", "auftrag", "repo"}`, absolute Pfade, dazu optional `reserve_agent`
+  (ganze Zahl >= 0: Token des Teils `agent`, die der Runner nicht verbrauchen darf, `Budget(…, reserve=…)`; Standard 0, nur bei einem Wert > 0 in der Datei) und `ziel_host` (Staging: der Host
+  des Ziels, ein Wort aus druckbaren ASCII-Zeichen ohne Leerraum; nur in der Datei 0600 des Staging-Rahmens, nie in einer Ausgabe); `start_lesen` gibt immer beide Schlüssel zurück, `0` und
+  `None` ohne Eintrag; `ValueError` bei fehlender oder ungültiger Datei). Die Zielart steht nicht in der Datei, sondern nur im dritten Argument des Einstiegs (`intern_argument`).
 - Sperre: `sperre_nehmen(ordner) -> int`, `sperre_gehalten(ordner) -> bool`. `runner_pid_schreiben(ordner, pid)`.
 - Ablauf von `starten`: `starten(lauf, ordner, *, auftrag, repo, voraussetzungen)` nimmt die Sperre, beendet das Kind eines früheren Runners (`kind_eines_frueheren_runners_beenden`), räumt den
   Zustand eines früheren Starts weg (`zuruecksetzen`: Status, `runner.pid`, `start.json`, frischer `herzschlag`), ruft `voraussetzungen()` (Vorprüfungen des CLI, hier dürfen
-  `Abbruch`-Ausnahmen entstehen), schreibt `start.json` und startet den Runner (`runner_starten`); danach schließt es seinen Deskriptor der Sperre. Der Aufrufer prüft Argumente und Auftrag
-  vorher (ohne Sperre) und gibt danach seine Ausgabe.
+  `Abbruch`-Ausnahmen entstehen), schreibt `start.json` (mit `reserve_agent` und `ziel_host`, wenn der Aufrufer sie übergibt) und startet den Runner (`runner_starten`); danach schließt es
+  seinen Deskriptor der Sperre. Der Aufrufer prüft Argumente und Auftrag vorher (ohne Sperre) und gibt danach seine Ausgabe.
 - `warten(ordner, sekunden) -> int`: 0 (fertig: `ergebnis_bauen(status)` als JSON-Zeile), 4 (vorzeitig: `kategorie: <k>`, `hinweis: <Text>`, danach das Ergebnis-JSON mit allem, was schon erhoben wurde;
   ist der Runner ohne Endstatus verschwunden, beendet `warten` zuvor das Kind, das er hinterließ: `kind_eines_toten_runners_beenden`) oder 5 (läuft noch; der Aufrufer meldet `laeuft`); die Ausgabe für Exit 4 steht auch einzeln als `vorzeitig(status, kategorie)` bereit. `RahmenFehler("kein-runner")`, wenn für den Lauf nie ein Runner gestartet wurde. `stoppen(ordner) -> "beendet" | "nichts"`
   (`prozess.stoppen_fuer`; `RahmenFehler("stoppen-fehlgeschlagen")`, wenn ein Signal nötig war und scheiterte).
-- Runner: `runner_einstieg(lauf, laufen)` (der interne Einstieg `--intern-laufen`: `chdir`, prüfen, dass jemand die Sperre hält, dann `laufen(lauf) -> int`),
+- Runner: `runner_einstieg(lauf, laufen)` (der interne Einstieg `--intern-laufen`: `chdir` in den Ordner dieses Rahmens, prüfen, dass jemand die Sperre hält, dann `laufen(lauf) -> int`; welcher
+  Rahmen es ist, wählt das CLI aus dem dritten Argument),
   `abbruch_ueberwachung(ordner, frist_s, herzschlag_s) -> Ueberwachung`; `Ueberwachung.signal_handler_installieren()`, `.abbrechen() -> str | None`, `.im_fenster(funktion, *args)`.
 - Fehler: Der Rahmen wirft `RahmenFehler(grund, meldung)` mit `grund` aus `GRUENDE` (`lauf`, `laeuft-bereits`, `intern`, `kein-runner`, `stoppen-fehlgeschlagen`) und einer Meldung ohne
   Werte. Exit-Code und Kategorie wählt das CLI (die Kategorien der Ausgabe stehen in seiner Moduldoku und, wörtlich als `_Abbruch(<n>, "<kategorie>")`, in seinem Code: `test_skill_text.py`
@@ -80,6 +87,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import prozess  # noqa: E402
 
 LAUF_RE = re.compile(r"[0-9a-f]{8}")
+ORDNER_RE = re.compile(r"[a-z]+(-[a-z]+)?")        # Ordnername eines Rahmens: `dynamisch`, `pentest`, `pentest-staging`
+INTERN_RE = re.compile(r"[a-z]+")                  # drittes Argument von `--intern-laufen` (`staging`)
+HOST_RE = re.compile(r"[!-~]{1,255}")              # `ziel_host` in `start.json`: ein Wort aus druckbaren ASCII-Zeichen (die Prüfung gegen die Erlaubtliste gehört `ziele.py`)
 SPERR_DATEI, PID_DATEI, LOG_DATEI, HERZSCHLAG_DATEI = "runner.lock", "runner.pid", "runner.log", "herzschlag"
 START_DATEI, KIND_PID_DATEI = "start.json", "kind.pid"
 HERZSCHLAG_ABSTAND = 30.0                          # `warten` berührt `herzschlag` mindestens so oft (die Frist des Runners ist deutlich länger)
@@ -271,12 +281,15 @@ class Rahmen:
     """Der Prozessrahmen eines CLI mit Runner (Moduldoku): Ordner, Sperre, Status, `starten`, `warten`, `stoppen`, Überwachung des Runners."""
 
     def __init__(self, ordnername: str, *, skript: str, befehl: str, status_datei: str, status_pruefen, ergebnis_bauen, kategorien, hinweise: dict, leerer_status: dict,
-                 sperre_gehalten=None):
-        if not re.fullmatch(r"[a-z]+", ordnername) or os.path.basename(status_datei) != status_datei or not status_datei:
+                 sperre_gehalten=None, intern_argument: str | None = None):
+        if not ORDNER_RE.fullmatch(ordnername) or os.path.basename(status_datei) != status_datei or not status_datei:
             raise ValueError("Ordnername oder Statusdatei ungültig")
+        if intern_argument is not None and not INTERN_RE.fullmatch(intern_argument):
+            raise ValueError("intern_argument ungültig")
         if GRUND_RUNNER not in kategorien or any(k not in hinweise for k in kategorien):
             raise ValueError("kategorien muss runner-abgebrochen enthalten und hinweise muss alle kategorien abdecken")
         self.ordnername, self.skript, self.skript_name, self.befehl = ordnername, skript, os.path.basename(skript), befehl
+        self.intern_argument = intern_argument
         self.status_datei, self._status_pruefen, self._ergebnis_bauen = status_datei, status_pruefen, ergebnis_bauen
         self.kategorien, self.hinweise, self.leerer_status = kategorien, hinweise, leerer_status
         self._sperre_gehalten = sperre_gehalten if sperre_gehalten is not None else _sperre_direkt
@@ -337,20 +350,28 @@ class Rahmen:
         except (ValueError, RecursionError):
             return None
 
-    def start_schreiben(self, ordner: str, lauf: str, auftrag: str, repo: str) -> None:
-        atomar_schreiben(os.path.join(ordner, START_DATEI), {"version": 1, "lauf": lauf, "auftrag": auftrag, "repo": repo}, self._praefix)
+    def start_schreiben(self, ordner: str, lauf: str, auftrag: str, repo: str, *, reserve_agent: int = 0, ziel_host: str | None = None) -> None:
+        """`start.json` (0600) schreiben; `reserve_agent` und `ziel_host` nur, wenn sie gesetzt sind (ohne sie bleibt die Datei wie in TF1/TF2)."""
+        daten = {"version": 1, "lauf": lauf, "auftrag": auftrag, "repo": repo}
+        if reserve_agent:
+            daten["reserve_agent"] = reserve_agent
+        if ziel_host is not None:
+            daten["ziel_host"] = ziel_host
+        atomar_schreiben(os.path.join(ordner, START_DATEI), daten, self._praefix)
 
     def start_lesen(self, ordner: str) -> dict:
-        """`{"lauf", "auftrag", "repo"}` aus `start.json` (geschrieben von `starten`); `ValueError`, wenn sie fehlt oder nicht passt."""
+        """`{"lauf", "auftrag", "repo", "reserve_agent", "ziel_host"}` aus `start.json` (geschrieben von `starten`; `reserve_agent` 0 und `ziel_host` `None` ohne Eintrag); `ValueError`,
+        wenn sie fehlt oder nicht passt."""
         roh = klein_lesen(os.path.join(ordner, START_DATEI), START_MAX)
         try:
             daten = json.loads(roh.decode("utf-8")) if roh is not None else None
         except (ValueError, RecursionError):
             daten = None
         if not (isinstance(daten, dict) and daten.get("version") == 1 and isinstance(daten.get("lauf"), str) and LAUF_RE.fullmatch(daten["lauf"])
-                and all(isinstance(daten.get(k), str) and os.path.isabs(daten[k]) for k in ("auftrag", "repo"))):
+                and all(isinstance(daten.get(k), str) and os.path.isabs(daten[k]) for k in ("auftrag", "repo"))
+                and ganzzahl(daten.get("reserve_agent", 0)) and (daten.get("ziel_host") is None or (isinstance(daten["ziel_host"], str) and HOST_RE.fullmatch(daten["ziel_host"])))):
             raise ValueError("start.json fehlt oder ist ungültig")
-        return {"lauf": daten["lauf"], "auftrag": daten["auftrag"], "repo": daten["repo"]}
+        return {"lauf": daten["lauf"], "auftrag": daten["auftrag"], "repo": daten["repo"], "reserve_agent": daten.get("reserve_agent", 0), "ziel_host": daten.get("ziel_host")}
 
     def hinweis_text(self, kategorie: str, feld: str | None = None) -> str:
         """Fester Hinweistext zu einer Kategorie (bei `init-pruefung` mit dem Feld)."""
@@ -407,8 +428,8 @@ class Rahmen:
         env["PWD"] = ordner
         log = os.open(os.path.join(ordner, LOG_DATEI), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
-            proc = subprocess.Popen([sys.executable, "-I", self.skript, "--intern-laufen", lauf], stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=ordner,
-                                    env=env, pass_fds=(sperre,), start_new_session=True, close_fds=True)
+            argv = [sys.executable, "-I", self.skript, "--intern-laufen", lauf, *([self.intern_argument] if self.intern_argument else [])]
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=ordner, env=env, pass_fds=(sperre,), start_new_session=True, close_fds=True)
         except OSError:
             raise RahmenFehler("intern", "Runner nicht startbar") from None
         finally:
@@ -419,15 +440,16 @@ class Rahmen:
             prozess.gruppe_beenden(proc.pid, proc=proc)
             raise RahmenFehler("intern", "runner.pid nicht schreibbar") from None
 
-    def starten(self, lauf: str, ordner: str, *, auftrag: str, repo: str, voraussetzungen) -> None:
-        """Die Schritte von `starten` unter der Sperre (Moduldoku); `voraussetzungen()` sind die Vorprüfungen des CLI. `RahmenFehler`, wenn die Sperre schon gehalten wird, ein Kind
-        eines früheren Runners bleibt oder der Runner nicht startet; Ausnahmen aus `voraussetzungen` gehen unverändert durch (die Sperre wird in jedem Fall geschlossen)."""
+    def starten(self, lauf: str, ordner: str, *, auftrag: str, repo: str, voraussetzungen, reserve_agent: int = 0, ziel_host: str | None = None) -> None:
+        """Die Schritte von `starten` unter der Sperre (Moduldoku); `voraussetzungen()` sind die Vorprüfungen des CLI; `reserve_agent` und `ziel_host` landen in `start.json`. `RahmenFehler`,
+        wenn die Sperre schon gehalten wird, ein Kind eines früheren Runners bleibt oder der Runner nicht startet; Ausnahmen aus `voraussetzungen` gehen unverändert durch (die Sperre wird in
+        jedem Fall geschlossen)."""
         sperre = self.sperre_nehmen(ordner)
         try:
             self.kind_eines_frueheren_runners_beenden(ordner)
             self.zuruecksetzen(ordner)
             voraussetzungen()
-            self.start_schreiben(ordner, lauf, auftrag, repo)
+            self.start_schreiben(ordner, lauf, auftrag, repo, reserve_agent=reserve_agent, ziel_host=ziel_host)
             self.runner_starten(lauf, ordner, sperre)
         finally:
             os.close(sperre)                           # nur schließen, nie `LOCK_UN`: der Runner hält dieselbe Sperre
@@ -485,7 +507,7 @@ class Rahmen:
     # -------------------------------------------------------------------------------- Runner
 
     def runner_einstieg(self, lauf: str, laufen) -> int:
-        """Interner Einstieg des Runners (`--intern-laufen <lauf>`, nur von `starten` gestartet): `chdir`, prüfen, dass jemand die Einzelinstanz-Sperre hält (der Runner erbt sie von
+        """Interner Einstieg des Runners (`--intern-laufen <lauf> [<intern_argument>]`, nur von `starten` gestartet): `chdir` in den Ordner dieses Rahmens, prüfen, dass jemand die Einzelinstanz-Sperre hält (der Runner erbt sie von
         `starten`; ohne sie sähe `warten` ihn als tot), dann `laufen(lauf) -> int`; Exit 1 ohne Sperre."""
         ordner = self.ordner(lauf)
         os.chdir(ordner)
