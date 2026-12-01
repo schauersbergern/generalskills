@@ -26,7 +26,8 @@ sys.path.insert(0, HIER)
 import gitkopie  # noqa: E402
 import poc  # noqa: E402
 import prozess  # noqa: E402
-from testhilfe_replay import lebt, replay_lauf, replay_umgebung  # noqa: E402,F401
+from testhilfe_pentest import pentest_lauf, pentest_umgebung  # noqa: E402,F401
+from testhilfe_replay import SCHNELL, lebt, replay_lauf, replay_umgebung  # noqa: E402,F401
 
 POC = os.path.join(HIER, "poc.py")
 SKILL = os.path.dirname(HIER)
@@ -2538,6 +2539,130 @@ def test_auflisten_zeigt_laufenden_runner(replay_lauf, replay_poc):
 
     assert "laeuft=ja" in zeile()
     assert replay_lauf.stoppen().returncode == 0
+    assert "laeuft=nein" in zeile()
+
+
+# ------------------------------------------------------------------------------------ Pentest-Runner (TF2)
+# Wie beim Replay-Runner: Der Runner läuft über `pentest.py starten` mit hängendem Stub (Fixtures `pentest_lauf` und `pentest_umgebung` aus `testhilfe_pentest.py`:
+# PATH nur Stub, kein echtes claude, Fake-docker); `poc.py` läuft daneben mit seinem eigenen Fake-docker. Kein Test sendet ein Signal: Den Runner beendet `poc.py aufraeumen`
+# (der getestete Code) oder der Teardown über `pentest.py stoppen`; PIDs aus Dateien und aus dem Protokoll des Stubs werden nur per `ps` beobachtet (`lebt`).
+
+PROBE_ANTWORT = "status: 200\nheader: content-type: application/json\nbody:\n{\"ok\": true}\n"       # das Fake-docker antwortet der Probe von `pentest.py starten`
+
+
+@pytest.fixture
+def pentest_poc(pentest_lauf, tmp_path):
+    """`poc.py` mit Fake-docker neben einem Pentest-Lauf: dasselbe TMPDIR, also derselbe Zustandsordner `<tmp>/security-audit-<lauf>`, PATH und Umgebung der isolierten
+    Pentest-Umgebung (Stub statt claude), der Fake-docker von `poc.py` liegt davor (eigenes Protokoll)."""
+    (tmp_path / "poc").mkdir()
+    umg = Umgebung(tmp_path / "poc")
+    umg.tmp = type(umg.tmp)(os.environ["TMPDIR"])
+    umg.pid_dateien = {}                                   # Name -> Inhalt der PID-Dateien des Runners, gelesen in `_pentest_runner_mit_kind`
+    yield umg
+    # Teardown (vor dem von `pentest_lauf`): Hat ein fehlerhaftes `aufraeumen` `pentest/` samt PID-Dateien gelöscht, lebt der Runner weiter und `pentest.py stoppen` fände
+    # ihn nicht. Die beim Start gelesenen PID-Dateien zurückschreiben, damit `stoppen` ihn (nach Startzeit-Abgleich) beendet.
+    for name, inhalt in umg.pid_dateien.items():
+        ziel = os.path.join(pentest_lauf.pentest, name)
+        if not os.path.exists(ziel):
+            os.makedirs(pentest_lauf.pentest, mode=0o700, exist_ok=True)
+            with open(ziel, "wb") as f:
+                f.write(inhalt)
+
+
+def _pentest_runner_mit_kind(pentest_lauf, pentest_poc):
+    """Runner mit hängendem Agenten starten und warten, bis das Kind (der Stub) läuft, sein MCP-Server gestartet ist und die Sitzung steht (Marker `anfrage` im Protokoll
+    des Stubs); Rückgabe: (PID des Runners, PIDs von Kind und MCP-Server)."""
+    u = pentest_lauf.u
+    u.docker_konfig({"run -i": {"stdout": PROBE_ANTWORT}})
+    u.r.szenario(**SCHNELL, schritte=[{"haengen": True}])
+    r = pentest_lauf.starten()
+    assert r.returncode == 0, r
+    ende = time.monotonic() + 30
+    while time.monotonic() < ende:
+        runner = prozess.pid_datei_lesen(os.path.join(pentest_lauf.pentest, "runner.pid"))
+        kind = prozess.pid_datei_lesen(os.path.join(pentest_lauf.pentest, "kind.pid"))
+        server = [e["pid"] for e in u.r.stub_ereignisse("mcp")]
+        if runner is not None and lebt(runner["pid"]) and kind is not None and lebt(kind["pid"]) and server and u.r.stub_ereignisse("anfrage"):
+            for name in ("runner.pid", "kind.pid"):
+                with open(os.path.join(pentest_lauf.pentest, name), "rb") as f:
+                    pentest_poc.pid_dateien[name] = f.read()
+            return runner["pid"], [kind["pid"], *server]
+        time.sleep(0.1)
+    pytest.fail("Runner, Kind oder MCP-Server liefen nicht an")
+
+
+def test_aufraeumen_beendet_pentest_runner(pentest_lauf, pentest_poc):
+    """D7: Ein laufender Pentest-Runner überlebte `aufraeumen`: der Zustandsordner samt `pentest/runner.pid` und `kind.pid` war weg, der Runner und sein Agent (`claude`-Kind
+    und MCP-Server) liefen unauffindbar weiter, verbrauchten Abo-Token und stellten weiter Anfragen an die Docker-Instanz. Erwartet: alle drei Prozesse beendet, der Zustandsordner
+    weg, und auch danach räumte `aufraeumen` die Container des Laufs weg (der Agent hielt vorher eine Anfrage in einem Wegwerf-Container offen)."""
+    runner, agent = _pentest_runner_mit_kind(pentest_lauf, pentest_poc)
+    pentest_poc.konfig({"ps": {"stdout": f"security-audit-{LAUF}-p1-app\n"}})
+
+    r = pentest_poc.poc("aufraeumen", "--lauf", LAUF)
+
+    assert r.returncode == 0, r.stderr
+    assert not lebt(runner) and not any(lebt(pid) for pid in agent)
+    assert not os.path.exists(pentest_lauf.zustand)
+    assert ["rm", "-f", "-v", f"security-audit-{LAUF}-p1-app"] in [a["args"] for a in pentest_poc.aufrufe()]
+
+
+def test_aufraeumen_pentest_nicht_beendbar_bleibt(umg):
+    """Ließe sich der Pentest-Runner nicht beenden (hier: `pentest/runner.pid` unlesbar, ihn zu erkennen ist unmöglich), wurde `pentest/` samt PID-Dateien trotzdem gelöscht und
+    `aufraeumen` meldete Exit 0: ein weiterlaufender Agent wäre nie wieder zu stoppen. Erwartet: Exit 1 mit Wiederholungshinweis, der den Ordner nennt, `pentest/` bleibt, der übrige
+    Zustand (Kundenkopie) wird entfernt."""
+    zustand = umg.zustand()
+    os.makedirs(os.path.join(zustand, "pentest"), mode=0o700)
+    os.makedirs(os.path.join(zustand, "quelle"))
+    for name in ("pentest/runner.pid", "quelle/datei"):
+        with open(os.path.join(zustand, name), "w") as f:
+            f.write("kein json")
+
+    r = umg.poc("aufraeumen", "--lauf", LAUF)
+
+    assert r.returncode == 1
+    assert "aufraeumen --lauf" in r.stderr and "pentest/runner.pid" in r.stderr and "Pentest-Runner" in r.stderr      # Wiederholung und: von Hand prüfen
+    assert os.path.exists(os.path.join(zustand, "pentest", "runner.pid"))
+    assert not os.path.exists(os.path.join(zustand, "quelle"))
+
+
+def test_aufraeumen_beendet_pentest_auch_wenn_replay_haengt(pentest_lauf, pentest_poc):
+    """Ein nicht beendbarer Replay-Runner (hier: `dynamisch/runner.pid` unlesbar) brach die Schleife über die Runner-Ordner ab: der Pentest-Agent im zweiten Ordner wurde nie
+    versucht (und sein Ordner anschließend mitgelöscht), er lief unauffindbar weiter. Erwartet: Exit 1, die Meldung nennt nur `dynamisch/`, `dynamisch/runner.pid` bleibt, der
+    Pentest-Runner samt Agent ist beendet, `pentest/` entfernt."""
+    runner, agent = _pentest_runner_mit_kind(pentest_lauf, pentest_poc)
+    os.makedirs(os.path.join(pentest_lauf.zustand, "dynamisch"), mode=0o700, exist_ok=True)         # das Token-Buch des Agenten liegt dort schon
+    with open(os.path.join(pentest_lauf.zustand, "dynamisch", "runner.pid"), "w") as f:
+        f.write("kein json")
+
+    r = pentest_poc.poc("aufraeumen", "--lauf", LAUF)
+
+    assert r.returncode == 1
+    assert "dynamisch/runner.pid" in r.stderr and "pentest/runner.pid" not in r.stderr
+    assert not lebt(runner) and not any(lebt(pid) for pid in agent)
+    assert os.path.exists(os.path.join(pentest_lauf.zustand, "dynamisch", "runner.pid"))
+    assert not os.path.exists(pentest_lauf.pentest)
+
+
+def test_auflisten_pentest_runner_laeuft(pentest_lauf, pentest_poc):
+    """R1 K11: Ein Lauf, dessen Pentest-Runner noch läuft (Docker meldet keinen Container), stand als `laeuft=nein` in der Liste: die Hauptsession räumte ihn auf und beendete damit
+    einen laufenden Agenten. Ein Replay-Runner gibt es hier nicht (`dynamisch/` hält nur das Token-Buch): die Prüfung darf nicht dort mit „nein“ enden. Ein unprüfbarer Replay-Runner
+    daneben (`dynamisch/runner.pid` unlesbar: allein `?`) verdeckt den lebenden Pentest-Runner nicht. Nach `stoppen` ist der Runner weg, die Zeile zeigt wieder `laeuft=nein` (nicht
+    schon der Ordner `pentest/` zählt)."""
+    _pentest_runner_mit_kind(pentest_lauf, pentest_poc)
+
+    def zeile():
+        r = pentest_poc.poc("auflisten")
+        assert r.returncode == 0, r.stderr
+        return next(z for z in r.stdout.splitlines() if z.startswith(LAUF))
+
+    assert "laeuft=ja" in zeile()
+    pid_datei = os.path.join(pentest_lauf.zustand, "dynamisch", "runner.pid")
+    os.makedirs(os.path.dirname(pid_datei), mode=0o700, exist_ok=True)                              # das Token-Buch des Agenten liegt dort schon
+    with open(pid_datei, "w") as f:
+        f.write("kein json")
+    assert "laeuft=ja" in zeile()
+    os.unlink(pid_datei)
+    assert pentest_lauf.stoppen().returncode == 0
     assert "laeuft=nein" in zeile()
 
 

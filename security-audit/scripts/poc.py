@@ -29,10 +29,12 @@ und maskiert als Mitschnitt nach `--mitschnitt-datei` (JSON, Rechte 0600, nur ne
 Body. Das Ziel liegt unter `SECURITY_AUDIT_AUSGABE` (sonst `~/.claude/security-reviews/`), nie im Zustandsordner; die Prüfung läuft vor dem Docker-Aufruf (Exit 2).
 Der Marker muss `POCMARKER-<p1|p2>-<8 hex>` lauten (Exit 2 vor dem Docker-Aufruf; `replay.py starten` lehnte sonst den ganzen Auftrag ab). Kein Request mit dem Marker im Ring: Exit 1.
 
-`aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und dessen `claude`-Kind: `prozess.stoppen_fuer` auf `<zustand>/dynamisch/`, nur in echten Ordnern des
-Users (nie über einen Symlink), vor allen Docker-Aufrufen und vor dem Löschen. Scheitert das Beenden, bleibt `<zustand>/dynamisch/` mit den PID-Dateien stehen (der übrige
-Zustandsordner wird entfernt), Meldung mit dem Wiederholungsbefehl auf stderr, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein Container des Laufs läuft oder der Runner
-nach PID- und Startzeit-Abgleich lebt (`runner.pid`); ein beendeter, nicht abgeholter Runner (Zombie) zählt noch als lebend: die Hauptsession fragt dann den User.
+`aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und einen laufenden Pentest-Runner (`pentest.py`) samt ihren `claude`-Kindern: `prozess.stoppen_fuer` auf
+`<zustand>/dynamisch/` und auf `<zustand>/pentest/` (`RUNNER_ORDNER`; beide werden versucht, auch wenn der erste scheitert), nur in echten Ordnern des Users (nie über einen Symlink),
+vor allen Docker-Aufrufen und vor dem Löschen. Scheitert das Beenden, bleibt der betroffene Ordner mit den PID-Dateien stehen (der übrige Zustandsordner wird entfernt), Meldung mit
+dem Wiederholungsbefehl auf stderr, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein Container des Laufs läuft oder einer der Runner nach PID- und Startzeit-Abgleich lebt
+(`runner.pid`); ein beendeter, nicht abgeholter Runner (Zombie) zählt noch als lebend: die Hauptsession fragt dann den User. Ist ein Runner nicht prüfbar, steht `laeuft=?`, es
+sei denn, der andere lebt (dann `ja`).
 
 `SECURITY_AUDIT_OHNE` (kommagetrennt): `docker` lässt `pruefen`, `bauen`, `starten` und `neustart` mit Exit 3 `docker-fehlt` enden.
 `bauen` verlangt den Schwärzungs-Marker (`schwaerz_marker`, gesetzt von `lieferkette.py secrets`; `vorbereiten` löscht ihn),
@@ -84,7 +86,7 @@ MOCK_BEREIT = 30                 # höchstens so lange wartet starten/neustart a
 MODELL_BUDGET = 60               # Gesamtzeit von `modell` (ein docker exec; nur verkürzbar)
 START_BUDGET = 440               # Gesamtzeit der Arbeitsphase von starten/neustart (Skill-Bash-Limit: 600 s, Aufräumen folgt)
 AUFRAEUMEN_BUDGET = 440          # Gesamtzeit der Docker-Aufrufe von aufraeumen
-REPLAY_ORDNER = "dynamisch"      # `<zustand>/dynamisch/`: Arbeitsordner des Injection-Replays (`replay.py`) mit `runner.pid` und `kind.pid`
+RUNNER_ORDNER = {"dynamisch": "Replay-Runner", "pentest": "Pentest-Runner"}   # Arbeitsordner unter `<zustand>/` mit `runner.pid` und `kind.pid`: Injection-Replay (`replay.py`), Pentest-Agent (`pentest.py`)
 VORBEREITEN_BUDGET = 480         # Gesamtzeit von vorbereiten: Entfernen der alten Kopie, git-Aufrufe, Kopieren (Skill-Bash-Limit: 600 s)
 LOCKFILE_MAX = 64 * 1024 * 1024  # größere package-lock.json gelten als unlesbar
 TAIL_ZEILEN = 40
@@ -1613,30 +1615,36 @@ def _eigene_namen(lauf: str, text: str) -> list[str]:
     return namen
 
 
-def _replay_ordner(lauf: str) -> str | None:
-    """`<zustand>/dynamisch/`, wenn beide Ordner echte Ordner des Users sind (Symlink oder fremder Besitzer: `None`). Nur dort gelten PID-Dateien: über einen
-    untergeschobenen Link dürfte eine fremde `runner.pid` kein Signal auslösen."""
+def _runner_ordner(lauf: str) -> dict[str, str]:
+    """Name -> Pfad der Runner-Ordner `<zustand>/dynamisch/` und `<zustand>/pentest/` (`RUNNER_ORDNER`), soweit beide Ordner, der Zustandsordner und der Runner-Ordner, echte Ordner
+    des Users sind (Symlink, Datei oder fremder Besitzer: der Ordner fehlt in der Antwort). Nur dort gelten PID-Dateien: über einen untergeschobenen Link dürfte eine fremde
+    `runner.pid` kein Signal auslösen."""
     zustand = zustand_ordner(lauf)
-    dynamisch = os.path.join(zustand, REPLAY_ORDNER)
-    return dynamisch if prozess.eigener_ordner(zustand) and prozess.eigener_ordner(dynamisch) else None
+    if not prozess.eigener_ordner(zustand):
+        return {}
+    pfade = {name: os.path.join(zustand, name) for name in RUNNER_ORDNER}
+    return {name: pfad for name, pfad in pfade.items() if prozess.eigener_ordner(pfad)}
 
 
-def _replay_beenden(lauf: str) -> bool:
-    """Replay-Runner und dessen Kindgruppe beenden (`prozess.stoppen_fuer`); True, wenn das scheiterte (Meldung auf stderr). Kein Runner: False."""
-    dynamisch = _replay_ordner(lauf)
-    if dynamisch is None or prozess.stoppen_fuer(dynamisch) != "fehler":
-        return False
-    print(f"aufraeumen: Replay-Runner oder sein Kindprozess ließ sich nicht beenden; {REPLAY_ORDNER}/ im Zustandsordner bleibt stehen. "
-          f"Erneut `poc.py aufraeumen --lauf {lauf}` ausführen; scheitert das wieder, {os.path.join(dynamisch, 'runner.pid')} und "
-          f"kind.pid von Hand prüfen (unlesbar, fremd oder der Prozess lässt sich nicht beenden)", file=sys.stderr)
-    return True
+def _runner_beenden(lauf: str) -> set[str]:
+    """Replay-Runner und Pentest-Runner samt Kindgruppe beenden (`prozess.stoppen_fuer` je Ordner; jeder wird versucht, auch wenn ein früherer scheiterte: ein Agent, den der
+    Fehler eines anderen Runners davor bewahrte, liefe unauffindbar weiter). Rückgabe: die Namen der Ordner, in denen das Beenden scheiterte (Meldung auf stderr). Kein Runner: leer."""
+    bleiben: set[str] = set()
+    for name, pfad in _runner_ordner(lauf).items():
+        if prozess.stoppen_fuer(pfad) != "fehler":
+            continue
+        bleiben.add(name)
+        print(f"aufraeumen: {RUNNER_ORDNER[name]} oder sein Kindprozess ließ sich nicht beenden; {name}/ im Zustandsordner bleibt stehen. "
+              f"Erneut `poc.py aufraeumen --lauf {lauf}` ausführen; scheitert das wieder, {os.path.join(pfad, 'runner.pid')} und "
+              f"kind.pid von Hand prüfen (unlesbar, fremd oder der Prozess lässt sich nicht beenden)", file=sys.stderr)
+    return bleiben
 
 
-def _entferne_ohne_replay(ordner: str) -> None:
-    """Alles im Zustandsordner außer `dynamisch/` entfernen (der Runner ließ sich nicht beenden: seine PID-Dateien bleiben für den nächsten Versuch)."""
+def _entferne_ohne_runner(ordner: str, bleiben: set[str]) -> None:
+    """Alles im Zustandsordner außer den Runner-Ordnern in `bleiben` entfernen (der Runner ließ sich nicht beenden: seine PID-Dateien bleiben für den nächsten Versuch)."""
     fehler: PocFehler | None = None
     for name in sorted(os.listdir(ordner)):
-        if name == REPLAY_ORDNER:
+        if name in bleiben:
             continue
         try:
             _entferne(os.path.join(ordner, name), ordner)
@@ -1650,8 +1658,8 @@ def cmd_aufraeumen(a: argparse.Namespace) -> int:
     lauf = a.lauf
     _frist_setzen("SECURITY_AUDIT_AUFRAEUMEN_BUDGET", AUFRAEUMEN_BUDGET)
     ordner = zustand_ordner(lauf)  # bewusst ohne Besitzerprüfung: ein Symlink wird als Link entfernt
-    runner_bleibt = _replay_beenden(lauf)          # zuerst: ein laufender Runner verbraucht sonst weiter Token, ohne dass ihn noch jemand findet
-    unvollstaendig = runner_bleibt
+    runner_bleiben = _runner_beenden(lauf)         # zuerst: ein laufender Runner verbraucht sonst weiter Token, ohne dass ihn noch jemand findet
+    unvollstaendig = bool(runner_bleiben)
     entfernt = {"container": 0, "netze": 0, "images": 0}
     try:
         schritte = (
@@ -1680,8 +1688,8 @@ def cmd_aufraeumen(a: argparse.Namespace) -> int:
               f"nicht geprüft, später erneut `poc.py aufraeumen --lauf {lauf}` ausführen", file=sys.stderr)
     if os.path.lexists(ordner):
         try:
-            if runner_bleibt:
-                _entferne_ohne_replay(ordner)
+            if runner_bleiben:
+                _entferne_ohne_runner(ordner, runner_bleiben)
             else:
                 _entferne(ordner, os.path.dirname(ordner))
         except PocFehler as e:
@@ -1751,12 +1759,24 @@ def _laufende_laeufe() -> set[str] | None:
 
 
 def _runner_lebt(lauf: str) -> bool | None:
-    """Lebt der Replay-Runner des Laufs: `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`, nur Gleichheit)? `None`, wenn die
-    Datei vorhanden, aber nicht prüfbar ist (kein JSON, keine Startzeit): nicht raten. Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das
-    `starten` eines parallelen Audits für Augenblicke blockieren, und `auflisten` schaut auch auf Läufe fremder Sessions."""
-    dynamisch = _replay_ordner(lauf)
-    pfad = os.path.join(dynamisch, "runner.pid") if dynamisch else None
-    if pfad is None or not os.path.lexists(pfad):
+    """Lebt der Runner des Laufs (Replay in `dynamisch/`, Pentest-Agent in `pentest/`): `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`,
+    nur Gleichheit)? `True`, sobald einer lebt (auch wenn der andere nicht prüfbar ist); `None`, wenn keiner lebt, aber eine Datei vorhanden und nicht prüfbar ist (kein JSON, keine
+    Startzeit): nicht raten. Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das `starten` eines parallelen Audits für Augenblicke blockieren, und
+    `auflisten` schaut auch auf Läufe fremder Sessions."""
+    ergebnis: bool | None = False
+    for ordner in _runner_ordner(lauf).values():
+        lebt = _runner_lebt_in(ordner)
+        if lebt:
+            return True
+        if lebt is None:
+            ergebnis = None
+    return ergebnis
+
+
+def _runner_lebt_in(ordner: str) -> bool | None:
+    """`runner.pid` in einem Runner-Ordner: lebt der Prozess (PID und Startzeit)? Keine Datei: `False`; vorhanden, aber nicht prüfbar: `None`."""
+    pfad = os.path.join(ordner, "runner.pid")
+    if not os.path.lexists(pfad):
         return False
     datei = prozess.pid_datei_lesen(pfad)
     if datei is None or datei["start"] is None:
@@ -1765,7 +1785,7 @@ def _runner_lebt(lauf: str) -> bool | None:
 
 
 def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
-    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und dem Replay-Runner.
+    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und den Runnern (Replay, Pentest-Agent).
     Fehlende Angaben heißen `?`, nie geraten (auch eine `runner.pid`, die sich nicht prüfen lässt); ein lebender Runner heißt `ja`, auch wenn Docker nicht lesbar ist."""
     ordner = zustand_ordner(lauf)
     repo = alter = "?"
