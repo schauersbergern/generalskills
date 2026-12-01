@@ -23,8 +23,12 @@ Nie ein Ziel mit PID <= 1, nie die eigene PID, die eigene Prozessgruppe oder die
   tot oder Startzeit passt nicht; die veraltete Datei wird entfernt) oder `fehler` (Datei unlesbar, Ziel unzulässig, `ps` liefert für einen
   lebenden Prozess nichts, die Datei trägt für einen lebenden Prozess keine Startzeit, Prozess ist kein Gruppenleiter, Gruppe nicht
   beendet; die Datei bleibt).
+- `eigener_ordner(pfad)`: echter Ordner (kein Symlink) des aufrufenden Users. Gemeinsame Prüfung von `replay.py`, `poc.py` und `stoppen_fuer`.
 - `stoppen_fuer(zustand_dynamisch)`: `runner.pid`, danach `kind.pid` per `beenden_wenn_eigen` (Gnade Runner 15 s, damit er sein Kind
-  selbst beendet und den Endstatus schreibt; Gnade Kind 5 s). Gemeinsame Funktion von `replay.py stoppen` und `poc.py aufraeumen`.
+  selbst beendet und den Endstatus schreibt; Gnade Kind 5 s). Gemeinsame Funktion von `replay.py stoppen` und `poc.py aufraeumen`. Vorher
+  müssen `dynamisch/` und sein Elternordner (der Zustandsordner) echte Ordner des Users sein, sonst `fehler` ohne Signal: Auf einem gemeinsamen
+  /tmp könnte jemand sonst einen Ordner (oder einen Symlink darauf) mit einer PID-Datei unterschieben, die PID und Startzeit eines
+  fremden Gruppenleiters trägt. Fehlt `dynamisch/`, gibt es nichts zu beenden (`nichts`).
 """
 from __future__ import annotations
 
@@ -218,11 +222,27 @@ def beenden_wenn_eigen(pfad: str, gnade: float = 5.0) -> str:
     return "beendet"
 
 
+def eigener_ordner(pfad: str) -> bool:
+    """Ist `pfad` ein echter Ordner (kein Symlink; `lstat`, nie dem Link folgen) des aufrufenden Users?"""
+    try:
+        st = os.lstat(pfad)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
+
+
 def stoppen_fuer(zustand_dynamisch: str) -> str:
     """Runner (`runner.pid`) und danach dessen Kindgruppe (`kind.pid`) im Ordner `<zustand>/dynamisch/` beenden, soweit sie unsere sind.
 
+    Fehlt der Ordner, ist nichts zu beenden (`nichts`). Sind er oder sein Elternordner (der Zustandsordner) keine echten Ordner des Users
+    (`eigener_ordner`: Symlink, Datei, fremder Besitzer), gelten die PID-Dateien darin nicht: `fehler`, ohne Signal.
+
     `fehler`, wenn einer der beiden Schritte `fehler` meldet (beide werden versucht); sonst `beendet`, wenn einer beendet hat, sonst
     `nichts`."""
+    if not os.path.lexists(zustand_dynamisch):
+        return "nichts"
+    if not (eigener_ordner(zustand_dynamisch) and eigener_ordner(os.path.dirname(os.path.abspath(zustand_dynamisch)))):
+        return "fehler"
     ergebnisse = (beenden_wenn_eigen(os.path.join(zustand_dynamisch, "runner.pid"), gnade=RUNNER_GNADE),
                   beenden_wenn_eigen(os.path.join(zustand_dynamisch, "kind.pid"), gnade=KIND_GNADE))
     if "fehler" in ergebnisse:

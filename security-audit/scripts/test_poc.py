@@ -2461,7 +2461,7 @@ def test_aufraeumen_runner_nicht_beendbar_laesst_dynamisch_stehen(umg):
     r = umg.poc("aufraeumen", "--lauf", LAUF)
 
     assert r.returncode == 1
-    assert "aufraeumen --lauf" in r.stderr
+    assert "aufraeumen --lauf" in r.stderr and "dynamisch/runner.pid" in r.stderr      # Wiederholung und: von Hand prüfen
     assert os.path.exists(os.path.join(zustand, "dynamisch", "runner.pid"))
     assert not os.path.exists(os.path.join(zustand, "quelle"))
 

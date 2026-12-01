@@ -330,6 +330,50 @@ def test_stoppen_fuer_fehler_vor_beendet_und_kind_trotzdem(prozesse, tmp_path):
     assert not (tmp_path / "kind.pid").exists()
 
 
+@pytest.mark.parametrize("fall", ["dynamisch-symlink", "zustand-symlink", "dynamisch-datei", "fremder-besitzer"])
+def test_stoppen_fuer_unechter_ordner_fehler_ohne_signal(prozesse, monkeypatch, tmp_path, fall):
+    """Auf einem gemeinsamen /tmp könnte jemand einen Ordner (oder einen Symlink darauf) mit einer `runner.pid` unterschieben, die PID und Startzeit eines
+    fremden Gruppenleiters trägt: `stoppen` und `aufraeumen` schickten ihm SIGTERM. Symlink als `dynamisch/`, Symlink als Zustandsordner, `dynamisch` als
+    Datei und ein Ordner mit fremdem Besitzer (`os.getuid` gefälscht) müssen `fehler` liefern, ohne Signal (`os.kill` und `os.killpg` sind Rekorder, die jeden
+    Aufruf als Fehler werten; der `sleep` ist Gruppenleiter mit passender Startzeit, ohne die Prüfung ginge das Signal an ihn)."""
+    ziel = prozesse.starten(["sleep", "600"])
+    echt = tmp_path / "echt"
+    (echt / "dynamisch").mkdir(parents=True)
+    pid_datei = echt / "dynamisch" / "runner.pid"
+    prozess.pid_datei_schreiben(str(pid_datei), ziel.pid, "replay")
+    zustand = echt
+    if fall == "zustand-symlink":
+        zustand = tmp_path / "link"
+        os.symlink(echt, zustand)
+    elif fall != "fremder-besitzer":
+        zustand = tmp_path / "zustand"
+        zustand.mkdir()
+        if fall == "dynamisch-symlink":
+            os.symlink(echt / "dynamisch", zustand / "dynamisch")
+        else:
+            (zustand / "dynamisch").write_text("", encoding="utf-8")
+    aufrufe = []
+
+    def rekorder(*args):
+        aufrufe.append(args)
+        raise AssertionError(f"Signal gesendet: {args}")
+
+    fremder_uid = os.getuid() + 1
+    monkeypatch.setattr(os, "kill", rekorder)
+    monkeypatch.setattr(os, "killpg", rekorder)
+    if fall == "fremder-besitzer":
+        monkeypatch.setattr(os, "getuid", lambda: fremder_uid)
+    assert prozess.stoppen_fuer(str(zustand / "dynamisch")) == "fehler"
+    assert aufrufe == []
+    assert pid_datei.exists()
+    assert ziel.poll() is None
+
+
+def test_stoppen_fuer_ohne_ordner_nichts(tmp_path):
+    """Ein Lauf ohne `dynamisch/` (nie gestartet oder schon aufgeräumt) ist kein Fehler: `stoppen` bliebe sonst nach `aufraeumen` bei Exit 1."""
+    assert prozess.stoppen_fuer(str(tmp_path / "gibt-es-nicht" / "dynamisch")) == "nichts"
+
+
 def test_datei_ohne_startzeit_lebender_prozess_fehler(prozesse, tmp_path):
     """`start: null` (ps scheiterte beim Schreiben) bei lebendem Prozess: nicht prüfbar, also kein Signal und kein Entfernen der Datei
     (als „Startzeit passt nicht“ gälte der Runner sonst als weg und bliebe unbeendbar)."""

@@ -182,15 +182,6 @@ def herzschlag_beruehren(dynamisch: str) -> None:
         os.close(fd)
 
 
-def _echter_ordner(pfad: str) -> bool:
-    """Ordner (kein Symlink) des aufrufenden Users."""
-    try:
-        st = os.lstat(pfad)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
-
-
 def _atomar_schreiben(pfad: str, daten: dict) -> None:
     """JSON atomar schreiben (Temp-Datei im selben Ordner, `fsync`, `os.replace`), Modus 0600."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(pfad)), prefix=".tmp-replay-", suffix=".json")
@@ -370,13 +361,13 @@ def _dynamisch_betreten(lauf: str) -> str:
     """Der Ordner `<zustand>/dynamisch/` (wird bei Bedarf angelegt, 0700) wird Arbeitsverzeichnis, bevor irgendetwas anderes geschieht."""
     zustand = zustand_ordner(lauf)
     dynamisch = os.path.join(zustand, "dynamisch")
-    if not _echter_ordner(zustand):
+    if not prozess.eigener_ordner(zustand):
         raise _Abbruch(2, "lauf", meldung="Zustandsordner des Laufs fehlt oder ist unbrauchbar (poc.py neu)")
     try:
         os.mkdir(dynamisch, 0o700)
     except FileExistsError:
         pass
-    if not _echter_ordner(dynamisch):
+    if not prozess.eigener_ordner(dynamisch):
         raise _Abbruch(2, "lauf", meldung="Ordner dynamisch/ ist unbrauchbar")
     os.chdir(dynamisch)
     return dynamisch
@@ -488,8 +479,7 @@ def cmd_warten(a: argparse.Namespace) -> int:
 
 
 def cmd_stoppen(a: argparse.Namespace) -> int:
-    dynamisch = dynamisch_ordner(a.lauf)
-    ergebnis = prozess.stoppen_fuer(dynamisch) if os.path.isdir(dynamisch) else "nichts"
+    ergebnis = prozess.stoppen_fuer(dynamisch_ordner(a.lauf))
     if ergebnis == "fehler":
         raise _Abbruch(1, "stoppen-fehlgeschlagen", meldung="Runner oder Kindprozess ließ sich nicht beenden")
     _ausgeben({"gestoppt": ergebnis})

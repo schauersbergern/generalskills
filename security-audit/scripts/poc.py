@@ -1610,21 +1610,12 @@ def _eigene_namen(lauf: str, text: str) -> list[str]:
     return namen
 
 
-def _eigener_ordner(pfad: str) -> bool:
-    """Echter Ordner (kein Symlink) des aufrufenden Users."""
-    try:
-        st = os.lstat(pfad)
-    except OSError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and (not hasattr(os, "getuid") or st.st_uid == os.getuid())
-
-
 def _replay_ordner(lauf: str) -> str | None:
     """`<zustand>/dynamisch/`, wenn beide Ordner echte Ordner des Users sind (Symlink oder fremder Besitzer: `None`). Nur dort gelten PID-Dateien: über einen
     untergeschobenen Link dürfte eine fremde `runner.pid` kein Signal auslösen."""
     zustand = zustand_ordner(lauf)
     dynamisch = os.path.join(zustand, REPLAY_ORDNER)
-    return dynamisch if _eigener_ordner(zustand) and _eigener_ordner(dynamisch) else None
+    return dynamisch if prozess.eigener_ordner(zustand) and prozess.eigener_ordner(dynamisch) else None
 
 
 def _replay_beenden(lauf: str) -> bool:
@@ -1632,8 +1623,9 @@ def _replay_beenden(lauf: str) -> bool:
     dynamisch = _replay_ordner(lauf)
     if dynamisch is None or prozess.stoppen_fuer(dynamisch) != "fehler":
         return False
-    print(f"aufraeumen: Replay-Runner oder sein Kindprozess ließ sich nicht beenden; {REPLAY_ORDNER}/ im Zustandsordner bleibt stehen, "
-          f"später erneut `poc.py aufraeumen --lauf {lauf}` ausführen", file=sys.stderr)
+    print(f"aufraeumen: Replay-Runner oder sein Kindprozess ließ sich nicht beenden; {REPLAY_ORDNER}/ im Zustandsordner bleibt stehen. "
+          f"Erneut `poc.py aufraeumen --lauf {lauf}` ausführen; scheitert das wieder, {os.path.join(dynamisch, 'runner.pid')} und "
+          f"kind.pid von Hand prüfen (unlesbar, fremd oder der Prozess lässt sich nicht beenden)", file=sys.stderr)
     return True
 
 
