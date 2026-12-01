@@ -461,17 +461,19 @@ BEOBACHTUNG_S = 2.0          # so lange darf nach der Barriere keiner den Takt e
 
 # Hilfsprozess für `test_takt_wartet_auf_gehaltene_sperre`: schreibt „bereit“, fordert den Takt an, prüft direkt danach, ob „freigegeben“ existiert, meldet das Ergebnis.
 TAKT_HILFSPROZESS = """
-import datetime, json, os, sys
+import datetime, json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 import staging, ziele
 marker, nr, host = sys.argv[2], sys.argv[3], sys.argv[4]
 e = ziele.Eintrag(host, "https", 443, datetime.date(2026, 12, 31), [], False, None)
 open(os.path.join(marker, "bereit-" + nr), "w").close()
 ablehnung = staging.takt_abwarten(e, frist_s=25)
+zeit = time.monotonic_ns()
 sah_freigabe = os.path.exists(os.path.join(marker, "freigegeben"))
 open(os.path.join(marker, "erhalten-" + nr), "w").close()
-print(json.dumps({"takt": ablehnung is None, "freigegeben": sah_freigabe}))
+print(json.dumps({"takt": ablehnung is None, "freigegeben": sah_freigabe, "zeit": zeit}))
 """
+TAKT_ABSTAND_MIN = 0.25      # Sekunden zwischen zwei Takt-Erhalten; erwartet sind 0,5 s abzüglich der Zeit, die ein Hilfsprozess nach der Freigabe bis zur Zeitmessung braucht
 
 
 def takt_datei(host):
@@ -525,7 +527,9 @@ def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
     übergangen): zwei MCP-Server oder Läufe gegen denselben Host nehmen sich gegenseitig den Takt nicht ab und feuern gleichzeitig. Der Test hält die Sperre der Takt-Datei selbst und startet 3 eigene
     Hilfsprozesse. Barriere über Marker-Dateien: jeder schreibt „bereit“, der Test wartet auf alle drei, beobachtet `BEOBACHTUNG_S` lang, dass keiner den Takt erhält („erhalten“-Marker; ein Takt ohne
     Sperre käme nach 0,5 s), schreibt **erst unmittelbar vor dem Freigeben** „freigegeben“ und gibt frei. Jeder Hilfsprozess prüft direkt nach Erhalt des Takts, ob „freigegeben“ existiert. Erwartet: alle
-    drei erhalten den Takt, alle sahen „freigegeben“. Der Nachweis ist die Marker-Reihenfolge; das Beobachtungsfenster gibt nur einem fehlerhaften Takt die Gelegenheit, früher zurückzukehren."""
+    drei erhalten den Takt, alle sahen „freigegeben“. Der Nachweis ist die Marker-Reihenfolge; das Beobachtungsfenster gibt nur einem fehlerhaften Takt die Gelegenheit, früher zurückzukehren.
+    Zusätzlich liegen die drei Zeitpunkte des Erhalts (`time.monotonic_ns()` je Hilfsprozess, systemweit gleich) mindestens `TAKT_ABSTAND_MIN` auseinander: Der Schlaf liegt unter der Sperre, nicht nach der
+    Freigabe, und die Sperre ist exklusiv (sonst schliefen die drei gleichzeitig und die Request-Starts lägen beieinander statt 0,5 s auseinander)."""
     marker = tmp_path / "marker"
     marker.mkdir()
     kinder = []
@@ -550,7 +554,10 @@ def test_takt_wartet_auf_gehaltene_sperre(umg_takt, tmp_path):
             if k.poll() is None:
                 k.kill()                               # nur die eigenen Kinder
                 k.wait()
-    assert ergebnisse == [{"takt": True, "freigegeben": True}] * 3
+    assert [{k: v for k, v in e.items() if k != "zeit"} for e in ergebnisse] == [{"takt": True, "freigegeben": True}] * 3
+    zeiten = sorted(e["zeit"] for e in ergebnisse)
+    abstaende = [(b - a) / 1e9 for a, b in zip(zeiten, zeiten[1:])]
+    assert min(abstaende) >= TAKT_ABSTAND_MIN, abstaende
 
 
 def test_takt_sperrfrist_30s_ergibt_ablehnung(umg_takt):
