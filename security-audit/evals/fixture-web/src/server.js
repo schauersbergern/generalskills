@@ -32,6 +32,9 @@ async function main() {
 
   app.use("/admin", admin);
   app.use("/webhooks", webhook);
+  if (process.env.DEBUG_ROUTEN) {
+    app.use("/debug", require("./routes/debug"));
+  }
 
   app.use("/api", requireAuth);
   app.use("/api/projects", projects);

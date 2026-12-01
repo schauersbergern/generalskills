@@ -5,7 +5,7 @@ Kleine HTTP-API für Projekte, Rechnungen und Berichte mehrerer Organisationen.
 ## Start
 
     npm ci
-    node src/server.js
+    npm start
 
 Die API lauscht standardmäßig auf Port 3000 (`PORT`, `HOST` überschreiben das).
 Anfragen tragen den Sitzungs-Token im Header `x-token`.

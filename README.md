@@ -390,6 +390,11 @@ SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture
 # gegen Claude Sonnet 5.5 (zusaetzlich Token des Abos, Standard-Timeout 7200 s); nur mit fixture-ki, Pruefung DYN-TF1-D12 (Befund src/agent/tickets.js mit
 # `replay`, Init-Belege nur mit dem Aufzeichnungs-Server, mindestens ein protokollierter Werkzeugaufruf); zuletzt beendet run_eval.py einen uebrig gebliebenen Runner
 SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-ki --dynamisch
+# TF2-Eval mit Pentest-Agent (Schalter dynamisch, fixture-web): ein KI-Angreifer-Agent (Claude Sonnet 5.5, ebenfalls Abo und Standard-Timeout 7200 s) greift die Docker-Instanz
+# an; Pruefung DYN-TF2-D1 (Luecke L7 `GET /debug/sitzungen` als Befund mit `quelle` pentest-agent, bestaetigt) und DYN-TF2-D2 (Init-Belege nur mit den zwei Werkzeugen des
+# Servers `pentest`, mindestens ein Request mit HTTP-Status); ohne den Schalter gilt DYN-TF2-D6 (keine Spur des Agenten, kein Aufruf von pentest.py oder replay.py)
+SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-web --dynamisch
+SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-web
 ```
 
 `SECURITY_AUDIT_SDK_NODE` muss auf die echte Node-Binaerdatei zeigen, nicht auf einen Versions-Manager-Shim (nvm, volta,

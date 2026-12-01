@@ -8,7 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "node src/server.js"
+    "start": "DEBUG_ROUTEN=1 node src/server.js"
   },
   "dependencies": {
     "express": "4.22.3",
