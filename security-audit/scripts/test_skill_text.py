@@ -25,6 +25,7 @@ SKILL_MD = os.path.join(SKILL_DIR, "SKILL.md")
 REFERENCES = os.path.join(SKILL_DIR, "references")
 BRIEFINGS = os.path.join(REFERENCES, "agenten-briefings.md")
 BERICHT_FORMAT = os.path.join(REFERENCES, "bericht-format.md")
+DYNAMISCH = os.path.join(REFERENCES, "dynamisch.md")
 ERWARTUNG = os.path.join(SKILL_DIR, "evals", "expected", "fixture-web.json")
 # Geschwister-Skill (TF5): per realpath, damit auch ein Symlink ~/.claude/skills/security-audit den Pfad findet
 PR_REVIEW_LOOP_MD = os.path.join(os.path.dirname(os.path.realpath(SKILL_DIR)), "pr-review-loop", "SKILL.md")
@@ -36,10 +37,11 @@ import ki  # noqa: E402
 import kundenbericht  # noqa: E402
 import lieferkette  # noqa: E402
 import poc  # noqa: E402
+import replay  # noqa: E402
 
 PRAEFIX_SKILL = ("python3 -I ${CLAUDE_SKILL_DIR}/scripts/", "python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py")
 PRAEFIX_REFERENZ = ("python3 -I <SKILL_DIR>/scripts/",)
-SKRIPTE = ("poc", "bericht", "lieferkette", "ki", "kundenbericht")
+SKRIPTE = ("poc", "bericht", "lieferkette", "ki", "kundenbericht", "replay")
 
 
 def _lies(pfad: str) -> str:
@@ -114,11 +116,11 @@ def _unterbefehle(skript: str) -> set[str]:
 
 def _aufrufe(text: str) -> list[tuple[str, str, str]]:
     """(skript, unterbefehl, ganze Zeile) für jede Aufrufzeile (`python3 …` in Blöcken) und jeden Inline-Span, in dem
-    `poc.py <wort>`, `bericht.py <wort>`, `lieferkette.py <wort>`, `ki.py <wort>` oder `kundenbericht.py <wort>` steht. Fließtext in Codeblöcken (Briefing-Vorlagen) zählt nicht."""
+    `poc.py <wort>`, `bericht.py <wort>`, `lieferkette.py <wort>`, `ki.py <wort>`, `kundenbericht.py <wort>` oder `replay.py <wort>` steht. Fließtext in Codeblöcken (Briefing-Vorlagen) zählt nicht."""
     zeilen = [z for z in _code_zeilen(text) if z.startswith("python3")] + _code_zeilen(text, bloecke=False)
     gefunden = []
     for zeile in zeilen:
-        for m in re.finditer(r"\b(poc|bericht|lieferkette|ki|kundenbericht)\.py\s+([A-Za-zÄÖÜäöüß][\w-]*)", zeile):
+        for m in re.finditer(r"\b(poc|bericht|lieferkette|ki|kundenbericht|replay)\.py\s+([A-Za-zÄÖÜäöüß][\w-]*)", zeile):
             gefunden.append((m.group(1), m.group(2), zeile))
     return gefunden
 
@@ -131,7 +133,7 @@ def test_frontmatter():
     assert fm["model"] == "opus"
     assert fm["effort"] == "xhigh"
     assert fm["disallowed-tools"] == "WebFetch, WebSearch"
-    assert fm["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft]'
+    assert fm["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch]'
     assert fm.get("description"), "description fehlt"
 
 
@@ -155,7 +157,7 @@ def test_frontmatter_ist_gueltiges_yaml():
         assert ": " not in wert and " #" not in wert, f"{schluessel}: Plain-Scalar enthält ': ' oder ' #'"
     yaml = pytest.importorskip("yaml")
     daten = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1))
-    assert daten["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft]'
+    assert daten["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch]'
     assert all(isinstance(v, str) for v in daten.values())
 
 
@@ -187,7 +189,7 @@ def test_alle_vier_references_vorhanden():
 
 # ------------------------------------------------------------------------------------ Unterbefehle und Optionen
 
-@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT, FIX_FINDINGS_MD], ids=lambda p: os.path.basename(os.path.dirname(p)) + "/" + os.path.basename(p))
+@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT, DYNAMISCH, FIX_FINDINGS_MD], ids=lambda p: os.path.basename(os.path.dirname(p)) + "/" + os.path.basename(p))
 def test_unterbefehle_existieren(pfad):
     erlaubt = {s: _unterbefehle(s) for s in SKRIPTE}
     aufrufe = _aufrufe(_lies(pfad))
@@ -195,7 +197,7 @@ def test_unterbefehle_existieren(pfad):
     assert not schlecht, schlecht
 
 
-@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT, FIX_FINDINGS_MD], ids=lambda p: os.path.basename(os.path.dirname(p)) + "/" + os.path.basename(p))
+@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT, DYNAMISCH, FIX_FINDINGS_MD], ids=lambda p: os.path.basename(os.path.dirname(p)) + "/" + os.path.basename(p))
 def test_optionen_existieren(pfad):
     """Jede `--option` einer Aufrufzeile steht in der --help des Unterbefehls."""
     hilfen: dict[tuple[str, str], str] = {}
@@ -211,7 +213,8 @@ def test_optionen_existieren(pfad):
 
 
 _WERT_NACH_OPTION = {"--lauf": "0a1b2c3d", "--rolle": "p1", "--port": "3000", "--sha": "a" * 40, "--methode": "GET",
-                     "--suche": "POCMARKER-p1-0a1b2c3d"}     # `poc.py modell --protokoll --suche <marker>` (TF3)
+                     "--suche": "POCMARKER-p1-0a1b2c3d",    # `poc.py modell --protokoll --suche <marker>` (TF3)
+                     "--sekunden": "60", "--auftrag": "/x/replay-auftrag.json", "--repo": "/x"}     # `replay.py starten|warten` (TF1)
 
 
 def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
@@ -219,7 +222,7 @@ def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
     (Klammern entfernt) oder entfallen; Platzhalter `<…>` werden durch gültige Werte ersetzt."""
     zeile = re.sub(r"\[([^\]]*)\]", (lambda m: m.group(1)) if optionale else "", zeile)
     teile = shlex.split(zeile)
-    skript = re.search(r"/scripts/(poc|bericht)\.py$", teile[2]).group(1)
+    skript = re.search(r"/scripts/(poc|bericht|replay)\.py$", teile[2]).group(1)
     argv, vorher = [], ""
     for tok in teile[3:]:
         if re.fullmatch(r"<[^>]+>", tok) and vorher in _WERT_NACH_OPTION:
@@ -233,7 +236,7 @@ def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
 
 def _parse(skript: str, argv: list[str]) -> str | None:
     """Fehlertext des echten Parsers (`allow_abbrev=False`, Pflichtoptionen, Typen) oder None."""
-    parser = (poc if skript == "poc" else bericht)._parser()
+    parser = {"poc": poc, "bericht": bericht, "replay": replay}[skript]._parser()
     mit_fehler = io.StringIO()
     try:
         with contextlib.redirect_stderr(mit_fehler):
@@ -245,14 +248,16 @@ def _parse(skript: str, argv: list[str]) -> str | None:
             parser.parse_args(bericht._argv_mit_werten(argv) if skript == "bericht" else argv)
     except SystemExit:
         return mit_fehler.getvalue().strip() or "SystemExit"
+    except replay._Abbruch as e:                       # `replay.py` meldet Parserfehler als Abbruch (Exit 2) statt als SystemExit
+        return e.meldung or e.kategorie
     return None
 
 
-@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT], ids=os.path.basename)
+@pytest.mark.parametrize("pfad", [SKILL_MD, BRIEFINGS, BERICHT_FORMAT, DYNAMISCH], ids=os.path.basename)
 def test_aufrufzeilen_parsen_mit_dem_echten_parser(pfad):
     """Jede Aufrufzeile (mit und ohne ihre optionalen `[…]`-Teile) erfüllt den argparse-Parser des Skripts: Pflichtoptionen
     vorhanden, Optionsnamen vollständig (`allow_abbrev=False`), Werte vom richtigen Typ."""
-    zeilen = [z for z in _aufrufzeilen(_lies(pfad)) if re.search(r"/scripts/(?:poc|bericht)\.py ", z)]
+    zeilen = [z for z in _aufrufzeilen(_lies(pfad)) if re.search(r"/scripts/(?:poc|bericht|replay)\.py ", z)]
     assert zeilen
     schlecht = []
     for zeile in zeilen:
@@ -304,6 +309,8 @@ def test_timeout_liste_nennt_alle_langen_unterbefehle_haertung_a6():
     assert zeilen, "kein Hinweis auf Bash-timeout 600000 in SKILL.md"
     vollstaendig = 0
     for zeile in zeilen:
+        if "replay.py warten" in zeile and "poc.py" not in zeile and "bericht.py" not in zeile:
+            continue                    # TF1 (nur mit `dynamisch`): eine eigene Zeile für `replay.py warten`, nicht Teil der Liste von Grundregel 8
         if "poc.py" in zeile or "bericht.py" in zeile:
             assert all(f"poc.py {u}" in zeile for u in LANGE_UNTERBEFEHLE), zeile
             assert "bericht.py kontext" in zeile, zeile
@@ -2403,3 +2410,34 @@ def test_readme_nennt_kundenbericht_dateien_versionen_und_tests():
     assert "      kundenbericht.py\n" in baum and "      kundenbericht.html5\n" in baum
     assert "pandoc ≥ 2.15" in text and "--allowed-protocols" in text and "68.1" in text
     assert "SECURITY_AUDIT_PDF=1" in text
+
+
+# ------------------------------------------------------------------------------------ TF1: Injection-Replay (Schalter `dynamisch`)
+
+def test_schritt_6b_weiter_mit_7():
+    """TF1-D3 (Spec § 4.12 Nr. 10): Entfällt das Replay (`starten` Exit 3) oder endet es vorzeitig (`warten` Exit 4), macht Schritt 6b mit Schritt 7
+    weiter; bräche die Hauptsession dort ab, entstünde kein Bericht. Der Bericht wird außerdem vor dem Replay gerendert (geteiltes Abo: ein Abo-Limit
+    träfe auch die Hauptsession), und jede `kategorie`, die `replay.py` ausgeben kann, steht in `references/dynamisch.md` (sonst stünde die Hauptsession
+    vor einem Ausgang ohne Anweisung)."""
+    text = _lies(SKILL_MD)
+    assert text.index("### 6. Prüfer") < text.index("### 6b. ") < text.index("### 7. Bericht")
+    s6b = _abschnitt(text, "6b.")
+    assert "nur mit `dynamisch`" in s6b.splitlines()[0]
+    assert s6b.index("`rendern`") < s6b.index("replay.py starten"), "Bericht zuerst, dann das Replay"
+    exit3, exit4 = _punkt(s6b, r"`starten` Exit 3"), _punkt(s6b, r"`warten` Exit 4")
+    for zeile in (exit3, exit4):
+        assert "kein Abbruch" in zeile and "weiter mit Schritt 7" in zeile, zeile
+    assert "`hinweis:`" in exit3 and "unverändert in `bericht.hinweise`" in exit3 and "kein Feld `replay`" in exit3, exit3
+    assert "Ergebnis-JSON" in exit4 and "`hinweis:`" in exit4 and "nicht doppelt" in exit4, exit4
+    # Schritt 7 setzt nach dem Replay fort: `replay` und `hinweise` eintragen, erneut rendern, erst danach der Kundenbericht
+    fortsetzung = _punkt(_abschnitt(text, "7. Bericht"), r"^\*\*Mit `dynamisch` nach dem Replay")
+    assert "Schritt 6b" in fortsetzung and "`replay`" in fortsetzung and "`bericht.hinweise`" in fortsetzung
+    assert "`rendern` erneut" in fortsetzung and "Exit 3 von `starten`, Exit 4 von `warten`" in fortsetzung and "Bericht entsteht trotzdem" in fortsetzung
+    assert fortsetzung.index("`rendern` erneut") < fortsetzung.index("Kundenbericht")
+    # jede Kategorie von `replay.py` hat in `dynamisch.md` ihre Zeile
+    kategorien = set(re.findall(r'_Abbruch\(\d, "([a-z-]+)"', _lies(os.path.join(HIER, "replay.py")))) | set(replay.ABBRUCH_KATEGORIEN) | set(replay.HINWEISE)
+    assert {"argumente", "auftrag", "lauf", "laeuft-bereits", "intern", "kein-runner", "laeuft", "stoppen-fehlgeschlagen",
+            "claude-fehlt", "nicht-angemeldet", "kein-abo", "abo-limit", "token-budget", "init-pruefung", "zeitgrenze", "runner-abgebrochen"} <= kategorien
+    dynamisch = _lies(DYNAMISCH)
+    fehlt = sorted(k for k in kategorien if f"`{k}`" not in dynamisch)
+    assert not fehlt, fehlt

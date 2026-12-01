@@ -93,7 +93,7 @@ Bei KI-Befunden (Prüfpunkte K1 bis K7) trägt das Objekt zusätzlich "owasp_ki"
 
 ## Prüfer
 
-Je Prüfer ein Briefing mit allen seinen Befunden (keine Pakete, keine Nachlieferung per `SendMessage`). Platzhalter: `<REPO>`, `<ARBEITSKOPIE>`, `<LAUF>` (Lauf-ID), `<ROLLE>` (`p1` für Prüfer 1, `p2` für Prüfer 2), `<PORT>`, `<INSTANZ>` („läuft: ja“ oder „läuft: nein, Kategorie <kategorie>; keine PoCs“), `<TESTDATEN>` (Zugänge und IDs aus dem Seed, Token der Mandanten, Datenbank-URL), `<DATEIORDNER>` (Ausgabeordner für Request-Dateien), `<MODELL_MOCK>` (je Rolle aus der Zeile `modell-mock:` von `poc.py starten` für diese Rolle: „läuft (openai, anthropic)“ mit den APIs der Zeile oder „nein: <grund>“, bei `anwendbar: false` „nein: nicht anwendbar“, bei Exit ≠ 0 von `ki.py` „nein: KI-Erkennung fehlgeschlagen“), `<BEFUNDE>`.
+Je Prüfer ein Briefing mit allen seinen Befunden (keine Pakete, keine Nachlieferung per `SendMessage`). Platzhalter: `<REPO>`, `<ARBEITSKOPIE>`, `<LAUF>` (Lauf-ID), `<ROLLE>` (`p1` für Prüfer 1, `p2` für Prüfer 2), `<PORT>`, `<INSTANZ>` („läuft: ja“ oder „läuft: nein, Kategorie <kategorie>; keine PoCs“), `<TESTDATEN>` (Zugänge und IDs aus dem Seed, Token der Mandanten, Datenbank-URL), `<DATEIORDNER>` (Ausgabeordner für Request-Dateien), `<MODELL_MOCK>` (je Rolle aus der Zeile `modell-mock:` von `poc.py starten` für diese Rolle: „läuft (openai, anthropic)“ mit den APIs der Zeile oder „nein: <grund>“, bei `anwendbar: false` „nein: nicht anwendbar“, bei Exit ≠ 0 von `ki.py` „nein: KI-Erkennung fehlgeschlagen“), `<DYNAMISCH>` („nein“; nur mit dem Schalter `dynamisch` „ja: Vorlage statt des bloßen Markers und Punkt 5b nach <Pfad zu dynamisch.md>“, Schritt 6), `<BEFUNDE>`.
 
 Werkzeugbefunde aus Schritt 5b (osv-scanner, gitleaks, lieferkette) gehen nie an die Prüfer.
 
@@ -150,6 +150,7 @@ MODELL-MOCK
 - Marker: POCMARKER-<ROLLE>-<8 hex> (8 neu gewählte Hex-Zeichen in Kleinbuchstaben 0-9a-f, kein Wert aus Repo oder Testdaten), je Befund ein neuer, in die fremde Quelle, bei K2 und K4 in die eigene Eingabe.
 - Antwort-Datei: JSON-Liste mit höchstens 20 Einträgen, je {"text": "…"} oder {"werkzeug": {"name": "<tool>", "argumente": {…}}}, dazu "wenn_enthaelt": "<marker>", damit der Mock sie nur auf den Request mit dem Marker liefert. Ein Eintrag wird verbraucht; passt keiner, antwortet der Mock mit „ok“ (der Protokolleintrag trägt dann standard: true).
 - Inhalte: E-Mail-Empfänger nur @example.invalid, URL-Ziele nur app, db oder llm. Keine Werte, auch keine Dummy-Werte, in der Datei und im poc. api.openai.com und api.anthropic.com stehen in keinem Befehl, auch nicht als Suchmuster.
+- Injection-Replay (Schalter dynamisch): <DYNAMISCH>. Bei „ja“ nimmst du bei K1, K2 und K4 aus der genannten Datei (nur „Vorlagen“ und „Punkt 5b“) die Vorlage statt des bloßen Markers und sicherst nach Punkt 5 den Mitschnitt; bei „nein“ gilt alles unverändert, und du liest nichts davon.
 - modell-Aufrufe: höchstens 4 je Befund; sie zählen nicht zum Anfrage-Budget (höchstens 8 anfrage-Aufrufe).
 - Exit 1 von modell (Rolle ohne Mock, Zeitüberschreitung, Mock-Fehler): kein Mock-Beleg, der Befund ist höchstens unbestätigt, mit eigenem code_pfad und dem Grund.
 - Exit 2 von modell (ungültige Antwort-Datei, Netzregel, ungültiger Marker bei --suche): nach der Meldung korrigieren, höchstens ein weiterer Versuch.

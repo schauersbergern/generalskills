@@ -17,7 +17,7 @@ Der aktuelle Stand des Repos umfasst zehn produktiv nutzbare Skills, den F&E-Ski
 | `fix-findings` | Fixer-Thread (Effort high, von `pr-review-loop` mit Sonnet gestartet): prueft eingefuegte Review-Befunde, setzt angenommene per Test → Fix → Commit um, vor dem Push nur Typecheck und abhaengige Tests (ganze Suite in der CI, ohne CI einmal vor dem Push), pusht, liefert Entscheidungstabelle; Merge/Deploy nur auf Befehlswort; nimmt auch die Befundliste aus `security-audit` ohne PR an (eigener Worktree vom geprueften SHA, Push des Branches ausser bei oeffentlichen Repos, PR-Link, kein PR) | `fix-findings/SKILL.md` |
 | `auto-feature` | Autonomer Feature-Workflow aus einem Feature-File ohne Zwischenhalt: Spec (Opus 5.5) → Opus-Review max. 2 → Plan (Opus 5.5) → Opus-Review max. 2 → Sonnet-5.5-Umsetzung → Haertung → PRs → harter Stopp (HITL); Stand-Datei je Lauf, damit eine fruehe Kompaktierung der Hauptsession nichts verliert, kurze Subagent-Berichte; Effort xhigh, nur Re-Reviews, lesende Refactor-/UI-Reviews, mechanische Tasks und (Messphase) Task-Reviews gerader Tasknummer mit `sonnet-high`; ganze Suite einmal je TF; Agent-Statistik Pflicht (Format gilt fuer alle Skills, Skript `scripts/agent-stats.py` fuer Eintrag (einmal je TF per `import` aus den Subagent-Transkripten, Urteile per `bewerte`), Auswertung (auch je Skill-Stand), Thread-Tokens aus Transkripten und den Stempel `Skills: generalskills@<sha>` im Kopf jeder Statistik); kein PR-Review-Loop, kein Merge; Format des Feature-Files mit DoD-IDs und Nachweis-Art in `references/feature-file.md` | `auto-feature/SKILL.md`, `auto-feature/references/feature-file.md`, `auto-feature/scripts/agent-stats.py` |
 | `feature-file` | Macht aus Kundenwunsch, Call-Notiz oder Idee ein Feature-File fuer `auto-feature`: Ist-Stand im Code zuerst, Interview nur fuer Entscheidungen von User oder Kunde, Recherche nur als Default mit Quelle, Builder-Check durch einen frischen `opus-xhigh`, Freigabe-Zeile erst nach OK | `feature-file/SKILL.md` |
-| `security-audit` | Auditiert ganze Node/TS-Repos auf ausnutzbare Luecken: Karte der Angriffsflaeche, bis zu 6 Opus-Reviewer, 2 Pruefer, die jeden P1/P2 widerlegen oder per Docker-PoC im internen Netz belegen; dazu Abhaengigkeiten (osv-scanner, CISA KEV, Erreichbarkeit im Code), Lieferkette (Lockfile, `npm install` statt `npm ci`, offene Install-Skripte) und Secrets in der Git-Historie (gitleaks, Arbeitskopie vor dem Lesen geschwaerzt, Werte nie im Bericht); KI- und Agenten-Apps: Erkennung ueber `package.json` (`ki.py`), eigene Pruefpunkte K1 bis K7 (fremde Inhalte steuern Agenten, Tools mit Wirkung, Modellausgabe in Senken, Geheimnisse im Prompt), belegt per Modell-Mock im internen Docker-Netz, nie gegen eine echte Modell-API; Bericht ausserhalb des Repos unter `~/.claude/security-reviews/<repo>/`, Befundliste fuer `/fix-findings` (Eingang ohne PR ab TF5); dazu ein Kundenbericht (Markdown und PDF, Sie-Form, Kundenstufen, Risiko und Massnahme je Befund, ohne Exploit-Details; Kopf mit dem Projektnamen aus `projekt=`); aendert das Repo nie | `security-audit/SKILL.md`, `security-audit/references/*`, `security-audit/scripts/bericht.py`, `security-audit/scripts/poc.py`, `security-audit/scripts/netzregel.py`, `security-audit/scripts/gitkopie.py`, `security-audit/scripts/lieferkette.py`, `security-audit/scripts/ki.py`, `security-audit/scripts/kundenbericht.py`, `security-audit/scripts/kundenbericht.html5`, `security-audit/docker/llm-mock.mjs`, `security-audit/evals/run_eval.py` |
+| `security-audit` | Auditiert ganze Node/TS-Repos auf ausnutzbare Luecken: Karte der Angriffsflaeche, bis zu 6 Opus-Reviewer, 2 Pruefer, die jeden P1/P2 widerlegen oder per Docker-PoC im internen Netz belegen; dazu Abhaengigkeiten (osv-scanner, CISA KEV, Erreichbarkeit im Code), Lieferkette (Lockfile, `npm install` statt `npm ci`, offene Install-Skripte) und Secrets in der Git-Historie (gitleaks, Arbeitskopie vor dem Lesen geschwaerzt, Werte nie im Bericht); KI- und Agenten-Apps: Erkennung ueber `package.json` (`ki.py`), eigene Pruefpunkte K1 bis K7 (fremde Inhalte steuern Agenten, Tools mit Wirkung, Modellausgabe in Senken, Geheimnisse im Prompt), belegt per Modell-Mock im internen Docker-Netz, nie gegen eine echte Modell-API; einzige Ausnahme ist der Schalter `dynamisch`: dann spielt `replay.py` den Mitschnitt jedes bestaetigten K1-, K2- und K4-Befunds dreimal gegen Claude Sonnet 5.5 ein (ueber die `claude`-CLI mit dem Abo des Users, als Zusatzbeleg am Befund); Bericht ausserhalb des Repos unter `~/.claude/security-reviews/<repo>/`, Befundliste fuer `/fix-findings` (Eingang ohne PR ab TF5); dazu ein Kundenbericht (Markdown und PDF, Sie-Form, Kundenstufen, Risiko und Massnahme je Befund, ohne Exploit-Details; Kopf mit dem Projektnamen aus `projekt=`); aendert das Repo nie | `security-audit/SKILL.md`, `security-audit/references/*`, `security-audit/scripts/bericht.py`, `security-audit/scripts/poc.py`, `security-audit/scripts/netzregel.py`, `security-audit/scripts/gitkopie.py`, `security-audit/scripts/lieferkette.py`, `security-audit/scripts/ki.py`, `security-audit/scripts/replay.py`, `security-audit/scripts/prozess.py`, `security-audit/scripts/kundenbericht.py`, `security-audit/scripts/kundenbericht.html5`, `security-audit/docker/llm-mock.mjs`, `security-audit/evals/run_eval.py` |
 | `architektur-rat` | **Forschung und Entwicklung, in keinen Workflow eingebunden, nur auf ausdruecklichen Wunsch.** Zwei unabhaengige `sonnet-high`-Voten (Pragmatiker, Risiko) zu einer offenen, schwer umkehrbaren Code-/Betriebsentscheidung; Hauptsession entscheidet und dokumentiert beide Voten. Test 2026-11-09: keine bessere Entscheidung als ohne Rat, ~360k Sonnet-Input-Aequivalent je Runde; per `ln -sfn ~/Projects/skillz/nikskills/architektur-rat ~/.claude/skills/architektur-rat` verlinkt (nicht Teil der Standard-Installation unten); er startet nur, wenn der User ausdruecklich einen Architektur-Rat verlangt, nie aus einem anderen Skill; entfernen mit `unlink ~/.claude/skills/architektur-rat` | `architektur-rat/SKILL.md` |
 | `agents/opus-xhigh`, `agents/sonnet-xhigh`, `agents/sonnet-high` | Subagent-Definitionen mit `effort: xhigh` fuer Reviews bzw. Umsetzung, genutzt von `pr-review-loop`, `auto-feature`, `feature-file` (Builder-Check) und `security-audit` (Reviewer und Pruefer); `sonnet-high` (`effort: high`) fuer die Delta-Reviews in `pr-review-loop`, die Abschlaege nach der Effort-Regel in `auto-feature` und die Voten im F&E-Skill `architektur-rat` | `agents/*.md` |
 
@@ -88,6 +88,7 @@ nikskills/
     references/
       agenten-briefings.md
       bericht-format.md
+      dynamisch.md
       pruefpunkte-ki.md
       pruefpunkte-web.md
     scripts/
@@ -98,7 +99,16 @@ nikskills/
       kundenbericht.py
       netzregel.py
       poc.py
+      prozess.py
+      replay.py
+      replay_backend.py
+      replay_budget.py
+      replay_eingabe.py
+      replay_kind.py
+      replay_mcp.py
+      replay_runner.py
       test_*.py
+      testhilfe_*.py
   architektur-rat/
     SKILL.md
   agents/
@@ -316,14 +326,24 @@ Erkennung; die eigentliche Sperre ist die Rechtekonfiguration der Session.
 
 Werkzeuge fuer Abhaengigkeiten und Secrets: `brew install osv-scanner gitleaks`. Fehlt eines, laeuft das Audit
 weiter und der Bericht nennt „osv-scanner fehlt“ bzw. „gitleaks fehlt“. Netz nutzen nur die Skripte selbst
-(OSV-API ueber osv-scanner, CISA-KEV-Katalog).
+(OSV-API ueber osv-scanner, CISA-KEV-Katalog; mit dem Schalter `dynamisch` zusaetzlich die `claude`-CLI ueber `replay.py`).
 
 KI- und Agenten-Apps (TF3): `ki.py erkennen` findet LLM- und Agenten-SDKs in den `package.json` der Arbeitskopie
 und meldet „KI-Pruefpunkte: angewendet (…)“ bzw. „nicht anwendbar (…)“ im Bericht. Bei Treffern kommt eine Flaeche
 „KI/Agent“ dazu (Pruefpunkte `references/pruefpunkte-ki.md`). `poc.py starten --modell-mock openai,anthropic` startet
 einen Modell-Mock als Container `llm` im internen Netz der Rolle; die Pruefer belegen Befunde mit Marker und
 Protokoll (`poc.py modell`), der Befund traegt dann `annahme_modell` („Modell folgt“). Eine echte Modell-API wird nie
-aufgerufen. Azure, Bedrock, Vertex und Gemini laufen nicht ueber den Mock.
+aufgerufen (einzige Ausnahme: der Schalter `dynamisch`, naechster Absatz). Azure, Bedrock, Vertex und Gemini laufen nicht ueber den Mock.
+
+Injection-Replay (TF1, Schalter `dynamisch`): `/security-audit … dynamisch` sichert den Request jedes bestaetigten K1-, K2- und
+K4-Befunds (`poc.py modell --sichern`) und spielt ihn dreimal gegen Claude Sonnet 5.5 ein. `replay.py` startet dafuer je Versuch die
+`claude`-CLI als Kindprozess mit dem Abo des Users (`claude auth status`, kein API-Schluessel), mit eigenem MCP-Aufzeichnungs-Server
+statt der Werkzeuge der App, ohne Einstellungen, `CLAUDE.md` und Memory des Users und mit einer Init-Pruefung, die bei jeder
+Abweichung abbricht. Das Ergebnis steht als Feld `replay` am Befund („Replay mit Claude Sonnet 5.5: folgte in 2 von 3 Versuchen“).
+Es ist ein Zusatzbeleg: Stufe und Status haengen nie daran, und „folgte nicht“ ist keine Entwarnung. Grenzen: 3 Versuche je Befund,
+180 s je Versuch, 45 Minuten und 500 000 Token je Lauf (ueber die Umgebung nur verkuerzbar). Mit dem Replay gehen Systemprompt,
+Werkzeugschemata und Nutzernachricht der App an Anthropic; ob das Abo das fuer Kundendaten erlaubt, klaerst du vorher. Ohne den
+Schalter verhaelt sich der Skill wie bisher. Details: `security-audit/references/dynamisch.md`.
 
 Kundenbericht (TF4): `kundenbericht.py erstellen --json <ausgabe_ordner>/<basisname>.json` schreibt `<basisname>-kunde.md` und
 `<basisname>-kunde.pdf` neben das Bericht-JSON. Das PDF entsteht in zwei Stufen ohne Netz und ohne Dateizugriff aus Daten (pandoc
