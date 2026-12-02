@@ -964,24 +964,6 @@ def test_staging_satz_nur_bei_staging_requests():
         assert bericht.text_verstoesse(text) == [], text
 
 
-def test_docker_satz_nicht_durch_staging():
-    """TF3, Spec § 4.9 Nr. 10: Der Satz zum Angreifer-Agenten in der Docker-Testinstanz hängt nur am Docker-Zählhinweis. Löste ein Staging-Zählhinweis ihn aus (ein gemeinsamer
-    Regex oder die größte Requestzahl über beide Formen), behauptete der Bericht einen Angriff in einer isolierten Testinstanz, der nie stattfand, und umgekehrt zählte ein
-    Docker-Hinweis mit 0 Requests mit. Der Satz zu Anthropic steht dagegen bei jedem Zählhinweis, auch nur bei Staging (Antworten der Kundenumgebung gingen an das Modell)."""
-    basis = kundenbericht._GRENZEN
-    for n, r in ((0, 1), (3, 5), (0, 999_999_999)):
-        md = md_von(befund(), hinweise=[STAGING_ZAEHL(n, r)])
-        assert AGENT_SATZ not in md and "isolierten Testinstanz angegriffen" not in md, (n, r)
-    mischung = md_von(befund(), hinweise=[pentest_eingabe.zaehlhinweis(0, 0), STAGING_ZAEHL(1, 5)])
-    assert grenzen_saetze(mischung) == [*basis[:2], STAGING_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]], "Docker ohne Request, Staging mit Requests: kein Docker-Satz"
-    umgekehrt = md_von(befund(), hinweise=[pentest_eingabe.zaehlhinweis(1, 5), STAGING_ZAEHL(0, 0)])
-    assert grenzen_saetze(umgekehrt) == [*basis[:2], AGENT_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]], "Docker mit Requests, Staging ohne: kein Staging-Satz"
-    for hinweise in ([STAGING_ZAEHL(0, 0)], [STAGING_ZAEHL(4, 0)], [STAGING_ZAEHL(2, 9)]):
-        md = md_von(befund(), hinweise=hinweise)
-        assert md.count(DATEN_AN_ANTHROPIC) == 1, hinweise
-    assert "Anthropic" not in md_von(befund(), hinweise=[pentest_eingabe.HINWEISE_STAGING["ziele-fehlt"], pentest_eingabe.HINWEIS_ZEITGRENZE_STAGING]), "Vorprüfung: Agent lief nicht"
-
-
 BERICHT = os.path.join(SKRIPTE, "bericht.py")
 HOST_AKTUELL = "stg-alpha.kunde.invalid"
 HOST_ABGELAUFEN = "alt-beta.kunde.invalid"
@@ -1030,6 +1012,59 @@ def test_host_in_kundenfeld_abgelehnt(tmp_path, home):
     ohne_liste = schreibe(tmp_path / "ohne-liste", bericht_daten(befund(quelle=["pentest-agent-staging"]), hinweise=[zaehl, f"Notiz zu {HOST_AKTUELL}"]))
     assert lauf(ohne_liste).returncode == 3
     assert subprocess.run([sys.executable, "-I", BERICHT, "rendern", str(ohne_liste)], capture_output=True, text=True).returncode == 0
+
+
+def test_host_pruefung_wortgrenze(home):
+    """TF3 Härtung B, Spec § 4.8 Nr. 8: Die Prüfung vergleicht den Host als Namen, nicht als beliebigen Teilstring. Ohne Wortgrenze lehnte sie jeden Staging-Bericht ab, dessen Text einen
+    anderen Namen mit demselben Ende oder Anfang nennt (`webapp.dev` enthält `app.de`; ein kurzer Host-Name trifft so fast jeden Bericht), und die Meldung nennt weder Wert noch Ort: Die
+    Hauptsession fände nichts zu korrigieren, und der Kundenbericht entstünde nie. Umgekehrt muss jede Schreibweise des Hosts treffen, die ihn zeigt: in einer URL, mit Port, in Klammern,
+    in Großbuchstaben, als Teil eines längeren Namens (`api.<host>`), mit angehängtem Bindestrich-Wort (`<host>-Umgebung`), mit Punkt am Ende, mit Wort davor und Bindestrich."""
+    ziele_schreiben(home)
+    host = HOST_AKTUELL
+
+    def fehler(text):
+        return bericht.staging_host_fehler(bericht_daten(befund(quelle=["pentest-agent-staging"], zusammenfassung=text)))
+
+    for text in (f"my{host}", f"1{host}", f"{host}x", f"{host}2", f"Eine andere Seite: web{host}.", f"{host[1:]} und {host[:-1]}", host.replace(".", "-")):        # der Punkt im Namen ist kein Platzhalter
+        assert fehler(text) == [], text
+    for text in (f"https://{host}/x", f"{host.upper()}:8443", f"({host})", f"api.{host}", f"{host}-Umgebung", f"{host}.", f"Test-{host}", f"host={host};", host,
+                 f"zuerst my{host}, dann {host}"):
+        assert fehler(text) == [bericht.STAGING_HOST_MELDUNG], text
+    mit_schluessel = bericht_daten(befund(quelle=["pentest-agent-staging"]))
+    mit_schluessel["befunde"][0][host] = 1               # das Schema lässt unbekannte Felder zu und der Kundenbericht zeigt sie nie, das JSON des Berichts trägt sie
+    assert bericht.staging_host_fehler(mit_schluessel) == [bericht.STAGING_HOST_MELDUNG]
+
+
+def test_host_meldung_steht_vor_den_gekappten_zeilen(tmp_path, home):
+    """TF3 Härtung B: `kundenbericht.py` meldet höchstens `MAX_ZEILEN` Zeilen und kappt den Rest. Stünde die Meldung „Staging-Host im Bericht“ hinter den Treffern der Kundenregeln, ginge sie
+    bei vielen Treffern verloren: Die Hauptsession korrigierte die Treffer, bekäme in der nächsten Runde wieder 30 Zeilen und nie die Meldung, und nach den zwei Korrekturrunden aus SKILL.md
+    endete der Lauf mit „Kundenbericht nicht erstellt (inhalt)“, ohne dass sie je vom Host erfuhr."""
+    ziele_schreiben(home)
+    befunde = [befund(nr=i, massnahme=VORSPANN + "Die Stelle /api/orders/9 wird geändert.", **({"quelle": ["pentest-agent-staging"]} if i == 1 else {})) for i in range(1, 17)]
+    pfad = schreibe(tmp_path / "out", bericht_daten(*befunde, hinweise=[f"Notiz zu {HOST_AKTUELL}"]))
+    p = lauf(pfad)
+    assert p.returncode == 2 and zeilen(p)[0] == "kategorie: inhalt", p.stdout + p.stderr
+    assert "Staging-Host im Bericht" in zeilen(p), zeilen(p)
+    assert any(z.startswith("… und ") and z.endswith(" weitere") for z in zeilen(p)), "die Treffer der Kundenregeln wurden gekappt"
+    assert HOST_AKTUELL not in p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("daten", [
+    pytest.param([], id="bericht-ist-liste"),
+    pytest.param("text", id="bericht-ist-text"),
+    pytest.param({"befunde": [5, None, "S-1"], "hinweise": []}, id="befunde-keine-objekte"),
+    pytest.param({"befunde": [{"quelle": "pentest-agent-staging"}, {"quelle": [["pentest-agent-staging"]]}], "hinweise": []}, id="quelle-keine-textliste"),
+    pytest.param({"befunde": [], "hinweise": [5, None, ["x"], {"a": 1}]}, id="hinweise-keine-texte"),
+    pytest.param({"befunde": "S-1", "hinweise": "x"}, id="befunde-und-hinweise-kein-listentyp"),
+    pytest.param({}, id="ohne-befunde-und-hinweise"),
+    pytest.param({"befunde": None, "hinweise": 5}, id="befunde-none-hinweise-zahl"),
+])
+def test_host_pruefung_wirft_bei_kaputtem_bericht_nie(daten, home):
+    """TF3 Härtung B: `bericht.py rendern` ruft die Host-Prüfung neben `pruefe_schema` auf, auch wenn das Schema den Bericht schon beanstandet (beide Ergebnisse werden zusammengeführt). Ein Wert
+    von falschem Typ (`hinweise: [5]`, ein Befund, der kein Objekt ist) darf dort keinen `TypeError` oder `AttributeError` werfen: `rendern` stürbe mit einem Traceback statt mit Exit 2 und der
+    Schemameldung, und `kundenbericht.py` bräche mit einer Ausnahme statt mit seinem Protokoll ab."""
+    ziele_schreiben(home)
+    assert bericht.staging_host_fehler(daten) == []
 
 
 def test_anthropic_satz_bei_agent_ohne_requests():

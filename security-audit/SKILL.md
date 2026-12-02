@@ -185,7 +185,9 @@ python3 -I ${CLAUDE_SKILL_DIR}/scripts/pentest.py kandidaten --lauf <id> --stagi
 | Staging-Kandidat ohne Route (oder ohne auffindbaren Handler) | `verdacht`, `beschreibung` mit dem Vermerk, nie an die Prüfer |
 | mit Route, Prüfer bestätigt in Docker | `bestätigt` (Beleg aus Docker, nie aus Staging) |
 | mit Route, Prüfer widerlegt oder nicht nachstellbar, `quelle` nur `pentest-agent-staging` | `unbestätigt` mit dem Vermerk in `beschreibung` (nie „verworfen“), `code_pfad` aus der Zuordnung |
-| mit Route, gemischte `quelle` (auch Reviewer oder Docker-Agent) | Prüferurteil wie bisher; wird es `verworfen`, steht „auf Staging beobachtet“ in `grund` |
+| mit Route, P3 (geht nicht an die Prüfer, Schritt 5), `quelle` nur `pentest-agent-staging` | `unbestätigt` mit dem Vermerk in `beschreibung`, `code_pfad` aus der Zuordnung; nie `bestätigt` |
+| mit Route, P1/P2, aber Rest über dem Prüfer-Budget (Prüfer 1 hat schon 12; Schritt 6), `quelle` nur `pentest-agent-staging` | `unbestätigt` mit dem Vermerk und „nicht geprüft (Budget)“ in `beschreibung`, `code_pfad` aus der Zuordnung; nie `bestätigt` |
+| mit Route, gemischte `quelle` (auch Reviewer oder Docker-Agent) | Prüferurteil wie bisher; wird es `verworfen`, steht „auf Staging beobachtet“ in `grund`; ohne Prüferurteil (P3, Rest über dem Budget) wie bei einem Befund ohne Staging-Beteiligung |
 
 ### 5. Dedup und Vorsortierung (Hauptsession)
 

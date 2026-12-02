@@ -253,7 +253,7 @@ def _pruefen(daten: object) -> None:
         return
     treffer.sort(key=lambda t: (reihenfolge.get(t[0], len(reihenfolge)), _FELD_REIHENFOLGE.get(t[1], 9)))
     zeilen = [f"{i} {feld}: Regel {regel}" + (f" ({detail})" if detail else "") for (i, feld, regel, detail) in treffer]
-    raise Abbruch(2, "inhalt", _kappen(zeilen + host))
+    raise Abbruch(2, "inhalt", _kappen(host + zeilen))      # die Meldung zum Host zuerst: hinter vielen Treffern fiele sie der Kappung zum Opfer
 
 
 # ------------------------------------------------------------------------------------ Markdown

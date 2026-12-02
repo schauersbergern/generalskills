@@ -956,7 +956,10 @@ def _alle_texte(wert: object):
 def staging_host_fehler(daten: object) -> list[str]:
     """`[STAGING_HOST_MELDUNG]`, wenn ein Staging-Bericht (ein Befund mit `quelle` `pentest-agent-staging` oder ein Staging-Zählhinweis in `hinweise`) den Host eines Eintrags der Erlaubtliste
     enthält, sonst `[]` (Spec § 4.8 Nr. 8, § 4.9 Nr. 7). Geprüft wird jeder Text des Berichts (jedes Befund- und Kundenfeld, jeder Hinweis) ohne Beachtung der Schreibweise gegen alle Hosts der
-    Liste, auch abgelaufener und bei zu offenen Rechten (`ziele.alle_hosts_lesen`); fehlt oder ist die Liste unbrauchbar, entfällt die Prüfung. Die Meldung nennt weder Wert noch Ort."""
+    Liste, auch abgelaufener und bei zu offenen Rechten (`ziele.alle_hosts_lesen`); fehlt oder ist die Liste unbrauchbar, entfällt die Prüfung (still: die Liste zum Zeitpunkt der Prüfung gilt,
+    ein inzwischen entfernter Eintrag fällt nicht mehr auf). Ein Treffer ist der Host als Name: davor und danach steht kein Buchstabe und keine Ziffer (`webapp.dev` enthält `app.de` nicht;
+    `api.<host>`, `<host>:443`, `<host>-Umgebung` treffen); andere Schreibweisen (Zeichen mit Null Breite im Namen, Prozent-Kodierung, Unicode-Varianten) und ein Teil des Namens (die Elterndomain)
+    erkennt die Prüfung nicht. Die Meldung nennt weder Wert noch Ort."""
     if not isinstance(daten, dict):
         return []
     befunde, hinweise = daten.get("befunde"), daten.get("hinweise")
@@ -965,9 +968,10 @@ def staging_host_fehler(daten: object) -> list[str]:
     if not staging:
         return []
     hosts = [h.lower() for h in ziele.alle_hosts_lesen() if h]
-    if hosts and any(h in text.lower() for text in _alle_texte(daten) for h in hosts):
-        return [STAGING_HOST_MELDUNG]
-    return []
+    if not hosts:
+        return []
+    name = re.compile("|".join(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])" for h in hosts))
+    return [STAGING_HOST_MELDUNG] if any(name.search(text.lower()) for text in _alle_texte(daten)) else []
 
 
 def _kundenwarnung(daten: dict) -> None:

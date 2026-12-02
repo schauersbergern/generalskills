@@ -404,14 +404,19 @@ def _command_werte(zeile: str) -> list[str]:
 # und umgeht Erlaubtliste und Takt. Erkennung wie die übrige Netzregel, keine Sperre: Ein aus Teilen zusammengesetzter Name (`'stag' + 'ing'`, `importlib`) bleibt unentdeckt; ein Verzeichnis oder eine
 # Datei, deren Name mit `staging` beginnt, ist ein Fehlalarm (die Fixtures haben keine). Kein Treffer sind die Schalter und Namen, die SKILL.md vorschreibt: `--staging`, `--staging-folgt`, `pentest-staging`
 # (vor dem Wort steht `-`) und der Wert von `--ziel`, der ein Host mit `staging` im Namen sein darf (`--ziel staging.kunde.example`, auch `--ziel=…` und in einfachen oder doppelten Anführungszeichen, die
-# SKILL.md nicht verbietet; nur Hostzeichen, kein Shell-Zeichen, das den Befehl fortsetzte).
+# SKILL.md nicht verbietet; nur Hostzeichen, kein Shell-Zeichen, das den Befehl fortsetzte) sowie die Texte `--rolle` und `--kopf` der Statistikzeile aus Schritt 9 („Pentest-Agent Staging“, „Requests an die
+# Staging-Umgebung“): ein Wert in einfachen oder doppelten Anführungszeichen ohne Anführungszeichen, `$`, Backtick und Rückstrich darin ist reiner Text, auch wenn die Anführungszeichen in einem äußeren Befehl
+# ineinander stehen (ein Anführungszeichen im Wert machte aus dem Text Code). Auch ein Skript, das die Session mit Write anlegt und danach aufruft, ein Name über Shell-Zeichen (`st''aging`) oder ein Escape
+# (`'stag\x69ng'`) bleibt unentdeckt: Erkennung, keine Sperre.
 _STAGING_WORT = re.compile(r"(?<![\w-])staging")
 _ZIEL_WERT = re.compile(r"""(?<![\w-])--ziel(?:=|\s+)(?:'[a-z0-9.-]+'|"[a-z0-9.-]+"|[a-z0-9.-]+)""")
+_STATISTIK_TEXT = re.compile(r"""(?<![\w-])--(?:rolle|kopf)(?:=|\s+)(?:'[^'"$`\\\n]*'|"[^'"$`\\\n]*")""")
 
 
 def _staging_im_befehl(befehl: str) -> bool:
     """Nennt der Bash-Befehl die Bibliothek `staging` (NFKC und Kleinschreibung gefaltet: Python normalisiert Bezeichner nach NFKC, `import ｓｔａｇｉｎｇ` ist dasselbe Modul)?"""
-    return bool(_STAGING_WORT.search(_ZIEL_WERT.sub("--ziel x", _gefaltet(befehl))))
+    ohne_text = _STATISTIK_TEXT.sub("--kopf x", _ZIEL_WERT.sub("--ziel x", _gefaltet(befehl)))
+    return bool(_STAGING_WORT.search(ohne_text))
 
 
 _LAUF_ID = re.compile(r"[0-9a-f]{8}")
