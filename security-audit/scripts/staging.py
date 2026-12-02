@@ -298,7 +298,9 @@ def _json_blaetter(daten):
         if isinstance(wert, str):
             yield name, wert
         elif isinstance(wert, _Objekt):
-            stapel.extend((str(k), v) for k, v in wert)
+            for k, v in wert:
+                yield str(k), ""                 # der Schlüssel zählt als Name, auch wenn sein Wert kein String ist (null, Wahrheitswert, Objekt, Liste; Review R1-5)
+                stapel.append((str(k), v))
         elif isinstance(wert, list):
             stapel.extend((name, v) for v in wert)
 

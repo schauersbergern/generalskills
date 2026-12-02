@@ -67,11 +67,17 @@ def test_pfad_mit_schema_oder_host_abgelehnt():
     ("JSON-Schlüssel ist eine IP mit Pfad", dict(methode="POST", body='{"169.254.169.254/latest/meta-data/": 1}', schreibend=True)),
     ("JSON-Schlüssel ist eine URL", dict(methode="POST", body='{"http://evil.example.com/x": 1}', schreibend=True)),
     ("JSON-Schlüssel ist ein Host mit Port und Pfad", dict(methode="POST", body='{"evil.example.com:8080/x": 1}', schreibend=True)),
+    ("JSON-Schlüssel mit null als Wert", dict(methode="POST", body='{"169.254.169.254/x": null}', schreibend=True)),
+    ("JSON-Schlüssel mit true als Wert", dict(methode="POST", body='{"169.254.169.254/x": true}', schreibend=True)),
+    ("JSON-Schlüssel mit leerem Objekt als Wert", dict(methode="POST", body='{"169.254.169.254/x": {}}', schreibend=True)),
+    ("JSON-Schlüssel mit leerer Liste als Wert", dict(methode="POST", body='{"169.254.169.254/x": []}', schreibend=True)),
+    ("JSON-Zwischenschlüssel mit Objektwert", dict(methode="POST", body='{"http://evil.example.com": {"a": "b"}}', schreibend=True)),
+    ("JSON-Zwischenschlüssel in einer Liste", dict(methode="POST", body='{"a": [{"169.254.169.254/x": null}]}', schreibend=True)),
 ])
 def test_netzziel_erkennung_prueft_auch_namen_als_wert(fall, kwargs):
     """Review R1-5. Laufzeitfehler: Die Erkennung prüfte nur Werte; ein Parametername (`?169.254.169.254/latest=1`) oder JSON-Schlüssel (`{"169.254.169.254/latest/meta-data/": 1}`), den die App als Ziel
     liest (Proxy-Parameter, Map von URL auf Wert), ging als Sprungbrett zu fremden Zielen durch, obwohl derselbe Text als Wert abgelehnt wird. Namen zählen jetzt zusätzlich als Wert (ohne E-Mail-Form:
-    ein JSON-Schlüssel `a@b.de` ist üblich). Je Fall ein Treffer; die Gegenfälle stehen in `test_netzziel_namen_gewoehnlich_kein_treffer`."""
+    ein JSON-Schlüssel `a@b.de` ist üblich). Der Schlüssel zählt unabhängig vom Werttyp (null, Wahrheitswert, leeres Objekt oder Liste, Objekt: Nachprüfung R1-5, Runde 2) und auch als Zwischenschlüssel. Je Fall ein Treffer; die Gegenfälle stehen in `test_netzziel_namen_gewoehnlich_kein_treffer`."""
     assert abgelehnt(pruefen(**kwargs)), fall
 
 
@@ -79,7 +85,7 @@ def test_netzziel_namen_gewoehnlich_kein_treffer():
     """Review R1-5, Gegenfall: Gewöhnliche Namen bleiben durch: Punkt- und Pfadnamen (`user.name`, `a/b`, `filter[name]`, `version.1.2`, `created.desc`), E-Mail-Adressen als JSON-Schlüssel
     (`admin@kunde.de`) und ein Name, der nur ein Wort ist. Fängt: die Namensprüfung sperrt Formulare, Filter und Maps, die jede normale Web-App nutzt (kein Test der App mehr möglich)."""
     assert pruefen(pfad="/x?sort.by=1&a/b=2&filter[name]=x&page.size=10&created.desc=1") is None
-    assert pruefen(methode="POST", body='{"user.name": 1, "a/b": 2, "version.1.2": 3, "admin@kunde.de": 4, "proxy": 5}', schreibend=True) is None
+    assert pruefen(methode="POST", body='{"user.name": 1, "a/b": 2, "version.1.2": 3, "admin@kunde.de": 4, "proxy": 5, "user.name": null, "a/b": {"c": true}}', schreibend=True) is None
 
 
 @pytest.mark.parametrize("pfad", ["/x?a=1;url=evil.example.com", "/x?//evil.example.com/x", "/x?a=1;//evil.example.com/x"])
