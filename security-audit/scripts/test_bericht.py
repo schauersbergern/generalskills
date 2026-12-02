@@ -989,7 +989,8 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
 @pytest.mark.parametrize("quelle", [
     pytest.param(["scanner"], id="unbekannter-wert"),
     pytest.param(["reviewer", "scanner"], id="gueltig-und-unbekannt"),
-    pytest.param(["pentest-agent-staging"], id="tf3-wert-noch-nicht-erlaubt"),         # TF3 erweitert die Liste, TF2 lehnt ihn ab
+    pytest.param(["pentest-agent-staging", "pentest-agent-staging"], id="duplikat-staging"),
+    pytest.param(["reviewer", "pentest-agent", "pentest-agent-staging", "scanner"], id="drei-gueltige-und-unbekannt"),      # höchstens 3 Werte (TF3)
     pytest.param(["reviewer", "reviewer"], id="duplikat"),
     pytest.param([], id="leer"),
     pytest.param("reviewer", id="text-statt-liste"),
@@ -1001,10 +1002,11 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
 ])
 def test_quelle_schema(quelle):
     """TF2-D5: Ein unbekannter Wert, ein Duplikat, eine leere Liste oder ein Nicht-Listenwert in `quelle` würde sonst als Herkunft in den Bericht und in die
-    Verdacht-Zeile gelangen; die Prüfung wirft nie (auch nicht bei unhashbaren Einträgen). Ohne Feld und mit einem oder zwei verschiedenen bekannten Werten, bei
+    Verdacht-Zeile gelangen; die Prüfung wirft nie (auch nicht bei unhashbaren Einträgen). Ohne Feld und mit einem bis drei verschiedenen bekannten Werten (TF3: auch `pentest-agent-staging`), bei
     jedem Status, ist der Bericht gültig (`quelle` hängt an keiner Klasse und keinem Status)."""
     assert bericht.pruefe_schema(mit(befund())) == []
-    for gueltig in (["reviewer"], ["pentest-agent"], ["reviewer", "pentest-agent"], ["pentest-agent", "reviewer"]):
+    for gueltig in (["reviewer"], ["pentest-agent"], ["reviewer", "pentest-agent"], ["pentest-agent", "reviewer"],
+                    ["pentest-agent-staging"], ["pentest-agent", "pentest-agent-staging"], ["reviewer", "pentest-agent", "pentest-agent-staging"]):
         assert bericht.pruefe_schema(mit(befund(quelle=gueltig))) == [], gueltig
     andere = [befund(id="S-2", stufe="P2", status="unbestätigt", datei="src/db.js", zeile=30, code_pfad=["src/a.js:8", "src/db.js:30"], quelle=["pentest-agent"]),
               befund(id="S-3", stufe="P3", status="verworfen", grund="nur im Testmodus aktiv", quelle=["pentest-agent"]),
@@ -1025,6 +1027,10 @@ def test_rendern_quelle_zeilen(tmp_path):
     abschnitte = {m.group(1): m.group(0) for m in re.finditer(r"### (S-\d+) .*?(?=\n### |\n## |\Z)", md, re.S)}
     assert "- Quelle: Reviewer, Pentest-Agent" in abschnitte["S-1"].splitlines()
     assert "- Quelle: Pentest-Agent" in abschnitte["S-2"].splitlines()
+    staging = bericht.markdown(mit(befund(quelle=["pentest-agent", "pentest-agent-staging"]),
+                                   befund(id="S-4", titel="Rate-Limit fehlt", quelle=["pentest-agent-staging"], **verdacht)))
+    assert "- Quelle: Pentest-Agent, Pentest-Agent (Staging)" in staging.splitlines()
+    assert [z for z in codeblock(staging) if z.startswith("Verdacht")] == ["Verdacht (nicht belegt): S-4 Rate-Limit fehlt (Quelle: Pentest-Agent (Staging))"]
     assert "Quelle" not in abschnitte["S-3"] and sorted(abschnitte) == ["S-1", "S-2", "S-3"], "ohne Feld keine Zeile; Verdacht hat keinen Detailabschnitt"
     assert [z for z in codeblock(md) if z.startswith("Verdacht")] == ["Verdacht (nicht belegt): S-4 Rate-Limit fehlt (Quelle: Pentest-Agent); S-5 Zweiter Verdacht"]
     ohne = [{k: v for k, v in b.items() if k != "quelle"} for b in befunde]
