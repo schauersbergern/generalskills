@@ -16,7 +16,11 @@ SKRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-stats.p
 def lauf(*args, home=None, stand=None, skript=SKRIPT, env_extra=None, input=None):
     env = dict(os.environ)
     env.pop("AGENT_STATS_REPOS", None)  # R1-4: sonst lesen die Tests echte Statistikdateien
-    env.update(env_extra or {})
+    for k, v in (env_extra or {}).items():  # None entfernt die Variable aus der geerbten Umgebung
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
     if home:
         env["HOME"] = home
     env.pop("CLAUDE_CODE_HOST_SESSION_ID", None)
@@ -165,7 +169,7 @@ class Auswertung(Basis):
 
     def test_warnt_vor_jeder_pruefrolle(self):  # R1-9
         rollen = ["Spec-Review R1", "Plan-Review R1", "Task-Review T1", "Task-Review-M T2", "Re-Review T1 R1",
-                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check"]
+                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check", "Druckprobe T1"]
         for rolle in rollen:
             self.add(rolle, 1000)
         self.add("Impl T1", 1000)
@@ -1277,6 +1281,327 @@ class RepoSuche(Basis):
         r = lauf("summarize-all", "--root", os.path.join(self.d, "leer"), "--repos", proj)
         a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
         self.assertIn("| 2 (20) |", a)
+
+
+# ---------- tests-im-diff ----------
+
+# Ersatz für `gh` an der Systemgrenze (AGENT_STATS_GH). Die Daten stehen in der JSON-Datei STUB_DATEN:
+#   konten {konto: token}, owner {owner: {"konto": konto|None, "treffer": [...] | "roh": text}},
+#   fehler {owner: stderr-Text, „@@kein-utf8“ = Bytes, die kein UTF-8 sind}, haengen "auth"|"suche", log Pfad (jeder Aufruf eine JSON-Zeile).
+# Wie gh: `auth token --user K` kennt nur angemeldete Konten; die Suche antwortet je Owner nur, wenn GH_TOKEN
+# zum Konto des Owners passt (Owner ohne Konto: GH_TOKEN fehlt); --limit fehlt = 30, ohne --json eine
+# Textliste, nur die verlangten Felder, unbekannte Felder und fehlender --owner sind Fehler.
+GH_STUB = r"""#!@PY@
+import json, os, sys
+
+daten = json.load(open(os.environ["STUB_DATEN"], encoding="utf-8"))
+args = sys.argv[1:]
+FELDER = {"assignees", "author", "body", "closedAt", "commentsCount", "createdAt", "id", "isDraft", "isLocked",
+          "isPullRequest", "labels", "locked", "number", "repository", "state", "title", "updatedAt", "url"}
+
+
+def opt(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def aus(text):
+    sys.stdout.buffer.write(text.encode("utf-8"))  # UTF-8 unabhängig von der Locale
+
+
+def fehler(text, code=1):
+    sys.stderr.write(text + "\n")
+    sys.exit(code)
+
+
+if daten.get("log"):
+    with open(daten["log"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(args, ensure_ascii=False) + "\n")
+phase = "auth" if args[:2] == ["auth", "token"] else "suche"
+if daten.get("haengen") == phase:
+    os.execvp("sleep", ["sleep", "5"])
+if phase == "auth":
+    konto = opt("--user")
+    if konto not in daten["konten"]:
+        fehler("no oauth token found for github.com account " + str(konto))
+    aus(daten["konten"][konto] + "\n")
+    sys.exit(0)
+if args[:3] != ["search", "prs", "Tests im Diff"]:
+    fehler("unerwartete Argumente: " + " ".join(args), 2)
+owner = opt("--owner")
+if owner is None:
+    fehler("--owner fehlt", 2)
+if owner in daten.get("fehler", {}):
+    if daten["fehler"][owner] == "@@kein-utf8":
+        sys.stderr.buffer.write(b"HTTP 502 \xff\xfe Bad Gateway\n")
+        sys.exit(1)
+    fehler(daten["fehler"][owner])
+eintrag = daten["owner"][owner]
+erwartet = daten["konten"][eintrag["konto"]] if eintrag.get("konto") else None
+if os.environ.get("GH_TOKEN") != erwartet:
+    fehler("HTTP 401: Bad credentials")
+if "roh" in eintrag:
+    aus(eintrag["roh"])
+    sys.exit(0)
+if opt("--json") is None:
+    aus("Showing %d pull requests\n" % len(eintrag["treffer"]))
+    sys.exit(0)
+felder = opt("--json").split(",")
+if set(felder) - FELDER:
+    fehler("Unknown JSON field: " + ", ".join(sorted(set(felder) - FELDER)))
+treffer = eintrag["treffer"][:int(opt("--limit") or 30)]
+aus(json.dumps([{k: e[k] for k in felder if k in e} if isinstance(e, dict) else e for e in treffer],
+               ensure_ascii=False))
+"""
+TOKEN_A, TOKEN_B = "TOKEN-A-beispiel-0001", "TOKEN-B-beispiel-0002"
+KEIN_KONTO = "keins angegeben (gh-Umgebung)"
+
+
+def pr(repo, nr, state, erstellt, body):
+    return {"repository": {"nameWithOwner": repo, "name": repo.split("/")[1]}, "number": nr, "state": state,
+            "createdAt": erstellt, "body": body}
+
+
+def wert(t, c, v):
+    return f"Test +{t} · Code +{c} · Verhältnis {v}"
+
+
+KOPF_TID = "Herkunft: auto-feature\n\n## Tests im Diff\n\n"
+
+
+class TestsImDiff(Basis):
+    """tests-im-diff über die CLI; gh ersetzt der Stub GH_STUB, nirgends ein Netzaufruf."""
+
+    TABELLENKOPF = ["Repo", "Zeitraum", "n", "Median Verhältnis", "gepoolt (Σ Test / Σ Code)", "Code +0"]
+
+    def tid(self, *args, daten=None, env_extra=None):
+        """Startet `tests-im-diff`. AGENT_STATS_GH zeigt immer auf den Stub oder, ohne daten, ins Leere; ein
+        geerbtes GH_TOKEN oder GITHUB_TOKEN gibt es nicht."""
+        env = {"GH_TOKEN": None, "GITHUB_TOKEN": None, "AGENT_STATS_GH": os.path.join(self.d, "gibt-es-nicht")}
+        if daten is not None:
+            stub, pfad = os.path.join(self.d, "gh"), os.path.join(self.d, "stub-daten.json")
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write(GH_STUB.replace("@PY@", sys.executable))
+            os.chmod(stub, 0o755)
+            with open(pfad, "w", encoding="utf-8") as f:
+                json.dump(daten, f, ensure_ascii=False)
+            env.update(AGENT_STATS_GH=stub, STUB_DATEN=pfad)
+        env.update(env_extra or {})
+        return lauf("tests-im-diff", *args, env_extra=env)
+
+    def tabelle(self, r):
+        """Zeilen der Ergebnistabelle (ohne Kopf und Trennzeile); prüft Exit 0 und den Kopf."""
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        zeilen = [zell(z) for z in r.stdout.splitlines()]
+        self.assertEqual(zeilen[0], self.TABELLENKOPF)
+        self.assertEqual(set(zeilen[1]), {"---"})
+        return zeilen[2:]
+
+    def kein_token(self, r, daten):
+        for token in daten.get("konten", {}).values():
+            if token:
+                self.assertNotIn(token, r.stdout + r.stderr)
+
+    def abbruch(self, r, daten, *muss):
+        """Fehlerfall: Exit ≠ 0, keine Tabelle, kein Token, kein Traceback, die Meldung nennt `muss`."""
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("|", r.stdout)
+        self.assertNotIn("Traceback", r.stderr)
+        self.kein_token(r, daten)
+        for m in muss:
+            self.assertIn(m, r.stderr)
+
+    def aufrufe(self, daten):
+        if not os.path.exists(daten["log"]):
+            return []
+        return [json.loads(z) for z in lies(daten["log"]).splitlines()]
+
+    def drei_owner(self):
+        konten = {"konto-a": TOKEN_A, "konto-b": TOKEN_B}
+        owner = {
+            "beispiel-a": {"konto": "konto-a", "treffer": [
+                pr("beispiel-a/alpha", 1, "merged", "2026-12-01T23:59:59Z",
+                   KOPF_TID + f"`{wert(30, 20, '1.5')}` – nur Python-Tests, kein Schema.\n"),
+                pr("beispiel-a/alpha", 2, "open", "2026-12-02T00:00:00Z",
+                   "## Herkunft: auto-feature\n\n## Tests im Diff\n\n```\n" + wert(10, 10, "1.0") + "\n```\n")]},
+            "beispiel-b": {"konto": "konto-b", "treffer": [
+                pr("beispiel-b/beta", 7, "merged", "2026-12-03T10:00:00Z", KOPF_TID + wert(40, 10, "4.0") + "\n")]},
+            "beispiel-c": {"konto": None, "treffer": [
+                pr("beispiel-c/gamma", 3, "merged", "2026-11-20T08:00:00Z",
+                   "\n" + KOPF_TID + wert(5, 10, "0.5") + "\n")]}}
+        return {"konten": konten, "owner": owner}
+
+    OWNER3 = ("--owner", "beispiel-a:konto-a", "--owner", "beispiel-b:konto-b", "--owner", "beispiel-c")
+
+    def test_tests_im_diff_format_owner_stichtag(self):
+        daten = self.drei_owner()
+        # Zeitzone fern von UTC: das Datum des Stichtags kommt aus createdAt in UTC, nie aus der Ortszeit.
+        env = {"TZ": "Pacific/Kiritimati"}
+        r = self.tid(*self.OWNER3, daten=daten, env_extra=env)
+        self.assertEqual(self.tabelle(r), [
+            ["beispiel-a/alpha", "alle", "2", "1,25", "1,33", "0"],
+            ["beispiel-b/beta", "alle", "1", "4,00", "4,00", "0"],
+            ["beispiel-c/gamma", "alle", "1", "0,50", "0,50", "0"],
+            ["gesamt", "alle", "4", "1,25", "1,70", "0"]])
+        self.kein_token(r, daten)
+        for zeile in ("Owner beispiel-a, Konto: konto-a: 2 Treffer.", "Owner beispiel-b, Konto: konto-b: 1 Treffer.",
+                      f"Owner beispiel-c, Konto: {KEIN_KONTO}: 1 Treffer.",
+                      "Nicht gezählt: 0 geschlossen, 0 ohne Herkunft auto-feature, 0 ohne Wertzeile, 0 Dubletten."):
+            self.assertIn(zeile, r.stderr.splitlines())
+        r = self.tid(*self.OWNER3, "--stichtag", "2026-12-02", daten=daten, env_extra=env)
+        vor, ab = "vor 2026-12-02", "ab 2026-12-02"
+        self.assertEqual(self.tabelle(r), [
+            ["beispiel-a/alpha", vor, "1", "1,50", "1,50", "0"], ["beispiel-a/alpha", ab, "1", "1,00", "1,00", "0"],
+            ["beispiel-b/beta", vor, "0", "–", "–", "0"], ["beispiel-b/beta", ab, "1", "4,00", "4,00", "0"],
+            ["beispiel-c/gamma", vor, "1", "0,50", "0,50", "0"], ["beispiel-c/gamma", ab, "0", "–", "–", "0"],
+            ["gesamt", vor, "2", "1,00", "1,17", "0"], ["gesamt", ab, "2", "2,50", "2,50", "0"]])
+        self.kein_token(r, daten)
+
+    def test_tests_im_diff_zaehlt_nicht(self):
+        konten = {"konto-x": TOKEN_A, "konto-y": TOKEN_B}
+        zaehlt = pr("beispiel-x/delta", 5, "merged", "2026-12-01T10:00:00Z", KOPF_TID + wert(10, 5, "2.0") + "\n")
+        owner = {
+            "beispiel-x": {"konto": "konto-x", "treffer": [
+                zaehlt,
+                pr("beispiel-x/delta", 6, "merged", "2026-12-01T10:00:00Z",   # Herkunft erst in Zeile 2
+                   "\nNotiz\nHerkunft: auto-feature\n\n## Tests im Diff\n\n" + wert(10, 10, "1.0") + "\n"),
+                pr("beispiel-x/delta", 7, "merged", "2026-12-01T10:00:00Z",   # keine Wertzeile
+                   KOPF_TID + "Nur Prosa, kein Verhältnis.\n"),
+                pr("beispiel-x/delta", 8, "merged", "2026-12-01T10:00:00Z",   # Code +0: kein Verhältnis
+                   KOPF_TID + f"`{wert(5, 0, '–')}`\n"),
+                pr("beispiel-x/delta", 9, "closed", "2026-12-01T10:00:00Z",   # geschlossen, sonst gültig
+                   KOPF_TID + wert(20, 10, "2.0") + "\n")]},
+            "beispiel-y": {"konto": "konto-y", "treffer": [zaehlt]}}      # derselbe PR über das zweite Konto
+        daten = {"konten": konten, "owner": owner}
+        r = self.tid("--owner", "beispiel-x:konto-x", "--owner", "beispiel-y:konto-y", daten=daten)
+        self.assertEqual(self.tabelle(r), [["beispiel-x/delta", "alle", "1", "2,00", "2,00", "1"],
+                                           ["gesamt", "alle", "1", "2,00", "2,00", "1"]])
+        self.assertIn("Nicht gezählt: 1 geschlossen, 1 ohne Herkunft auto-feature, 1 ohne Wertzeile, 1 Dubletten.",
+                      r.stderr.splitlines())
+        self.kein_token(r, daten)
+        # Zählt gar nichts, steht trotzdem die Gesamtzeile (n 0, ohne Median), sonst bräche median([]) ab.
+        leer = {"konten": {}, "owner": {"beispiel-z": {"konto": None, "treffer": []}}}
+        for args, soll in (((), [["gesamt", "alle", "0", "–", "–", "0"]]),
+                           (("--stichtag", "2026-12-02"), [["gesamt", "vor 2026-12-02", "0", "–", "–", "0"],
+                                                           ["gesamt", "ab 2026-12-02", "0", "–", "–", "0"]])):
+            with self.subTest(args=args):
+                r = self.tid("--owner", "beispiel-z", *args, daten=leer)
+                self.assertEqual(self.tabelle(r), soll)
+                self.assertIn("n = 0", r.stderr)
+
+    def test_tests_im_diff_gh_fehler(self):
+        konten = {"konto-a": TOKEN_A, "konto-b": TOKEN_B}
+        gut = {"konto": "konto-a", "treffer": [pr("beispiel-a/alpha", 1, "merged", "2026-12-01T10:00:00Z",
+                                                  KOPF_TID + wert(3, 2, "1.5") + "\n")]}
+        zwei = ("--owner", "beispiel-a:konto-a", "--owner", "beispiel-b:konto-b")
+        log = os.path.join(self.d, "gh.log")
+        # Die Suche des zweiten Owners scheitert, nachdem der erste samt Token gelesen ist: der Grund steht erst
+        # in Zeile 2 von gh-stderr und der Rest ist lang.
+        lang = "gh: Suche fehlgeschlagen\nHTTP 422: Validation Failed\n" + "x" * 500
+        daten = {"konten": konten, "fehler": {"beispiel-b": lang},
+                 "owner": {"beispiel-a": gut, "beispiel-b": {"konto": "konto-b", "treffer": []}}}
+        r = self.tid(*zwei, daten=daten)
+        self.abbruch(r, daten, "beispiel-b", "konto-b", "Validation Failed")
+        self.assertNotIn("x" * 300, r.stderr)
+        # stderr von gh ist kein gültiges UTF-8: die Meldung kommt trotzdem, kein UnicodeDecodeError
+        daten["fehler"]["beispiel-b"] = "@@kein-utf8"
+        self.abbruch(self.tid(*zwei, daten=daten), daten, "beispiel-b", "konto-b", "502")
+        # Konto des zweiten Owners nicht angemeldet
+        daten = {"konten": {"konto-a": TOKEN_A}, "owner": {"beispiel-a": gut}}
+        self.abbruch(self.tid(*zwei, daten=daten), daten, "beispiel-b", "konto-b", "no oauth token found")
+        # Token leer: gh liefe mit GH_TOKEN="" im aktiven Konto weiter, also keine Suche
+        daten = {"konten": {"konto-a": ""}, "owner": {"beispiel-a": gut}, "log": log}
+        self.abbruch(self.tid("--owner", "beispiel-a:konto-a", daten=daten), daten, "beispiel-a", "konto-a")
+        self.assertEqual([a[:2] for a in self.aufrufe(daten)], [["auth", "token"]])
+        # gh fehlt: AGENT_STATS_GH zeigt ins Leere
+        for owner, konto in (("beispiel-a", "konto-a"), ("beispiel-c", KEIN_KONTO)):
+            with self.subTest(fehlt=owner):
+                arg = owner + (":" + konto if konto != KEIN_KONTO else "")
+                self.abbruch(self.tid("--owner", arg), {}, f"Owner {owner}, Konto: {konto}")
+        # Limit: genau 1000 Treffer sind womöglich abgeschnitten, 999 sind ein vollständiges Ergebnis
+        for anzahl in (999, 1000):
+            with self.subTest(treffer=anzahl):
+                viele = [pr("beispiel-a/alpha", n, "merged", "2026-12-01T10:00:00Z", KOPF_TID + wert(3, 2, "1.5"))
+                         for n in range(1, anzahl + 1)]
+                daten = {"konten": konten, "owner": {"beispiel-a": {"konto": "konto-a", "treffer": viele}}}
+                r = self.tid("--owner", "beispiel-a:konto-a", daten=daten)
+                if anzahl == 999:
+                    self.assertEqual(self.tabelle(r), [["beispiel-a/alpha", "alle", "999", "1,50", "1,50", "0"],
+                                                       ["gesamt", "alle", "999", "1,50", "1,50", "0"]])
+                else:
+                    self.abbruch(r, daten, "beispiel-a", "konto-a", "1000")
+        # Ungültiger Stichtag, leerer oder fehlender Owner: Abbruch, bevor gh aufgerufen wird
+        daten = {"konten": konten, "owner": {"beispiel-a": gut}, "log": log}
+        for args, muss in ((("--owner", "beispiel-a:konto-a", "--stichtag", "2026-12-2"), "Stichtag"),
+                           (("--owner", "beispiel-a:konto-a", "--stichtag", "2026-13-45"), "Stichtag"),
+                           (("--owner", "beispiel-a:konto-a", "--stichtag", "20261202"), "Stichtag"),
+                           (("--owner", ":konto-a"), "Owner"), (("--owner", ""), "Owner"), ((), "--owner")):
+            with self.subTest(args=args):
+                if os.path.exists(log):
+                    os.remove(log)
+                self.abbruch(self.tid(*args, daten=daten), daten, muss)
+                self.assertEqual(self.aufrufe(daten), [])
+
+    def test_tests_im_diff_timeout(self):
+        konten = {"konto-a": TOKEN_A}
+        gut = {"konto": "konto-a", "treffer": [pr("beispiel-a/alpha", 1, "merged", "2026-12-01T10:00:00Z",
+                                                  KOPF_TID + wert(3, 2, "1.5") + "\n")]}
+        # gh hängt (in `auth token` und in der Suche): nach dem Timeout Abbruch mit Owner und Konto
+        for phase in ("auth", "suche"):
+            with self.subTest(haengt=phase):
+                daten = {"konten": konten, "owner": {"beispiel-a": gut}, "haengen": phase}
+                t0 = time.monotonic()
+                r = self.tid("--owner", "beispiel-a:konto-a", daten=daten, env_extra={"AGENT_STATS_GH_TIMEOUT": "1"})
+                self.assertLess(time.monotonic() - t0, 4)
+                self.abbruch(r, daten, "beispiel-a", "konto-a", "AGENT_STATS_GH_TIMEOUT")
+        # Ungültiger Wert: Standard 120 s mit Hinweis, der Lauf geht weiter; 30 ist gültig und ohne Hinweis
+        daten = {"konten": konten, "owner": {"beispiel-a": gut}}
+        for roh in ("nan", "0", "abc", "30"):
+            with self.subTest(timeout=roh):
+                r = self.tid("--owner", "beispiel-a:konto-a", daten=daten, env_extra={"AGENT_STATS_GH_TIMEOUT": roh})
+                self.assertEqual(self.tabelle(r)[-1], ["gesamt", "alle", "1", "1,50", "1,50", "0"])
+                if roh == "30":
+                    self.assertNotIn("AGENT_STATS_GH_TIMEOUT", r.stderr)
+                else:
+                    hinweis = next(z for z in r.stderr.splitlines() if "AGENT_STATS_GH_TIMEOUT" in z)
+                    self.assertIn(roh, hinweis)
+                    self.assertIn("120", hinweis)
+
+    def test_tests_im_diff_formatfehler(self):
+        konten = {"konto-a": TOKEN_A}
+        gut = pr("beispiel-a/alpha", 1, "merged", "2026-12-01T10:00:00Z", KOPF_TID + wert(3, 2, "1.5") + "\n")
+        ABWESEND = object()
+
+        def mit(**aenderung):
+            eintrag = {**gut, "number": 2, **aenderung}
+            return {"treffer": [gut, {k: v for k, v in eintrag.items() if v is not ABWESEND}]}
+
+        # Je Fall der Grund, der in der Meldung stehen muss: sonst scheiterte der Lauf aus einem anderen Grund.
+        faelle = {
+            "repository ohne nameWithOwner": (mit(repository={"name": "alpha"}), "nameWithOwner"),
+            "repository fehlt": (mit(repository=ABWESEND), "nameWithOwner"),
+            "number als String": (mit(number="5"), "number"),
+            "number als Boolean": (mit(number=True), "number"),
+            "state unbekannt": (mit(state="draft"), "state"),
+            "createdAt fehlt": (mit(createdAt=ABWESEND), "createdAt"),
+            "createdAt kein Datum": (mit(createdAt="gestern"), "createdAt"),
+            "body kein Text": (mit(body=5), "body"),
+            "Eintrag kein Objekt": ({"treffer": [gut, 5]}, "Treffer 2"),
+            "kein JSON": ({"roh": "Showing 1 of 1 pull requests"}, "kein JSON"),
+            "Objekt statt Array": ({"roh": '{"total_count": 1, "items": []}'}, "Array"),
+            "null statt Array": ({"roh": "null"}, "Array"),
+        }
+        for name, (eintrag, grund) in faelle.items():
+            with self.subTest(fall=name):
+                daten = {"konten": konten, "owner": {"beispiel-a": dict(eintrag, konto="konto-a")}}
+                self.abbruch(self.tid("--owner", "beispiel-a:konto-a", daten=daten), daten,
+                             "beispiel-a", "konto-a", grund)
+        # Gegenprobe: ohne den fehlerhaften Eintrag zählt dasselbe Fixture; body null gilt als leer (ohne Herkunft)
+        for name, eintrag, soll in (("gültig", mit(), "2"), ("body null", mit(body=None), "1")):
+            with self.subTest(gegenprobe=name):
+                daten = {"konten": konten, "owner": {"beispiel-a": dict(eintrag, konto="konto-a")}}
+                r = self.tid("--owner", "beispiel-a:konto-a", daten=daten)
+                self.assertEqual(self.tabelle(r)[-1][:3], ["gesamt", "alle", soll])
 
 
 if __name__ == "__main__":

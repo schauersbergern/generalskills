@@ -14,14 +14,27 @@ Format und Spalten: Skill auto-feature, Abschnitt „Agent-Statistik“. Nur Sta
       [--nach-version]
   agent-stats.py stamp <datei> [--stand "generalskills@abc1234 (…)"] [--hinweis "…"] [--ersetzen]
   agent-stats.py threads <local_…|cli-uuid|self> … [--subagents] [--md]
+  agent-stats.py tests-im-diff --owner <owner>[:<konto>] [--owner …] [--stichtag YYYY-MM-DD]
 
 Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10); AGENT_STATS_REPOS (Ordner für
-summarize-all wie --repos, mit : getrennt).
+summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH (gh-Programm für tests-im-diff, Standard gh);
+AGENT_STATS_GH_TIMEOUT (Sekunden je gh-Aufruf, Standard 120; gültig nur endlich und > 0, sonst Standard mit Hinweis).
+
+tests-im-diff liest das Testverhältnis aus den Bodies der auto-feature-PRs (`gh search prs "Tests im Diff"` je
+Owner; mit :<konto> läuft die Suche mit dem Token aus `gh auth token --user <konto>`, nur für diesen Aufruf). Es
+liest erst alle Owner, zählt dann und gibt zuletzt die Tabelle aus: n, Median und gepooltes Verhältnis
+(Σ Test / Σ Code) je Repo und gesamt, mit --stichtag getrennt nach Erstellung vor und ab dem Datum (UTC). Jeder
+Fehler (gh fehlt, hängt, scheitert, Konto nicht angemeldet, Limit, geändertes Format) endet mit Exit 1, Owner und
+Konto in der Meldung und ohne Tabelle. Grenzen: Die Suche liefert höchstens 1000 Treffer je Owner (bei 1000 Abbruch,
+nicht gekürzt). Ein Konto ohne Zugriff (auch ohne SSO-Freigabe) filtert private Repos still weg, deshalb nennt stderr
+je Owner und Konto die Trefferzahl. `incomplete_results` der Search-API gibt `gh search prs --json` vermutlich nicht
+weiter, eine serverseitig abgebrochene Suche wäre dann still unvollständig (Verdacht, nicht belegt).
 """
 import argparse
 import datetime as dt
 import glob
 import json
+import math
 import os
 import re
 import stat
@@ -1021,6 +1034,196 @@ def cmd_bewerte(a):
     print(f"{len(eintraege)} Zeilen bewertet.")
 
 
+# ---------- tests-im-diff ----------
+
+GH_TIMEOUT_STANDARD = 120.0
+GH_LIMIT = 1000
+GH_FELDER = "repository,number,state,createdAt,body"
+HERKUNFT = re.compile(r"#*\s*Herkunft:\s*auto-feature")
+WERT = re.compile(r"Test \+([0-9]+)\s*·\s*Code \+([0-9]+)\s*·\s*Verhältnis")
+KEIN_KONTO = "keins angegeben (gh-Umgebung)"
+
+
+class GhFehler(Exception):
+    """gh fehlt, hängt, scheitert oder liefert ein unerwartetes Format; der Text nennt den Grund."""
+
+
+def gh_timeout():
+    roh = os.environ.get("AGENT_STATS_GH_TIMEOUT")
+    if roh is None:
+        return GH_TIMEOUT_STANDARD
+    try:
+        t = float(roh)
+    except ValueError:
+        t = None
+    if t is None or not math.isfinite(t) or t <= 0:
+        print(f"AGENT_STATS_GH_TIMEOUT={roh!r} ungültig (endliche Zahl > 0 in Sekunden erwartet): "
+              f"Standard {GH_TIMEOUT_STANDARD:g} s.", file=sys.stderr)
+        return GH_TIMEOUT_STANDARD
+    return t
+
+
+def gh_aufruf(args, timeout, token=None):
+    """stdout eines gh-Aufrufs. Die Umgebung wird je Aufruf kopiert, das Token steht nur dort (nie in os.environ
+    und nie in einer Meldung)."""
+    programm = os.environ.get("AGENT_STATS_GH") or "gh"
+    env = dict(os.environ)
+    if token is not None:
+        env["GH_TOKEN"] = token
+    try:
+        r = subprocess.run([programm, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise GhFehler(f"gh {' '.join(args[:2])} antwortet nicht innerhalb von {timeout:g} s "
+                       f"(AGENT_STATS_GH_TIMEOUT)") from None
+    except OSError as e:
+        raise GhFehler(f"gh nicht ausführbar ({programm}): {e.strerror or e}") from None
+    if r.returncode != 0:
+        # Der Grund steht oft erst in Zeile 2: alle Zeilen, einzeilig, gekürzt.
+        grund = " ".join(r.stderr.split())[:300] or "ohne Meldung"
+        raise GhFehler(f"gh {' '.join(args[:2])} endete mit Exit {r.returncode}: {grund}")
+    return r.stdout
+
+
+def pr_eintrag(e):
+    """Prüft einen Treffer von `gh search prs --json …` und gibt (Repo, Nummer, Status, Datum UTC, Body) zurück."""
+    if not isinstance(e, dict):
+        raise ValueError("kein JSON-Objekt")
+    repo = e.get("repository")
+    name = repo.get("nameWithOwner") if isinstance(repo, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ValueError("repository.nameWithOwner fehlt oder ist kein Text")
+    if type(e.get("number")) is not int:  # kein Boolean, kein Text
+        raise ValueError("number ist keine Ganzzahl")
+    status = e.get("state")
+    if not isinstance(status, str) or status.lower() not in ("open", "merged", "closed"):
+        raise ValueError(f"state {status!r} unbekannt (open, merged, closed erwartet)")
+    erstellt = e.get("createdAt")
+    if not isinstance(erstellt, str):
+        raise ValueError("createdAt fehlt oder ist kein Text")
+    try:
+        zeit = dt.datetime.fromisoformat(erstellt[:-1] + "+00:00" if erstellt.endswith("Z") else erstellt)
+    except ValueError:
+        raise ValueError(f"createdAt {erstellt!r} ist kein ISO-8601-Datum") from None
+    # Datum immer in UTC, nie in der Ortszeit (ohne Zeitzone gilt UTC).
+    datum = (zeit.astimezone(dt.timezone.utc) if zeit.tzinfo is not None else zeit).date()
+    body = e.get("body")
+    if body is not None and not isinstance(body, str):
+        raise ValueError("body ist weder Text noch null")
+    return name, e["number"], status.lower(), datum, body or ""
+
+
+def lies_owner(owner, konto, timeout):
+    """Alle Treffer eines Owners als geprüfte Einträge; GhFehler bei jedem Problem."""
+    token = None
+    if konto:
+        token = gh_aufruf(["auth", "token", "--user", konto], timeout).strip()
+        if not token:  # GH_TOKEN="" ließe gh im aktiven Konto weitersuchen
+            raise GhFehler("gh auth token lieferte keinen Token (leere Ausgabe)")
+    ausgabe = gh_aufruf(["search", "prs", "Tests im Diff", "--owner", owner, "--limit", str(GH_LIMIT),
+                         "--json", GH_FELDER], timeout, token)
+    try:
+        treffer = json.loads(ausgabe)
+    except ValueError:
+        raise GhFehler("Ausgabe ist kein JSON (Format von gh geändert?)") from None
+    if not isinstance(treffer, list):
+        raise GhFehler("Ausgabe ist kein JSON-Array (Format von gh geändert?)")
+    if len(treffer) >= GH_LIMIT:
+        raise GhFehler(f"Limit {GH_LIMIT} erreicht, Ergebnis unvollständig")
+    out = []
+    for i, e in enumerate(treffer, 1):
+        try:
+            out.append(pr_eintrag(e))
+        except ValueError as ex:
+            raise GhFehler(f"Treffer {i}: {ex} (Format von gh geändert?)") from None
+    return out
+
+
+def zahl_text(x):
+    return "–" if x is None else f"{x:.2f}".replace(".", ",")
+
+
+def stichtag_datum(text):
+    """YYYY-MM-DD als gültiges Datum; fromisoformat allein ließe in neueren Pythons auch „20261202“ zu."""
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+            raise ValueError(text)
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"Stichtag {text!r} ungültig: gültiges Datum als YYYY-MM-DD erwartet") from None
+
+
+def owner_konto(text):
+    """„owner“ oder „owner:konto“ (Konto leer = keins); der Owner darf nicht leer sein, sonst suchte gh überall."""
+    owner, _, konto = text.partition(":")
+    if not owner.strip():
+        raise argparse.ArgumentTypeError(f"{text!r}: Owner fehlt (Form <owner>[:<konto>])")
+    return owner.strip(), konto.strip()
+
+
+def zaehle(gelesen, stichtag):
+    """(gezaehlt, gruende): gezaehlt = [(Repo, Zeitraum, Test, Code)]. Je PR genau ein Grund, in dieser
+    Reihenfolge: Dublette (Repo und Nummer schon gesehen, auch über einen anderen Owner), geschlossen (nicht
+    gemergt), ohne Herkunft (erste nicht leere Zeile des Bodies), ohne Wertzeile. Code +0 zählt mit, aber ohne
+    Verhältnis."""
+    gesehen, gezaehlt = set(), []
+    gruende = {"geschlossen": 0, "ohne Herkunft auto-feature": 0, "ohne Wertzeile": 0, "Dubletten": 0}
+    for _, treffer in gelesen:
+        for repo, nr, status, datum, body in treffer:
+            if (repo.lower(), nr) in gesehen:
+                gruende["Dubletten"] += 1
+                continue
+            gesehen.add((repo.lower(), nr))
+            erste = next((z.strip() for z in body.splitlines() if z.strip()), "")
+            wert = WERT.search(body)  # der erste im ganzen Body; das Verhältnis wird neu gerechnet, nicht gelesen
+            if status == "closed":
+                gruende["geschlossen"] += 1
+            elif not HERKUNFT.fullmatch(erste):
+                gruende["ohne Herkunft auto-feature"] += 1
+            elif not wert:
+                gruende["ohne Wertzeile"] += 1
+            else:
+                zeitraum = "alle" if stichtag is None else ("vor " if datum < stichtag else "ab ") + str(stichtag)
+                gezaehlt.append((repo, zeitraum, int(wert.group(1)), int(wert.group(2))))
+    return gezaehlt, gruende
+
+
+def kennzahlen(paare):
+    """n (nur Code > 0), Median, gepoolt (Σ Test / Σ Code) und Anzahl Code +0 aus (Test, Code)-Paaren."""
+    mit = [(t, c) for t, c in paare if c > 0]
+    median = statistics.median(t / c for t, c in mit) if mit else None
+    gepoolt = sum(t for t, _ in mit) / sum(c for _, c in mit) if mit else None
+    return len(mit), median, gepoolt, len(paare) - len(mit)
+
+
+def cmd_tests_im_diff(a):
+    stichtag = a.stichtag
+    timeout = gh_timeout()
+    gelesen = []  # erst alle Owner lesen: bei einem Fehler gibt es keine Teil-Tabelle
+    for owner, konto in a.owner:
+        wer = f"Owner {owner}, Konto: {konto or KEIN_KONTO}"
+        try:
+            gelesen.append((wer, lies_owner(owner, konto, timeout)))
+        except GhFehler as e:
+            sys.exit(f"tests-im-diff abgebrochen, keine Tabelle. {wer}: {e}")
+    gezaehlt, gruende = zaehle(gelesen, stichtag)
+    zeitraeume = ["alle"] if stichtag is None else [f"vor {stichtag}", f"ab {stichtag}"]
+    kopf = ["Repo", "Zeitraum", "n", "Median Verhältnis", "gepoolt (Σ Test / Σ Code)", "Code +0"]
+    zeilen = [zeile_md(kopf), zeile_md(["---"] * len(kopf))]
+    for repo in [*sorted({r for r, *_ in gezaehlt}), "gesamt"]:
+        for zeitraum in zeitraeume:
+            paare = [(t, c) for r, z, t, c in gezaehlt if z == zeitraum and repo in (r, "gesamt")]
+            n, median, gepoolt, code0 = kennzahlen(paare)
+            zeilen.append(zeile_md([repo, zeitraum, n, zahl_text(median), zahl_text(gepoolt), code0]))
+    for wer, treffer in gelesen:
+        # Ein Konto ohne Zugriff filtert still: die Trefferzahl je Owner und Konto zeigt es.
+        print(f"{wer}: {len(treffer)} Treffer.", file=sys.stderr)
+    print("Nicht gezählt: " + ", ".join(f"{n} {grund}" for grund, n in gruende.items()) + ".", file=sys.stderr)
+    if not any(c > 0 for *_, c in gezaehlt):
+        print("Gesamt n = 0: Owner, Zugriff des Kontos (private Repos, SSO) und Suchbegriff prüfen.", file=sys.stderr)
+    print("\n".join(zeilen))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1084,6 +1287,12 @@ def main():
     s = sub.add_parser("bewerte", help="B/W/K, angenommen, betriebsrelevant u. a. aus JSON-Zeilen (stdin)")
     s.add_argument("datei")
     s.set_defaults(fn=cmd_bewerte)
+
+    s = sub.add_parser("tests-im-diff", help="Testverhältnis aus den PR-Bodies der auto-feature-PRs (gh)")
+    s.add_argument("--owner", action="append", required=True, type=owner_konto, metavar="OWNER[:KONTO]",
+                   help="GitHub-Owner, optional mit gh-Konto (Token aus `gh auth token --user`); mehrfach")
+    s.add_argument("--stichtag", type=stichtag_datum, metavar="YYYY-MM-DD", help="getrennt nach Erstellung vor und ab diesem Datum (UTC)")
+    s.set_defaults(fn=cmd_tests_im_diff)
 
     a = p.parse_args()
     a.fn(a)
