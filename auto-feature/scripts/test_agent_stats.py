@@ -279,6 +279,51 @@ class SkillStand(Basis):
         self.assertTrue(teile[2].startswith(f"{self.A} (1 Läufe)") and "| 1.000 |" in teile[2], r.stdout)
         self.assertTrue(teile[3].startswith(f"{self.B} (1 Läufe)") and "| 3.000 |" in teile[3], r.stdout)
 
+    def test_nach_version_gekoppelt_je_stand(self):
+        # Stand A: #1-#3 Task-Review (gekoppelt 2, 1, „–“), #4 Spec-Review ohne Wert; Stand B: #5 Task-Review (0), #6 Spec-Review.
+        for rolle in ("Task-Review T1", "Task-Review T2", "Task-Review T3", "Spec-Review R1"):
+            self.add_mit(self.A, rolle=rolle)
+        for rolle in ("Task-Review T4", "Spec-Review R2"):
+            self.add_mit(self.B, rolle=rolle)
+        eingabe = "".join(json.dumps(e) + "\n" for e in ({"nr": 1, "gekoppelt": 2}, {"nr": 2, "gekoppelt": 1},
+                                                          {"nr": 3, "gekoppelt": "–"}, {"nr": 5, "gekoppelt": 0}))
+        self.assertEqual(lauf("bewerte", self.datei, input=eingabe).returncode, 0)
+        alt = os.path.join(self.d, "alt16.md")  # 16 Spalten, ohne Stand-Stempel: eigene Gruppe „unbekannt“
+        with open(alt, "w", encoding="utf-8") as f:
+            f.write(ALT16.replace("- Skills", "- Notiz"))
+        r = lauf("summarize-all", "--root", self.d, "--nach-version")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        def neue_spalten(abschnitt, rolle):
+            zeilen = [zell(z) for z in abschnitt.splitlines() if z.startswith(f"| {rolle} |")]
+            self.assertEqual(len(zeilen), 1, abschnitt)
+            self.assertEqual(len(zeilen[0]), 11, zeilen[0])
+            return zeilen[0][9:]
+
+        teile = {t.splitlines()[0].rsplit(" (", 1)[0]: t for t in r.stdout.split("### Skills: ")[1:]}
+        self.assertEqual(set(teile), {"unbekannt", self.A, self.B}, r.stdout)
+        self.assertEqual(neue_spalten(teile[self.A], "Task-Review"), ["3", "1,50 (2 von 3)"])
+        self.assertEqual(neue_spalten(teile[self.A], "Spec-Review"), ["–", "–"])
+        self.assertEqual(neue_spalten(teile[self.B], "Task-Review"), ["0", "0,00 (1 von 1)"])
+        self.assertEqual(neue_spalten(teile[self.B], "Spec-Review"), ["–", "–"])
+        self.assertEqual(neue_spalten(teile["unbekannt"], "Task-Review"), ["–", "–"])
+
+    def test_summarize_all_dublette_mit_gekoppelt_gewinnt(self):
+        # Zwei Kopien derselben Datei (gleiche Zeilenzahl): nur die ältere trägt ein „gekoppelt“-Urteil. Ohne Zählung in
+        # `urteile` entschiede die Änderungszeit für die jüngere Kopie, und das Urteil fehlte in der Auswertung.
+        self.add_mit(self.A, rolle="Task-Review T1")
+        os.makedirs(os.path.join(self.d, "beispiel-a", "kopie"))
+        neu, alt = (os.path.join(self.d, "beispiel-a", n) for n in ("x.md", os.path.join("kopie", "x.md")))
+        shutil.copy(self.datei, neu)
+        shutil.copy(self.datei, alt)
+        os.remove(self.datei)
+        lauf("bewerte", alt, input=json.dumps({"nr": 1, "gekoppelt": 4}) + "\n")
+        os.utime(alt, (1, 1))
+        r = lauf("summarize-all", "--root", self.d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        zeile = next(z for z in r.stdout.splitlines() if z.startswith("| Task-Review |"))
+        self.assertEqual(zell(zeile)[9:], ["4", "4,00 (1 von 1)"])
+
     def test_stamp_schreibt_verweigert_und_ersetzt(self):
         self.add_mit(self.A)
         r = lauf("stamp", self.datei, "--stand", self.B)

@@ -331,7 +331,7 @@ def gruppe(rolle):
 
 
 PRUEFROLLEN = ("Spec-Review", "Plan-Review", "Task-Review", "Re-Review", "Review", "Delta-Review",
-               "Härtung", "Builder-Check")
+               "Härtung", "Builder-Check", "Druckprobe")
 
 
 def lies_zeilen(pfad, uebersprungen=None):
@@ -364,7 +364,8 @@ def auswertung(rows):
     # Raten je 100k nur über Läufe mit erhobenem Wert („–“ = nicht erhoben, nicht 0); dahinter
     # steht, wie viele Läufe der Gruppe erhoben sind.
     kopf = ["Rolle", "Agent-Typ", "Läufe", "Σ Δ tokens", "Median Δ tokens", "Dauer-Median",
-            "B/W/K", "B+W je 100k (erhoben)", "betriebsrelevant je 100k (erhoben)"]
+            "B/W/K", "B+W je 100k (erhoben)", "betriebsrelevant je 100k (erhoben)",
+            "gekoppelt Σ", "gekoppelt je Lauf (erhoben)"]
     out = [zeile_md(kopf), zeile_md(["---"] * len(kopf))]
     for (g, t), v in sorted(gruppen.items(), key=lambda kv: -sum(r["delta"] for r in kv[1])):
         s = sum(r["delta"] for r in v)
@@ -372,6 +373,7 @@ def auswertung(rows):
         mit_bwk = [r for r in v if r["bwk"]]
         b, w, k = (sum(r["bwk"][i] for r in mit_bwk) for i in range(3))
         mit_betr = [r for r in v if r["betr"] is not None]
+        mit_gek = [r for r in v if r["gek"] is not None]  # „–“ = nicht erhoben, nicht 0
 
         def je(n, erhoben):
             nenner = sum(r["delta"] for r in erhoben)
@@ -383,7 +385,10 @@ def auswertung(rows):
                              f"{int(statistics.median(r['delta'] for r in v)):,}".replace(",", "."),
                              f"{int(statistics.median(ms) / 1000)} s" if ms else "n/a",
                              f"{b}/{w}/{k}" if mit_bwk else "–",
-                             je(b + w, mit_bwk), je(sum(r["betr"] for r in mit_betr), mit_betr)]))
+                             je(b + w, mit_bwk), je(sum(r["betr"] for r in mit_betr), mit_betr),
+                             sum(r["gek"] for r in mit_gek) if mit_gek else "–",
+                             f"{sum(r['gek'] for r in mit_gek) / len(mit_gek):.2f}".replace(".", ",")
+                             + f" ({len(mit_gek)} von {len(v)})" if mit_gek else "–"]))
     return out
 
 
@@ -579,7 +584,7 @@ def cmd_summarize_all(a):
         # Meiste Zeilen; bei Gleichstand mehr Urteile und Threads, dann Datei außerhalb eines Worktree-Ordners
         # (Haupt-Checkout), zuletzt die jüngere. Die mtime allein entscheidet nie: bewerte, Re-Import und
         # Threads ändern die Zeilenzahl nicht.
-        urteile = sum(1 for x in r if x["bwk"] or x["betr"] is not None) + inhalt.count("↳")
+        urteile = sum(1 for x in r if x["bwk"] or x["betr"] is not None or x["gek"] is not None) + inhalt.count("↳")
         im_worktree = any(f"{os.sep}{o}{os.sep}" in pfad for o in (".worktrees", os.path.join(".claude", "worktrees")))
         wert = (len(r), urteile, not im_worktree, os.path.getmtime(pfad))
         if alt is None or wert > alt[0]:
