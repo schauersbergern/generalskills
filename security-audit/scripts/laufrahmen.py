@@ -469,10 +469,11 @@ class Rahmen:
             time.sleep(min(POLL, max(ende - jetzt, 0.0)))
 
     def kind_eines_toten_runners_beenden(self, ordner: str) -> None:
-        """Der Runner ist ohne Endstatus verschwunden (SIGKILL, Absturz): Ein Kind, das er hinterließ (`kind.pid`, nur bei passender PID und Startzeit, `prozess.beenden_wenn_eigen`), hat
+        """Der Runner ist ohne Endstatus verschwunden (SIGKILL, Absturz): Ein Kind, das er hinterließ (`kind.pid`, nur in einem echten Ordner des Users und bei passender PID und Startzeit, `prozess.beenden_wenn_eigen`), hat
         keine Frist und keine Token-Zählung mehr und läuft weiter, bis es von selbst endet; die Hauptsession fährt nach Exit 4 mit `neustart` fort. Es wird hier beendet. Gelingt das nicht,
         steht eine Zeile ohne Werte auf stderr; `warten` meldet trotzdem."""
-        if prozess.beenden_wenn_eigen(os.path.join(ordner, KIND_PID_DATEI), gnade=prozess.KIND_GNADE) == "fehler":
+        eigen = prozess.eigener_ordner(ordner) and prozess.eigener_ordner(os.path.dirname(os.path.abspath(ordner)))        # wie `prozess.stoppen_fuer`: nie über einen Symlink oder fremden Ordner
+        if not eigen or prozess.beenden_wenn_eigen(os.path.join(ordner, KIND_PID_DATEI), gnade=prozess.KIND_GNADE) == "fehler":
             print(f"{self.skript_name}: Kindprozess des beendeten Runners ließ sich nicht beenden ({self.skript_name} stoppen oder poc.py aufraeumen)", file=sys.stderr)
 
     def stoppen(self, ordner: str) -> str:
