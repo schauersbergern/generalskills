@@ -16,7 +16,7 @@ Die Eingabe ist die Befundliste, eventuell gefolgt von den Befehlswörtern „me
 - Danach pushen und eine Tabelle abgeben.
 - Gemergt und deployt wird nur auf Befehlswort (siehe unten).
 
-**REQUIRED SUB-SKILL:** `superpowers:receiving-code-review` (Strenge beim Prüfen), `superpowers:test-driven-development` (pro Verhaltens-Befund).
+**REQUIRED SUB-SKILL:** `superpowers:receiving-code-review` (Strenge beim Prüfen), `superpowers:test-driven-development` (pro Verhaltens-Befund). Tests schreibst du an der Ebene und mit den Mocks nach `auto-feature`, Abschnitt „Wo der Test sitzt“; diese Regel geht `superpowers:test-driven-development` vor. Dessen Mock „wenn die echte Abhängigkeit langsam oder extern ist“ gilt hier nur an Systemgrenzen.
 
 **Modell und Kontext:** `pr-review-loop` startet Fixer-Threads mit Sonnet und Effort high. Die Befunde sind dort schon reproduziert, und dein Urteil prüft die nächste Runde. Jeder API-Aufruf liest den ganzen Thread-Kontext erneut, deshalb:
 - zusammengehörige Befehle in einem Aufruf bündeln (Typecheck und gezielte Tests in einer `&&`-Kette)
@@ -59,18 +59,19 @@ Die teuersten Fixer-Threads von Haas Runde 2 (#174, #176) kamen auf 150 bzw. 192
    - **angenommen, anders umgesetzt:** Der Befund stimmt, der Vorschlag taugt nicht. Prüffragen: Kann der Angreifer bzw. die Eingabe den Wert kontrollieren, gegen den der Fix prüft? Verlagert der Fix das Problem nur?
    - **abgelehnt:** mit Beleg (`datei:zeile`, Testausgabe, Doku). Höflichkeit ist kein Grund zum Annehmen.
    - **offen:** Hängt der Befund an einer Entscheidung, die nur der User treffen kann (Produktverhalten, Kosten, Human-Gate), bleibt er offen. Nichts erfinden. Die Entscheidungsfrage steht unter der Tabelle. Kam die Liste von einem Reviewer-Thread, geht sie zusätzlich an den User im Chat.
-3. **Klasse statt Instanz:** Zu jedem angenommenen Befund nach Geschwisterstellen derselben Eigenschaft suchen (`grep`, Aufrufer) und alle im selben Commit beheben. In der Tabelle unter „Mitbehoben“ aufführen.
+3. **Klasse statt Instanz:** Zu jedem angenommenen Befund nach Geschwisterstellen derselben Eigenschaft suchen (`grep`, Aufrufer) und alle im selben Commit beheben. In der Tabelle unter „Mitbehoben“ aufführen. Bei „Test überflüssig“ und „Test gekoppelt“ nur unter den neuen oder inhaltlich geänderten Tests des PRs (Ablauf 4).
    - **Zweiter Fund = Design-Problem.** Gemeint ist: Ein Code-Befund trifft dieselbe Eigenschaft im selben Modul, die in einer früheren Runde dieses PRs schon gefixt wurde. Frühere Runden erkennst du an Review-IDs in Commit-Messages (`git log origin/<basis>..HEAD --grep 'Review R'`, nur die Commits dieses PRs). Prosa zählt nicht. Selbst gefundene Geschwisterstellen derselben Runde sind „Mitbehoben“ und kein zweiter Fund. Auf dem Audit-Weg entfällt die Regel (eine Runde).
    - Dann zwar fixen, aber in der Tabelle als **Design-Hinweis** markieren, statt still weiter zu flicken.
 4. **Pro angenommenem Befund:**
    - **Verhaltens-Befund:**
-     1. failing test schreiben und rot sehen
+     1. failing test schreiben und rot sehen, an der Ebene und mit den Mocks aus `auto-feature`, „Wo der Test sitzt“ (diese Regel geht `superpowers:test-driven-development` vor)
      2. Fix
      3. gezielte Tests grün
      4. eigener Commit mit Befund-ID in der Message, z. B. `fix(sync): Lease vor dem Schreiben erneuern (Review R2-4)`, auf dem Audit-Weg `(Audit S-<n>)`
    - **Ohne Test:** Prosa-Befunde (Kommentar, Docstring, Doku) und reine Benennung.
-   - **Befund „Test fehlt“** ohne echtes Fehlverhalten: annehmen nur, wenn er den Schaden im Betrieb benennt und der beim Lesen des Codes nicht auffiele; sonst abgelehnt mit Verweis auf `auto-feature`, Abschnitt „Was einen Test bekommt“. Angenommen heißt: den Test schreiben, der die gemeldete Mutation rot macht (kein Fix, rot sehen ist hier die Mutation, nicht der Test vor dem Fix).
-   - **Befund „Test überflüssig“:** die genannten Tests streichen, ohne Ersatz. Geschwister desselben Musters in denselben Testdateien streichst du mit demselben Kriterium (Frage aus „Was einen Test bekommt“) mit und nennst sie unter „Mitbehoben“.
+   - **Befund „Test fehlt“** ohne echtes Fehlverhalten: annehmen nur, wenn er den Schaden im Betrieb benennt und der beim Lesen des Codes nicht auffiele; sonst abgelehnt mit Verweis auf `auto-feature`, Abschnitt „Was einen Test bekommt“. Angenommen heißt: den Test schreiben, der die gemeldete Mutation rot macht, an der Ebene aus „Wo der Test sitzt“, auch wenn die Mutation in einer Hilfsfunktion liegt (kein Fix, rot sehen ist hier die Mutation, nicht der Test vor dem Fix).
+   - **Befund „Test überflüssig“:** die genannten Tests streichen, ohne Ersatz. Ist der Befund eine Dublette, führst du vorher die genannte Mutation aus (beide Tests werden rot) und nennst das Ergebnis in der Entscheidungstabelle. Wird nur einer rot oder fängt der zu streichende Test einen eigenen Fehler, ist es keine Dublette: nicht streichen, abgelehnt mit Beleg. Geschwister desselben Musters in denselben Testdateien streichst du mit demselben Kriterium (Frage aus „Was einen Test bekommt“, Dubletten nur nach der Mutation) mit und nennst sie unter „Mitbehoben“, aber nur unter den neuen oder inhaltlich geänderten Tests des PRs.
+   - **Befund „Test gekoppelt“:** den Test auf der genannten Ebene neu schreiben (Merkmal, Ebene und auslösende Eingabe stehen im Befund), nie streichen: Er fängt einen Fehler. Die Mutation, die der alte Test fing, macht den neu geschriebenen Test rot; das Ergebnis steht in der Entscheidungstabelle, ebenso entfallene Aufrufzahl-Assertions. Lässt er sich nicht neu schreiben, lautet das Urteil „abgelehnt“ mit Beleg (oder „offen“). Geschwister desselben Musters in denselben Testdateien schreibst du mit neu und nennst sie unter „Mitbehoben“, wieder nur unter den neuen oder inhaltlich geänderten Tests des PRs.
    - **Steht in `CLAUDE.md` eine Teststrategie,** schränkt sie ein, welche Verhaltens-Befunde einen Test bekommen.
    - **Prosa: streichen statt umformulieren**, das verhindert Folgebefunde.
    - **Probe-Änderungen nie per `git checkout -- <datei>` oder `git restore` zurücknehmen**, solange eigene Fixes in derselben Datei uncommittet sind. Das löscht den Fix mit (so geschehen im Bundle-Lauf Passwort-Login). Erst den Fix committen, dann proben, oder die Probe von Hand zurücknehmen.
