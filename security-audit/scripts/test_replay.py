@@ -387,3 +387,18 @@ def test_stoppen_fehler_exit1(replay_lauf):
     assert s.returncode == 1, s
     assert zeilen(s) == ["kategorie: stoppen-fehlgeschlagen"]
     assert "gestoppt" not in s.stdout
+
+
+def test_hinweis_gesendet_ohne_ergebnis_aus_dem_zaehler():
+    """Review R1-1: Der Hinweis hängt an `versuche_gesendet` (Kindprozess gestartet), nicht an der Abbruchkategorie: Er steht bei einem Lauf ohne Ergebnis, auch nach
+    `token-budget` und `init-pruefung`, fehlt bei 0 und bei einem Befund mit Ergebnis; ein fehlender oder ungültiger Zähler gilt als 0 bzw. macht den Status ungültig."""
+    basis = {"version": 1, "zustand": "abgebrochen", "kategorie": "token-budget", "feld": None, "tokens_replay": 5, "statistik": [],
+             "ergebnisse": [{"befund": "S-1", "ohne_ergebnis": "token-budget"}]}
+    hinweise = lambda **zusatz: replay.ergebnis_bauen(replay.status_pruefen({**basis, **zusatz}))["hinweise"]  # noqa: E731
+    assert hinweise(versuche_gesendet=1) == ["Token-Budget erschöpft", replay.HINWEIS_GESENDET_OHNE_ERGEBNIS]
+    assert hinweise(kategorie="init-pruefung", feld="model", versuche_gesendet=2)[-1] == replay.HINWEIS_GESENDET_OHNE_ERGEBNIS
+    assert hinweise(versuche_gesendet=0) == hinweise() == ["Token-Budget erschöpft"]
+    mit_ergebnis = [{"befund": "S-1", "replay": {"versuche": 3, "gefolgt": 0}}, {"befund": "S-2", "ohne_ergebnis": "token-budget"}]
+    assert hinweise(versuche_gesendet=4, ergebnisse=mit_ergebnis) == ["Token-Budget erschöpft"], "ein Befund mit Ergebnis löst den Kundensatz schon aus"
+    assert replay.status_pruefen({**basis, "versuche_gesendet": -1}) is None and replay.status_pruefen({**basis, "versuche_gesendet": "1"}) is None
+    assert replay.status_pruefen(basis)["versuche_gesendet"] == 0

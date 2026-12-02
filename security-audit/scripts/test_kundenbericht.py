@@ -808,7 +808,7 @@ AGENT_SATZ = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) die An
 
 def zusatz(g, v=3, modell="Claude Sonnet 5.5"):
     return (f"Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung "
-            f"in {g} von {v} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
+            f"in {g} von {v} Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung.")
 
 
 def test_kundenbericht_replay_satz(tmp_path):
@@ -840,15 +840,17 @@ def test_kundenbericht_replay_satz(tmp_path):
 
 
 def test_kundenbericht_daten_an_anthropic_auch_ohne_ergebnis():
-    """Ein Versuch, der gestartet wurde, schickte Prompt und Werkzeuge an Anthropic, auch wenn er ohne Ergebnis endete (Zeitgrenze, Fehler, Abo-Limit, Ablehnung durch den Sicherheitsfilter, Abbruch des Runners):
-    Der Kunde liest den Satz dann trotzdem, nicht nur bei einem Befund mit Replay-Ergebnis. Hinweise, nach denen nichts gesendet wurde (CLI fehlt, nicht angemeldet, kein
-    Abo, Token-Budget schon vor dem Start, Init-Prüfung, kein Mitschnitt), lösen ihn nicht aus. Die Texte kommen aus `replay.py` (nicht als Kopie)."""
-    gesendet = [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-1"),
-                replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"], replay.HINWEISE["modell-abgelehnt"]]
-    nichts = [replay.HINWEISE["claude-fehlt"], replay.HINWEISE["nicht-angemeldet"], replay.HINWEISE["kein-abo"], replay.HINWEISE["token-budget"],
+    """Hat ein Lauf einen Kindprozess gestartet, ohne dass ein Befund ein Ergebnis bekam, schickte er Prompt und Werkzeuge an Anthropic: Der Kunde liest den Satz dann
+    trotzdem. Er hängt an dem einen Hinweis aus `replay.py` (Zähler gestarteter Kindprozesse), nicht an der Abbruchkategorie (Review R1-1): Token-Budget und Init-Prüfung
+    nach dem Start lösen ihn über diesen Hinweis aus, ein Lauf ohne Start (CLI fehlt, nicht angemeldet, kein Abo, Runner beendet vor dem ersten Versuch, Fehler beim Start,
+    kein Mitschnitt) nicht. Der Text kommt aus `replay.py` (nicht als Kopie)."""
+    gesendet = [replay.HINWEIS_GESENDET_OHNE_ERGEBNIS]
+    nichts = [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-1"),
+              replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"], replay.HINWEISE["modell-abgelehnt"],
+              replay.HINWEISE["claude-fehlt"], replay.HINWEISE["nicht-angemeldet"], replay.HINWEISE["kein-abo"], replay.HINWEISE["token-budget"],
               replay.HINWEISE["init-pruefung"].format(feld="tools"), replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-1")]
     for text in gesendet:
-        assert f"- {DATEN_AN_ANTHROPIC}" in abschnitt(md_von(befund(**KI), hinweise=[text]), "## Umfang und Grenzen"), text
+        assert f"- {DATEN_AN_ANTHROPIC}" in abschnitt(md_von(befund(**KI), hinweise=[replay.HINWEISE["token-budget"], text]), "## Umfang und Grenzen"), text
     for text in nichts:
         assert "Anthropic" not in md_von(befund(**KI), hinweise=[text]), text
     md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1}), hinweise=gesendet)
