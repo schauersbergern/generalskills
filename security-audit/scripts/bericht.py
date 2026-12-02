@@ -100,13 +100,24 @@ def _schalter_im_teilpfad(teilpfad: str) -> str | None:
     return None
 
 
+def _echte_pfadteile(teilpfad: str) -> list[str]:
+    """Die durch Leerraum getrennten Wörter von `teilpfad` nach dem Entfernen von `./` am Anfang und `/` an den Rändern, ohne leere Wörter und ohne Schalternamen."""
+    worte = []
+    for wort in teilpfad.split():
+        while wort.startswith("./"):
+            wort = wort[2:]
+        if (wort := wort.strip("/")) and wort not in SCHALTER:
+            worte.append(wort)
+    return worte
+
+
 def _teilpfad(wurzel: str, teilpfad: str, sha: str = "HEAD") -> str:
     """Teilpfad normalisieren und gegen die im Commit `sha` versionierten Pfade prüfen (Schreibweise des Repos). Ein Teilpfad, der einen Schalter der
-    Hauptsession nennt, ist ein Fehler (die Hauptsession hat ihn nicht getrennt übergeben; als Teilpfad verfälschte er den Befundumfang). Ist der Teilpfad nur der Schaltername, lautet die Meldung
-    anders („Ordner oder Schalter?“): Die Hauptsession fragt dann den User, statt selbst zu korrigieren."""
+    Hauptsession nennt, ist ein Fehler (die Hauptsession hat ihn nicht getrennt übergeben; als Teilpfad verfälschte er den Befundumfang). Besteht der Teilpfad nur aus Schalternamen (keine echten Pfadteile),
+    lautet die Meldung anders („Ordner oder Schalter?“): Die Hauptsession fragt dann den User, statt selbst zu korrigieren."""
     if schalter := _schalter_im_teilpfad(teilpfad):
-        if len(teilpfad.split()) == 1:      # nur der Schaltername: kann ein Ordner dieses Namens sein, die Hauptsession korrigiert nicht selbst (Review R1-2)
-            raise KontextFehler(f"Teilpfad ist nur der Name des Schalters {schalter}: Ordner oder Schalter?")
+        if not _echte_pfadteile(teilpfad):      # nur Schalternamen: kann ein Ordner dieses Namens sein, die Hauptsession korrigiert nicht selbst (Review R1-2, R2-2)
+            raise KontextFehler(f"Teilpfad besteht nur aus Schalternamen ({schalter}): Ordner oder Schalter?")
         raise KontextFehler(f"Teilpfad enthält den Schalter {schalter}: Schalter getrennt übergeben")
     if not teilpfad or teilpfad.startswith("/") or _t(teilpfad, 10**6) != teilpfad:
         raise KontextFehler(f"Ungültiger Teilpfad (leer, absolut oder mit Steuerzeichen): {_t(teilpfad)}")
