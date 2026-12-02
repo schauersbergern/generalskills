@@ -33,7 +33,9 @@ import time
 
 SPALTEN = ["#", "Zeitpunkt", "TF", "Rolle", "Agent-Typ", "Modell", "Effort", "tokens",
            "Δ tokens", "duration_ms", "tool_uses", "B/W/K", "angenommen", "betriebsrelevant",
-           "Fix-Runden", "Status"]
+           "Fix-Runden", "Status", "gekoppelt"]
+# Dateien aus der Zeit vor „gekoppelt“ haben 16 Spalten; add, import und bewerte heben sie beim Schreiben an.
+SPALTEN_ALT = SPALTEN[:16]
 TYPEN = {"opus-xhigh": ("opus", "xhigh"), "opus-high": ("opus", "high"),
          "sonnet-xhigh": ("sonnet", "xhigh"), "sonnet-high": ("sonnet", "high")}
 # Laufende Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes
@@ -77,7 +79,7 @@ def ist_datenzeile(zeile):
     if not zeile.lstrip().startswith("|"):
         return False
     z = zellen(zeile)
-    return len(z) >= len(SPALTEN) and z[0].isdigit()
+    return len(z) >= len(SPALTEN_ALT) and z[0].isdigit()
 
 
 def zahl(text):
@@ -102,9 +104,10 @@ def schreibe(pfad, zeilen):
 
 
 def agenten_ende(zeilen):
-    """Index hinter der Agenten-Tabelle: Kopf im Standardformat, sonst Block der ersten Datenzeile."""
+    """Index hinter der Agenten-Tabelle: Kopf im Standardformat (16 oder 17 Spalten), sonst Block der ersten
+    Datenzeile."""
     start = next((i for i, z in enumerate(zeilen)
-                  if z.lstrip().startswith("|") and zellen(z)[:len(SPALTEN)] == SPALTEN), None)
+                  if z.lstrip().startswith("|") and zellen(z)[:len(SPALTEN_ALT)] == SPALTEN_ALT), None)
     if start is None:
         start = next((i for i, z in enumerate(zeilen) if ist_datenzeile(z)), None)
     if start is None:
@@ -124,6 +127,36 @@ def einzeilig(text):
 
 def zeile_md(werte):
     return "| " + " | ".join(einzeilig(w).replace("|", "\\|") for w in werte) + " |"
+
+
+TRENN_ZELLE = re.compile(r":?-+:?")
+
+
+def hebe_an(zeilen):
+    """Hebt Tabellenzeilen mit 16 Zellen (Stand vor „gekoppelt“) auf 17 Spalten an, in place; True, wenn sich
+    etwas geändert hat. Ab einem Standardkopf (genau 16 Zellen = SPALTEN_ALT) wird der Tabellenblock ganz
+    angehoben: Kopf, Trennzeile, jede Zeile mit 16 Zellen, auch „14b“. In Blöcken ohne Standardkopf nur
+    Datenzeilen. Zeilen mit 17 oder mehr Zellen bleiben, wie sie sind (Handformat). Nur im Speicher: die
+    Datei schreibt der Befehl, der ohnehin schreibt."""
+    geaendert, im_block = False, False
+    for i, z in enumerate(zeilen):
+        if not z.lstrip().startswith("|"):
+            im_block = False
+            continue
+        c = zellen(z)
+        if len(c) != len(SPALTEN_ALT):
+            continue
+        if c == SPALTEN_ALT:
+            im_block, neu = True, SPALTEN
+        elif im_block and all(TRENN_ZELLE.fullmatch(x) for x in c):
+            neu = ["---"] * len(SPALTEN)
+        elif im_block or ist_datenzeile(z):
+            neu = c + ["–"]
+        else:
+            continue
+        zeilen[i] = zeile_md(neu)
+        geaendert = True
+    return geaendert
 
 
 # ---------- Skill-Stand ----------
@@ -222,6 +255,7 @@ def stand_einfuegen(zeilen, text):
 def cmd_add(a):
     pfad = os.path.expanduser(a.datei)
     zeilen = open(pfad, encoding="utf-8").read().splitlines() if os.path.exists(pfad) else []
+    hebe_an(zeilen)  # nur im Speicher; geschrieben wird erst am Ende, ein Abbruch lässt die Datei, wie sie ist
     daten = [(i, zellen(z)) for i, z in enumerate(zeilen) if ist_datenzeile(z)]
 
     modell, effort = TYPEN.get(a.typ, (a.modell, a.effort))
@@ -260,7 +294,7 @@ def cmd_add(a):
                     modell, effort or "n/a", tokens, delta,
                     a.dauer if a.dauer is not None else "n/a",
                     a.tool_uses if a.tool_uses is not None else "n/a",
-                    a.bwk, a.angenommen, a.betrieb, a.fix_runden, a.status])
+                    a.bwk, a.angenommen, a.betrieb, a.fix_runden, a.status, "–"])
 
     ende = agenten_ende(zeilen)
     if ende is not None:
@@ -312,10 +346,12 @@ def lies_zeilen(pfad, uebersprungen=None):
                 continue
             bwk = re.search(r"(\d+)/(\d+)/(\d+)", c[11])
             betr = re.match(r"\s*(\d+)", c[13])  # „–“ = nicht erhoben
+            gek = re.fullmatch(r"[0-9]+", c[16]) if len(c) > 16 else None  # nur reine Ziffern, sonst nicht erhoben
             out.append({"nr": int(c[0]), "gruppe": gruppe(c[3]), "typ": c[4], "delta": delta,
                         "zeit": c[1][:10], "tf": c[2], "rolle": c[3], "fix": zahl(c[14]) or 0,
                         "ms": zahl(c[9]), "bwk": tuple(map(int, bwk.groups())) if bwk else None,
                         "betr": int(betr.group(1)) if betr else None,
+                        "gek": int(gek.group()) if gek else None,
                         "abgebrochen": c[15].strip().lower().startswith("abgebrochen")})
     return out
 
@@ -822,6 +858,7 @@ def cmd_import(a):
 
     pfad = os.path.expanduser(a.datei)
     zeilen = open(pfad, encoding="utf-8").read().splitlines() if os.path.exists(pfad) else []
+    hebe_an(zeilen)  # nur im Speicher: bei „Nichts Neues zu importieren“ bleibt die Datei, wie sie ist
     _, bekannt = lies_marke(zeilen)
     nur_tf = {tf_norm(t) for t in a.tf}
 
@@ -880,7 +917,7 @@ def cmd_import(a):
     ids = dict(bekannt)
     for aid, groesse, zeile, werte in geaendert:
         c = zellen(zeilen[zeile])[:len(SPALTEN)]
-        # Neu aus dem Transkript: Zeit, Werte, Fortsetzungen; Urteilsspalten und Rolle bleiben stehen.
+        # Neu aus dem Transkript: Zeit, Werte, Fortsetzungen; Urteilsspalten (auch „gekoppelt“) und Rolle bleiben stehen.
         for spalte in (1, 7, 8, 9, 10, 14):
             c[spalte] = str(werte[spalte - 1])
         if c[15] in ("fertig", "abgebrochen"):
@@ -894,7 +931,7 @@ def cmd_import(a):
     nr = max([int(z[0]) for z in daten] + [v[0] for v in ids.values() if v], default=0)
     if neu:
         stand = skills_stand()
-        tabelle = [zeile_md([nr + i + 1, *werte]) for i, (_, _, werte) in enumerate(neu)]
+        tabelle = [zeile_md([nr + i + 1, *werte, "–"]) for i, (_, _, werte) in enumerate(neu)]
         ende = agenten_ende(zeilen)
         if ende is not None:
             zeilen[ende:ende] = tabelle
@@ -925,13 +962,14 @@ def cmd_import(a):
 # ---------- bewerte ----------
 
 # „Fix-Runden“ fehlt hier: Die Spalte führt `import` aus den Fortsetzungen im Transkript (bei Handeinträgen `add --fix-runden`).
-BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15}
+BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppelt": 16}
 
 
 def cmd_bewerte(a):
     """Urteilsspalten mehrerer Zeilen in einem Aufruf; erst alles prüfen, dann schreiben."""
     pfad = os.path.expanduser(a.datei)
     zeilen = open(pfad, encoding="utf-8").read().splitlines()
+    hebe_an(zeilen)  # nur im Speicher; geschrieben wird erst nach der Prüfung aller Eingabezeilen
     eintraege = []
     for n, roh in enumerate(sys.stdin, 1):
         if not roh.strip():
@@ -945,6 +983,11 @@ def cmd_bewerte(a):
         unbekannt = set(e) - set(BEWERTBAR) - {"nr", "tf", "rolle"}
         if unbekannt:
             sys.exit(f"Eingabezeile {n}: unbekannte Felder {sorted(unbekannt)}.")
+        if "gekoppelt" in e:
+            v = e["gekoppelt"]  # JSON-Ganzzahl ≥ 0 (kein Boolean, keine Dezimalzahl, kein String) oder „–“ (U+2013)
+            if not ((type(v) is int and v >= 0) or v == "–"):
+                sys.exit(f"Eingabezeile {n}: „gekoppelt“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht "
+                         f"{json.dumps(v, ensure_ascii=False)}. Nichts geschrieben.")
         # „tf“ vergleicht tf_norm: „PR12“ trifft die Zeile mit TF „12“.
         passt = lambda c: ("rolle" not in e or c[3] == e["rolle"]) and ("tf" not in e or tf_norm(c[2]) == tf_norm(e["tf"]))
         if "nr" in e:

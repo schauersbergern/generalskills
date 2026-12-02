@@ -13,7 +13,7 @@ import unittest
 SKRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-stats.py")
 
 
-def lauf(*args, home=None, stand=None, skript=SKRIPT, env_extra=None):
+def lauf(*args, home=None, stand=None, skript=SKRIPT, env_extra=None, input=None):
     env = dict(os.environ)
     env.pop("AGENT_STATS_REPOS", None)  # R1-4: sonst lesen die Tests echte Statistikdateien
     env.update(env_extra or {})
@@ -24,7 +24,8 @@ def lauf(*args, home=None, stand=None, skript=SKRIPT, env_extra=None):
     env.pop("AGENT_STATS_SKILLS_STAND", None)
     if stand:
         env["AGENT_STATS_SKILLS_STAND"] = stand
-    return subprocess.run([sys.executable, "-I", skript, *args], capture_output=True, text=True, env=env)
+    return subprocess.run([sys.executable, "-I", skript, *args], capture_output=True, text=True, env=env,
+                          input=input)
 
 
 class Basis(unittest.TestCase):
@@ -807,6 +808,287 @@ class Import(Basis):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.zeilen()[1][11], "0/1/0")
+
+    def test_neue_datei_hat_17_spalten(self):
+        # Kopf mit 16 Spalten über Zeilen mit 17 Zellen: Markdown-Renderer schnitten „gekoppelt“ ab, ohne Fehler.
+        def pruefe(pfad):
+            (block,) = tabellen(lies(pfad))
+            zeilen = [zell(z) for z in block]
+            self.assertEqual(zeilen[0], KOPF17)
+            self.assertEqual(zeilen[1], ["---"] * 17)
+            for c in zeilen[2:]:
+                self.assertEqual((len(c), c[16]), (17, "–"))
+        self.add("Eval fixture-web", 1000)
+        pruefe(self.datei)
+        self.datei = os.path.join(self.d, "import.md")
+        self.agent("a1", "TF1 Impl T1")
+        self.importiere()
+        pruefe(self.datei)
+
+    def test_alte_datei_import_zweimal(self):
+        # Zusage TF1-D5: Eine Datei mit 16 Spalten wird beim Import angehoben, ohne dass die Tabelle sich
+        # teilt, ein Agent doppelt eingetragen oder das Urteil „gekoppelt“ beim Aktualisieren überschrieben wird.
+        with open(self.datei, "w", encoding="utf-8") as f:
+            f.write(ALT16)
+        # Nichts zu importieren: nichts geschrieben, die Datei bleibt bei 16 Spalten.
+        r = lauf("import", self.datei, "s1", home=self.home, stand=ALT16_STAND)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Nichts Neues", r.stdout)
+        self.assertEqual(lies(self.datei), ALT16)
+        # Neuer Agent: Zeile im Block der alten Tabelle (Nummer 96: 95 steht weiter unten), alles auf 17 Spalten.
+        self.agent("a1", "TF1 Impl T9")
+        self.importiere(stand=ALT16_STAND)
+        text = lies(self.datei)
+        b0, b1, b2 = [[zell(z) for z in b] for b in tabellen(text)]
+        self.assertEqual(len(tabellen(text)), 3, text)  # keine zweite Agenten-Tabelle
+        self.assertEqual([c[0] for c in b0], ["#", "---", "1", "2", "3", "4", "5", "6", "14b", "96"])
+        self.assertEqual([c[0] for c in b1], ["#", "---", "90", "91"])
+        self.assertEqual((b0[-1][2:4], b0[-1][16]), (["TF1", "Impl T9"], "–"))
+        self.assertEqual(len([z for b in tabellen(text) for z in b if z.startswith("| # |")]), 2)
+        self.assertEqual(text.count("agent-stats:importiert"), 1)
+        for c in b0[2:-1]:  # die alten Zeilen zählen unverändert weiter
+            self.assertEqual(c[:16], zell(next(z for z in ALT16.splitlines() if z.startswith(f"| {c[0]} |"))))
+        for c in b0 + b1 + [b2[0]]:
+            self.assertEqual(len(c), 17, c)
+        # Zweiter Import: nichts doppelt, Datei byte-gleich.
+        nach_erstem = text
+        self.assertIn("Nichts Neues", self.importiere(stand=ALT16_STAND).stdout)
+        self.assertEqual(lies(self.datei), nach_erstem)
+        # Urteil „gekoppelt“ von Hand, danach wächst das Transkript: Import-Update lässt Spalte 17 stehen.
+        r = lauf("bewerte", self.datei, input=json.dumps({"nr": 96, "gekoppelt": 3}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.agent("a1", "TF1 Impl T9", nach=[("2026-11-10T10:30:00Z", "2026-11-10T10:31:00Z",
+                                               {"input_tokens": 5, "output_tokens": 5}, 0)])
+        r = self.importiere(stand=ALT16_STAND)
+        self.assertIn("#96 aktualisiert", r.stdout)
+        zeilen = [zell(z) for bl in tabellen(lies(self.datei)) for z in bl]
+        z96 = [c for c in zeilen if c[0] == "96"]
+        self.assertEqual(len(z96), 1)  # aktualisiert, keine zweite Zeile
+        self.assertEqual((len(z96[0]), z96[0][14], z96[0][16]), (17, "1", "3"))
+        self.assertEqual(next(c for c in zeilen if c[0] == "2")[16], "–")  # nur die eigene Zeile
+        self.assertEqual({len(c) for c in zeilen if c[0] != "14c"}, {17})  # keine Zeile zweimal angehoben
+        self.assertIn("Nichts Neues", self.importiere(stand=ALT16_STAND).stdout)
+
+
+KOPF16 = ["#", "Zeitpunkt", "TF", "Rolle", "Agent-Typ", "Modell", "Effort", "tokens", "Δ tokens", "duration_ms",
+          "tool_uses", "B/W/K", "angenommen", "betriebsrelevant", "Fix-Runden", "Status"]
+KOPF17 = KOPF16 + ["gekoppelt"]
+ALT16_STAND = "gs@aaa (2026-11-01 10:00, main)"
+
+
+def alt_zeile(nr, zeit, rolle, typ, tokens, ms, tools, bwk="–", angenommen="–", betrieb="–", fix="–"):
+    modell, effort = typ.split("-")
+    werte = [nr, zeit, "TF1", rolle, typ, modell, effort, tokens, tokens, ms, tools, bwk, angenommen, betrieb,
+             fix, "fertig"]
+    return "| " + " | ".join(str(w) for w in werte) + " |"
+
+
+# Eine Statistikdatei aus der Zeit vor „gekoppelt“ (16 Spalten), erfundene Namen. Drei Tabellen:
+# 1. die Agenten-Tabelle mit Standardkopf, Nummer „14b“ (keine Datenzeile) und dem Marker des Imports dahinter,
+# 2. eine zweite Tabelle mit Standardkopf außerhalb des Blocks (Nummern ab 90, die im Block fehlen),
+# 3. ein Block ohne Kopf: Datenzeile 95 (wird angehoben) und „14c“ (keine Datenzeile, bleibt bei 16 Zellen).
+ALT16 = "\n".join([
+    "# Agent-Statistik · alt16", "",
+    "- Repo: beispiel-a/alpha",
+    f"- Skills: {ALT16_STAND}", "",
+    "## Agenten", "",
+    "| " + " | ".join(KOPF16) + " |", "|" + "---|" * 16,
+    alt_zeile(1, "2026-11-02 09:00", "Spec-Review R1", "opus-xhigh", 120000, 300000, 12, "0/1/2", 2),
+    alt_zeile(2, "2026-11-02 09:30", "Spec-Review R2", "opus-xhigh", 90000, 240000, 9, "0/0/1", 0),
+    alt_zeile(3, "2026-11-02 10:00", "Impl T1", "sonnet-xhigh", 200000, 600000, 30, fix=1),
+    alt_zeile(4, "2026-11-02 10:30", "Task-Review T1", "sonnet-high", 150000, 400000, 20, "1/2/0", 3, "1: Leck"),
+    alt_zeile(5, "2026-11-02 11:00", "Impl T2", "sonnet-xhigh", 250000, 700000, 33, fix=2),
+    alt_zeile(6, "2026-11-02 11:30", "Task-Review T2", "sonnet-high", 110000, 350000, 18, "0/1/0", 1, "2: Absturz"),
+    alt_zeile("14b", "2026-11-02 12:00", "Nachtrag", "sonnet-high", 1000, "n/a", "n/a"),
+    "",
+    "<!-- agent-stats:importiert alt1:1:100 alt2:2:100 -->",
+    "",
+    "## Notizen", "",
+    "| " + " | ".join(KOPF16) + " |", "|---|---|---|---|---|---|---|---:|---:|---:|---:|:---:|---:|---|---:|---|",
+    alt_zeile(90, "2026-11-03 10:00", "Impl T1", "sonnet-xhigh", 180000, 500000, 25),
+    alt_zeile(91, "2026-11-03 10:30", "Task-Review T1", "sonnet-high", 130000, 380000, 19, "0/0/0", 0),
+    "",
+    "## Nachtrag", "",
+    alt_zeile(95, "2026-11-04 10:00", "Spec-Review R3", "opus-xhigh", 70000, 200000, 7, "0/1/0", 1),
+    alt_zeile("14c", "2026-11-04 10:30", "Nachtrag", "sonnet-high", 2000, "n/a", "n/a"),
+    ""])
+NEUE_ZEILE_ADD = ["96", "2026-12-02 10:00", "TF1", "Impl T9", "sonnet-xhigh", "sonnet", "xhigh", "n/a", "n/a",
+                  "n/a", "n/a", "–", "–", "–", "–", "fertig", "–"]
+# Ausgabe von `summarize` und `summarize-all --root …` auf ALT16, einmal erzeugt mit dem Skript von origin/main
+# (3ab323c, vor dem Umbau): `git show origin/main:auto-feature/scripts/agent-stats.py`. Die Zahlen stehen für
+# die Zusage „alte Dateien liefern dieselben Zahlen“ und dürfen sich nicht mit dem Code ändern.
+SUMMARIZE_ALT = """\
+| Rolle | Agent-Typ | Läufe | Σ Δ tokens | Median Δ tokens | Dauer-Median | B/W/K | B+W je 100k (erhoben) | betriebsrelevant je 100k (erhoben) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Impl | sonnet-xhigh | 3 | 630.000 | 200.000 | 600 s | – | – | – |
+| Task-Review | sonnet-high | 3 | 390.000 | 130.000 | 380 s | 1/3/0 | 1,03 (3 von 3) | 1,15 (2 von 3) |
+| Spec-Review | opus-xhigh | 3 | 280.000 | 90.000 | 240 s | 0/2/3 | 0,71 (3 von 3) | – |
+"""
+SUMMARIZE_ALL_ALT = """\
+1 Dateien, 9 Läufe, Σ Δ tokens 1.300.000
+
+| Rolle | Agent-Typ | Läufe | Σ Δ tokens | Median Δ tokens | Dauer-Median | B/W/K | B+W je 100k (erhoben) | betriebsrelevant je 100k (erhoben) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Impl | sonnet-xhigh | 3 | 630.000 | 200.000 | 600 s | – | – | – |
+| Task-Review | sonnet-high | 3 | 390.000 | 130.000 | 380 s | 1/3/0 | 1,03 (3 von 3) | 1,15 (2 von 3) |
+| Spec-Review | opus-xhigh | 3 | 280.000 | 90.000 | 240 s | 0/2/3 | 0,71 (3 von 3) | – |
+
+| Repo | Σ Δ tokens |
+| --- | --- |
+| beispiel-a | 1.300.000 |
+
+Messphasen: noch keine Zeilen der Messgruppen (Spec-Review-H, Plan-Review-H, Impl-M).
+"""
+
+
+def lies(pfad, modus="r"):
+    with open(pfad, modus, **({} if "b" in modus else {"encoding": "utf-8"})) as f:
+        return f.read()
+
+
+def zell(zeile):
+    return [c.strip() for c in zeile.strip().strip("|").split("|")]
+
+
+def tabellen(text):
+    """Blöcke aufeinanderfolgender Tabellenzeilen (Zeile beginnt mit „|“), je Block die Zeilen."""
+    bloecke, akt = [], []
+    for z in text.splitlines():
+        if z.lstrip().startswith("|"):
+            akt.append(z)
+        elif akt:
+            bloecke.append(akt)
+            akt = []
+    return bloecke + ([akt] if akt else [])
+
+
+def ohne_tabellen(text):
+    return [z for z in text.splitlines() if not z.lstrip().startswith("|")]
+
+
+def neun(text):
+    """Jede Tabellenzeile auf die ersten neun Zellen gekürzt: die neuen Spalten der Auswertung kommen dahinter."""
+    return [("| " + " | ".join(z[2:-2].split(" | ")[:9]) + " |") if z.startswith("|") else z
+            for z in text.splitlines()]
+
+
+def angehoben(neu=(), gek=None):
+    """Zellen der drei Tabellen von ALT16 nach der Anhebung; neu: Zeilen am Ende der ersten Tabelle,
+    gek: (Nummer, Wert) für die Zelle „gekoppelt“ einer Zeile."""
+    b0, b1, b2 = [[zell(z) for z in b] for b in tabellen(ALT16)]
+    soll = [[KOPF17, ["---"] * 17] + [c + ["–"] for c in b0[2:]] + [list(n) for n in neu],
+            [KOPF17, ["---"] * 17] + [c + ["–"] for c in b1[2:]],
+            [b2[0] + ["–"], b2[1]]]  # „14c“ ist keine Datenzeile und bleibt bei 16 Zellen
+    for block in soll:
+        for c in block:
+            if gek and c[0] == str(gek[0]):
+                c[16] = str(gek[1])
+    return soll
+
+
+class Anhebung(Basis):
+    """Dateien mit 16 Spalten (vor „gekoppelt“) bleiben les- und schreibbar und werden beim Schreiben angehoben."""
+
+    def alt(self, name="alt.md"):
+        pfad = os.path.join(self.d, name)
+        with open(pfad, "w", encoding="utf-8") as f:
+            f.write(ALT16)
+        return pfad
+
+    def struktur(self, pfad):
+        return [[zell(z) for z in b] for b in tabellen(lies(pfad))]
+
+    def test_alte_datei_zahlen_und_anhebung(self):
+        datei = self.alt()
+        r = lauf("summarize", datei)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(neun(r.stdout), SUMMARIZE_ALT.splitlines())
+        root = os.path.join(self.d, "root")
+        os.makedirs(os.path.join(root, "beispiel-a"))
+        shutil.copy(datei, os.path.join(root, "beispiel-a", "2026-11-02-alt16.md"))
+        r = lauf("summarize-all", "--root", root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(neun(r.stdout), SUMMARIZE_ALL_ALT.splitlines())
+        self.assertEqual(lies(datei), ALT16)  # Lesen schreibt nichts
+        # add: die neue Zeile ohne Δ zählt nicht, alle alten Tabellenzeilen haben danach 17 Zellen
+        mit_add = self.alt("add.md")
+        for fehler in (["--tokens", "viel"], ["--tokens", "n/a", "--fortsetzung-von", "999"]):  # Abbruch: nichts geschrieben
+            with self.subTest(fehler=fehler):
+                r = lauf("add", mit_add, "--rolle", "Impl T9", "--typ", "sonnet-xhigh", *fehler, stand=ALT16_STAND)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(lies(mit_add), ALT16)
+        r = lauf("add", mit_add, "--rolle", "Impl T9", "--typ", "sonnet-xhigh", "--tokens", "n/a", "--tf", "TF1",
+                 "--zeit", "2026-12-02 10:00", stand=ALT16_STAND)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.struktur(mit_add), angehoben(neu=[NEUE_ZEILE_ADD]))
+        self.assertEqual(ohne_tabellen(lies(mit_add)), ohne_tabellen(ALT16))
+        r = lauf("summarize", mit_add)
+        self.assertEqual(neun(r.stdout), SUMMARIZE_ALT.splitlines())
+        self.assertIn("Nicht ausgewertet: #96", r.stderr)
+        # ein zweites add auf der angehobenen Datei hebt nichts noch einmal an (keine 18 Zellen)
+        r = lauf("add", mit_add, "--rolle", "Impl T10", "--typ", "sonnet-xhigh", "--tokens", "n/a", "--tf", "TF1",
+                 "--zeit", "2026-12-02 10:00", stand=ALT16_STAND)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        zweite = ["97", *NEUE_ZEILE_ADD[1:3], "Impl T10", *NEUE_ZEILE_ADD[4:]]
+        self.assertEqual(self.struktur(mit_add), angehoben(neu=[NEUE_ZEILE_ADD, zweite]))
+        # bewerte: gekoppelt auf einer alten 16-Zellen-Zeile
+        mit_bewerte = self.alt("bewerte.md")
+        r = lauf("bewerte", mit_bewerte, input=json.dumps({"nr": 2, "gekoppelt": 1}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.struktur(mit_bewerte), angehoben(gek=(2, 1)))
+        self.assertEqual(ohne_tabellen(lies(mit_bewerte)), ohne_tabellen(ALT16))
+        r = lauf("summarize", mit_bewerte)
+        self.assertEqual(neun(r.stdout), SUMMARIZE_ALT.splitlines())
+
+    def test_bewerte_gekoppelt_typen(self):
+        datei = self.alt()
+        vorher = lies(datei, "rb")
+        # Nicht als Zahl oder „–“ (U+2013) gültig: Datei danach byte-gleich, die Meldung nennt die Eingabezeile.
+        for roh in ("-1", "2.0", '"3"', "true", "null", '"-"'):
+            with self.subTest(wert=roh):
+                r = lauf("bewerte", datei, input=f'{{"nr": 2, "gekoppelt": {roh}}}')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Eingabezeile 1", r.stderr)
+                self.assertEqual(lies(datei, "rb"), vorher)
+        # Eine gültige Zeile rettet die ungültige dahinter nicht: erst alles prüfen, dann schreiben.
+        r = lauf("bewerte", datei, input='{"nr": 1, "gekoppelt": 2}\n{"nr": 2, "gekoppelt": -1}\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Eingabezeile 2", r.stderr)
+        self.assertEqual(lies(datei, "rb"), vorher)
+        # Gültig: nur die adressierte Zeile ändert sich, alle anderen haben „–“.
+        for nr, wert, erwartet in ((2, 2, 2), (2, "–", "–"), (5, 0, 0)):
+            with self.subTest(nr=nr, wert=wert):
+                r = lauf("bewerte", datei, input=json.dumps({"nr": nr, "gekoppelt": wert}, ensure_ascii=False))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.struktur(datei), angehoben(gek=(nr, erwartet) if erwartet != "–" else None))
+
+    def test_kopf_mit_eigener_17_spalte_bleibt_die_tabelle(self):
+        # Ein von Hand um eine Spalte erweiterter Kopf (die ersten 16 Zellen Standard) erkennt agenten_ende wie
+        # vor dem Umbau; sonst legt `add` bei einer noch leeren Tabelle eine zweite an.
+        kopf = "| " + " | ".join(KOPF16 + ["Notiz"]) + " |"
+        with open(self.datei, "w", encoding="utf-8") as f:
+            f.write("# Stats\n\n## Agenten\n\n" + kopf + "\n|" + "---|" * 17 + "\n\n## Threads\n")
+        self.add("A", 1000)
+        text = lies(self.datei)
+        self.assertEqual(text.count("## Agenten"), 1)
+        self.assertEqual(len([z for z in text.splitlines() if z.startswith("| # |")]), 1)
+        self.assertLess(text.index("| 1 |"), text.index("## Threads"))
+
+    def test_gekoppelt_zelle_mit_hochgestellter_ziffer_stuerzt_nicht(self):
+        # „²“ ist für str.isdigit() eine Ziffer, int("²") wirft ValueError: summarize bräche mit Traceback ab.
+        self.add("Impl T1", 1000)
+        self.add("Impl T1", 2000)
+        zeilen = lies(self.datei).splitlines()
+        for i, z in enumerate(zeilen):
+            if z.startswith(("| 1 |", "| 2 |")):
+                zeilen[i] = z[:-len("| – |")] + ("| ² |" if z.startswith("| 1 |") else "| 3 |")
+        with open(self.datei, "w", encoding="utf-8") as f:
+            f.write("\n".join(zeilen) + "\n")
+        self.assertIn("| ² |", lies(self.datei))
+        r = lauf("summarize", self.datei)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("| Impl | opus-xhigh | 2 |", r.stdout)
 
 
 def zeile_add(datei, rolle, typ, tf="TF1", zeit="2026-12-02 10:00", *extra):
