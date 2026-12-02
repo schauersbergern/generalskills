@@ -200,6 +200,10 @@ Gehen den Tasks und den R1-Nachträgen vor.
 - **K10:** Task 3 Step 7: vorher suchen, ob TF1 `gekoppelt` schon ins `bewerte`-Beispiel gesetzt hat; nicht doppelt einfügen.
 - **K11:** Doku: `Druckprobe-alt` bekommt die gemeldete Zahl (meist 0), die alte Regel kennt den Befund nicht.
 
+## Design-Pass Dubletten-Beleg
+
+Spec §13: An allen Prüfstellen (Task-Review, Kein-Re-Review, Härtung, `pr-review-loop` Delta/Reproduktion/Briefing, `fix-findings`) gilt der Dubletten-Beleg im Wortlaut des Kerntexts. Umsetzung zusammen mit den Kleinigkeiten der Task-Reviews T1–T4 durch einen frischen `sonnet-high`-Fixer (Rolle `Design-Pass`), danach lesender Re-Review.
+
 ## Offene Review-Punkte
 
 (noch keine)

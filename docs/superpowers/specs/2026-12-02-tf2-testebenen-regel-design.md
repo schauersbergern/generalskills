@@ -222,6 +222,10 @@ Gehen §3–§11 vor. Alle Wichtigen angenommen, die Kleinen bis auf die genannt
   - P2 (`pr-review-loop/SKILL.md:177`) und Geschwister-Kriterium (`fix-findings/SKILL.md:73`) nennen Dubletten ausdrücklich.
   - Messphasen: `auto-feature/SKILL.md` vermerkt einen „Bruch“: Ab diesem Stand enthalten B+W der Task-Reviews die neuen Befundtypen (Vergleiche über die Grenze nur mit `--nach-version`).
 
-## 13. Offene Review-Punkte
+## 13. Design-Pass Dubletten-Beleg (zweiter Fund)
+
+Task-Review T3 (W1) und T4 (K1) fanden dieselbe Eigenschaft: An den Prüfstellen stand „die Mutation, bei der beide Tests rot werden“ (aus M2), der Kerntext verlangt mehr. Verbindlich überall: **Der Befund nennt eine Mutation, die den benannten Laufzeitfehler des zu streichenden Tests nachbildet und bei der der bleibende Test rot wird; fängt der zu streichende darüber hinaus einen eigenen Fehler, ist er keine Dublette. Wer streicht, führt sie vorher aus und nennt das Ergebnis.** Ersetzt M2. Umsetzung als Design-Pass ohne neue Review-Runde.
+
+## 14. Offene Review-Punkte
 
 (noch keine)
