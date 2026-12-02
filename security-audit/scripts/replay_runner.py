@@ -277,7 +277,13 @@ class _Runner:
         self._zwischenstand()
 
     def _kind_gestartet(self, proc: object) -> None:
+        """Kind gestartet (die Nachricht geht gleich an die CLI): Zähler und Status sofort festhalten, damit ein hart sterbender Runner nie `versuche_gesendet: 0` hinterlässt
+        (Review R2-1). Ein Schreibfehler kippt den Versuch nicht; der Zwischenstand danach schreibt erneut."""
         self.gesendet += 1
+        try:
+            self._zwischenstand()
+        except (OSError, ValueError):
+            pass
 
     def _vor_versuch(self, vorbereitet: replay_eingabe.Replay) -> None:
         """Endet der Lauf, bevor der nächste Versuch beginnt (Abbruchgrund, Budget reicht nicht)? Dann `_Laufende` mit `zwischen`."""
