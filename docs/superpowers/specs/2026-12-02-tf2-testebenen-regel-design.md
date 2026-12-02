@@ -200,6 +200,28 @@ Diese Nachträge gehen den Abschnitten 3–10 vor, wo sie ihnen widersprechen.
 
 **Abgelehnt:** „Abweichende (nicht nur engere) Teststrategie aus `CLAUDE.md` geht vor“: Das Feature-File nennt „engere Regeln“; eine abweichende Strategie bleibt durch den bestehenden Vorrang von `CLAUDE.md` (`auto-feature/SKILL.md:13`) für Befehle und Konventionen geregelt.
 
-## 12. Offene Review-Punkte
+## 12. Nachträge aus Spec-Review-H R2 (0/6/15)
+
+Gehen §3–§11 vor. Alle Wichtigen angenommen, die Kleinen bis auf die genannten.
+
+- **M1 (W1) Dublette mit gekoppeltem Test:** Fangen zwei Tests denselben Fehler und ist einer gekoppelt, bleibt der nicht gekoppelte, der gekoppelte ist „Test überflüssig“ (unabhängig von der Ebene). Sonst bleibt der höhere; auf gleicher Ebene der mit `[Test]`-Beleg, sonst der, der das Ergebnis der Ebene liest statt eines Seitenkanals, sonst der ältere. Ersetzt „der aussagekräftigere“ in N10.
+- **M2 (W2) Dublette mit Beleg:** Der Befund „Test überflüssig“ als Dublette nennt die Mutation, bei der beide Tests rot werden. Wer streicht, führt sie vorher aus und nennt das Ergebnis im Bericht bzw. in der Entscheidungstabelle; wird nur einer rot, ist es keine Dublette und es wird nicht gestrichen. Damit bleibt der Wegfall von Re-Review/Delta-Review bei reinem Streichen (`auto-feature/SKILL.md:182`, `pr-review-loop/SKILL.md:138`) bestehen.
+- **M3 (W3) „Test fehlt“ mit Ebene:** Ein Befund „Test fehlt“ nennt die Ebene nach „Wo der Test sitzt“; der Test entsteht dort, auch wenn die Mutation in einer Hilfsfunktion liegt. Stellen: `auto-feature/SKILL.md:174`, `:207`, `pr-review-loop/SKILL.md:193`, `fix-findings/SKILL.md:72`.
+- **M4 (W4) Teststrategie aus `CLAUDE.md` geht vor** (korrigiert die Ablehnung in §11): Der Kerntext sagt „Die Teststrategie aus `CLAUDE.md` geht vor (`auto-feature/SKILL.md:20`), auch wenn sie weiter ist: Mockt sie etwa den DB-Client, weil das Repo keine Test-DB hat, ist ein DB-Mock dort kein Befund.“ Die Ablehnung in §11 entfällt.
+- **M5 (W5) Probe in drei Testdateien:** (a) und (c) in einer Datei ohne `vi.mock`, (b) in einer eigenen Datei mit `vi.mock` des zweiten Moduls, (d) in einer eigenen Datei mit `vi.mock` des dünnen Uhr-Adapters (statt `vi.useFakeTimers`) an der öffentlichen Funktion. Jeder der drei Fehler besteht für sich die Frage nach dem Laufzeitfehler.
+- **M6 (W6) `claude -p` sauber:** Aufruf mit `env -u CLAUDECODE -u CLAUDE_EFFORT -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_SESSION_ID -u CLAUDE_CODE_MESSAGING_SOCKET` (und alle `ANTHROPIC_*`, Vorbild `security-audit/evals/run_eval.py:140-144`), dazu `--output-format json --no-session-persistence`. Das Rezept in `erwartet.md` nennt die Liste wörtlich.
+- **Klein angenommen:**
+  - N2 ersetzt nur §9 Schritte 1–3; Schritte 4 (höchstens drei Läufe, Nachschärfen in eigenem Commit) und 5 (Auswertung, PR-Body) gelten. Das Nachschärfen bleibt allgemein, ohne Muster aus der Probe.
+  - Rollen: `Druckprobe-alt` (altes Briefing), `Druckprobe` (neu), `Druckprobe W` (Wiederholung, neu); so trennt `gruppe()` alt und neu. Eintrag per `add`, danach `bewerte` mit B/W/K (gemeldete Befunde), `angenommen` (Urteile, die mit `erwartet.md` übereinstimmen) und `gekoppelt` (gemeldete).
+  - Skill-Stand: Die Zeilen dieses Laufs tragen den Stand des TF1-Branches (Skript aus dem TF1-Worktree); das steht im Abschlussbericht.
+  - Ohne Spec und ohne Nachbartests: die öffentliche Schnittstelle des neuen Moduls. Der Probe-Rahmen sagt das ausdrücklich.
+  - `gekoppelt: n` nur in den Ausgabe-Teil der Reviewer mit Tests-Zuständigkeit.
+  - `agents/*.md`: „Mocks nur an Systemgrenzen, wie im Briefing bzw. in `auto-feature`, ‚Wo der Test sitzt‘ definiert“.
+  - Die Zeile `Tests:` nennt je Test auch Mocks (`Mock: <Grenze>` oder ohne), damit der Plan-Review Merkmale 1, 2, 4 sieht.
+  - Der Plan führt §3, N4–N6, N10, M1–M4 zu **einem** Wortlaut zusammen, den der Implementierer übernimmt.
+  - P2 (`pr-review-loop/SKILL.md:177`) und Geschwister-Kriterium (`fix-findings/SKILL.md:73`) nennen Dubletten ausdrücklich.
+  - Messphasen: `auto-feature/SKILL.md` vermerkt einen „Bruch“: Ab diesem Stand enthalten B+W der Task-Reviews die neuen Befundtypen (Vergleiche über die Grenze nur mit `--nach-version`).
+
+## 13. Offene Review-Punkte
 
 (noch keine)
