@@ -1074,6 +1074,34 @@ def angehoben(neu=(), gek=None):
     return soll
 
 
+def latin1_locale():
+    """Name einer Nicht-UTF-8-Locale, die dieses System kennt (sonst fiele Python auf UTF-8 zurück), sonst None."""
+    name = "en_SG.ISO8859-1"
+    r = subprocess.run([sys.executable, "-c", "import sys; print(sys.stdout.encoding)"], capture_output=True,
+                       text=True, env=dict(os.environ, LC_ALL=name))
+    return name if r.returncode == 0 and "utf" not in r.stdout.lower() else None
+
+
+LATIN1 = latin1_locale()
+
+
+class Locale(Basis):
+    @unittest.skipUnless(LATIN1, "keine Nicht-UTF-8-Locale installiert")
+    def test_ein_und_ausgabe_sind_utf8_unabhaengig_von_der_locale(self):
+        # Unter einer Latin-1-Locale bräche jede Ausgabe mit „–“, „Σ“ oder „Δ“ mit UnicodeEncodeError ab, und das
+        # UTF-8 aus stdin (Heredoc von `bewerte`) landete als Zeichensalat in der Datei.
+        env = {"LC_ALL": LATIN1}
+        r = lauf("add", self.datei, "--rolle", "Task-Review T1", "--typ", "sonnet-high", "--tokens", "1000",
+                 "--zeit", "2026-12-02 10:00", stand="gs@aaa (2026-11-01 10:00, main)", env_extra=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = lauf("bewerte", self.datei, input='{"nr": 1, "betrieb": "1: Härtung", "gekoppelt": "–"}\n', env_extra=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| 1: Härtung |", lies(self.datei))
+        r = lauf("summarize", self.datei, env_extra=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Σ Δ tokens", r.stdout)
+
+
 class Anhebung(Basis):
     """Dateien mit 16 Spalten (vor „gekoppelt“) bleiben les- und schreibbar und werden beim Schreiben angehoben."""
 

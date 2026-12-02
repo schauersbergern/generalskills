@@ -1271,6 +1271,11 @@ def cmd_tests_im_diff(a):
 
 
 def main():
+    # Ein- und Ausgabe immer UTF-8, nicht nach Locale: Tabellen und Meldungen tragen „–“, „Σ“ und „Δ“, und `bewerte`
+    # liest UTF-8 von stdin. Unter einer Nicht-UTF-8-Locale bräche die Ausgabe sonst mit UnicodeEncodeError ab, und
+    # Umlaute aus stdin landeten als Zeichensalat in der Datei. Dateien öffnet das Skript ohnehin mit UTF-8.
+    for strom in (sys.stdin, sys.stdout, sys.stderr):
+        strom.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
