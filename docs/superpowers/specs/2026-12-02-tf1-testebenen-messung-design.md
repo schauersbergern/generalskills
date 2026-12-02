@@ -149,6 +149,23 @@ Diese Nachträge gehen den Abschnitten 3–7 vor.
 - **N12 Grenze dokumentieren:** `gh search prs --json` gibt `incomplete_results` der Search-API vermutlich nicht weiter; eine serverseitig abgebrochene Suche wäre still unvollständig. Steht im Docstring und in SKILL.md als Grenze (Verdacht, nicht belegt).
 - **N13 (aus TF2-Spec-Review) `Druckprobe` in `PRUEFROLLEN`** (`:298`), damit `summarize` unbewertete Druckproben meldet.
 
-## 9. Offene Review-Punkte
+## 9. Nachträge aus Spec-Review R2 (0/1/11), alles angenommen
+
+Gehen §3–§8 vor.
+
+- **P1 (W1) Keine Repo-Namen nach außen.** Ausgaben mit Repo-Namen (`summarize-all`-Tabelle „Repo“, Dateipfade auf stderr, `tests-im-diff` je Repo) bleiben in der Session. PR-Body und Abschlussbericht enthalten nur: Vergleichsergebnis (gleich/ungleich, Zahl der Dateien und Läufe) und die Gesamtzeile von `tests-im-diff`.
+- **P2 (K1) Köpfe außerhalb des Blocks** bleiben unverändert (N4 gilt nur für den Agenten-Block); D5-Fixture enthält einen zweiten Standardkopf außerhalb des Blocks mit 16-Zellen-Zeilen darunter und eine Zeile mit Nummer „14b“ im Block.
+- **P3 (K2) Timeout-Wert:** gültig nur endlich und > 0 (`math.isfinite`), sonst Standard 120 s mit Hinweis auf stderr. Ersetzt „wie `git()`“ in N1.
+- **P4 (K3)** Stichtag-Test setzt `TZ` auf eine Zone fern von UTC (z. B. `Pacific/Kiritimati`); Datum aus `createdAt` in UTC, nie `astimezone()` ohne Zone.
+- **P5 (K4)** D1-Fixture enthält einen `open`-PR, der zählt.
+- **P6 (K5)** Ein D3-Fall: Konto mit erfolgreichem `auth token`, danach scheiternde Suche; Token-String weder in stdout noch stderr.
+- **P7 (K6)** Testhelfer für `tests-im-diff` setzt `AGENT_STATS_GH` immer (Standard: nicht vorhandener Pfad).
+- **P8 (K7)** Grenze dokumentieren: Ein Konto ohne Zugriff (auch SSO) filtert private Repos still weg. stderr nennt je Owner und Konto die Trefferzahl.
+- **P9 (K8)** Meldung ohne Konto: „Konto: keins angegeben (gh-Umgebung)“.
+- **P10 (K9)** Fehlerfälle zu D4 auf einer Datei mit 16 Spalten: byte-gleich danach.
+- **P11 (K10)** Doku zusätzlich: `auto-feature/SKILL.md:288` (Spalten der Auswertung um die zwei neuen) und `README.md:18` (Fähigkeiten von `agent-stats.py` um `tests-im-diff`).
+- **P12 (K11)** Ist ein Konto lokal nicht angemeldet, steht die Basiszeile unter „Offene Review-Punkte“, nicht geschätzt.
+
+## 10. Offene Review-Punkte
 
 (noch keine)
