@@ -129,7 +129,7 @@ Je Fläche ein Reviewer mit dem Briefing aus `references/agenten-briefings.md`, 
 ```
 
    - `routen` sind die Teile „METHODE /pfad“ der Routenliste aus Schritt 2, (bei höchstens 200 Einträgen in derselben Reihenfolge, bei mehr ist die Auswahl und Umsortierung unten erlaubt). Der Index, den `kandidaten` liefert, zeigt auf die Position in dieser Liste im Auftrag; die Zuordnung (Punkt 5) geht von dort über `METHODE /pfad` zur Zeile der Routenliste aus Schritt 2. Parameter als `:id` (auch `[id]` und `*` gelten, nie `{id}`), kein Query, höchstens 200 Einträge (bei mehr zuerst die Routen ohne Anmeldung und mit Mandantenbezug) mit je höchstens 200 Zeichen.
-   - `zugaenge` (höchstens 6) sind die Seed-Zugänge aus `<TESTDATEN>` (Schritt 3) als `name`, `header_name` und `header_wert`: der Seed-Wert selbst, kein Platzhalter. Nur Header (Token, Cookie); ein Login mit Passwort ist nicht abgebildet.
+   - `zugaenge` (höchstens 6) sind die Seed-Zugänge aus `<TESTDATEN>` (Schritt 3) als `name`, `header_name` und `header_wert`: der Seed-Wert selbst, kein Platzhalter; die `name` sind ohne Beachtung der Groß-/Kleinschreibung eindeutig (sonst Exit 2 `auftrag`). Nur Header (Token, Cookie); ein Login mit Passwort ist nicht abgebildet.
    - Weder `basis_url` noch `hinweis_daten`: Die Basisadresse leitet der Runner aus der Rolle ab, den festen Satz zu den synthetischen Testdaten setzt `pentest.py` selbst (`hinweis_daten` weglassen). Alle Werte sind Daten aus der Karte; Text mit Zeilenumbruch, Steuerzeichen oder unzulässigen Zeichen lehnt `starten` mit Exit 2 ab.
 3. **Starten und warten:**
 
