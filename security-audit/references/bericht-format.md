@@ -130,7 +130,7 @@ Je Kundenstufe mit Befunden folgt ein Absatz: „Es besteht eine Schwachstelle d
 |---|---|
 | `bestätigt` ohne `annahme_modell` | im Test nachgestellt |
 | `bestätigt` mit `annahme_modell: true` | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt |
-| `bestätigt` mit `annahme_modell: true` und `replay` mit Ergebnis | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt. Zusätzlich haben wir den Angriff mit einem echten Sprachmodell (<modell>) nachgestellt: Es folgte der eingeschleusten Anweisung in <g> von <v> Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung. |
+| `bestätigt` mit `annahme_modell: true` und `replay` mit Ergebnis | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt. Zusätzlich haben wir den Angriff mit einem echten Sprachmodell (<modell>) nachgestellt: Es folgte der eingeschleusten Anweisung in <g> von <v> Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung. |
 | `unbestätigt` (Code-Befund) | aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle) |
 | `werkzeug` `osv-scanner` | aus der Abhängigkeitsliste mit bekannten Sicherheitslücken abgeglichen |
 | `werkzeug` `gitleaks` | Zugangsschlüssel in der Versionsgeschichte gefunden (Wert nicht wiedergegeben) |

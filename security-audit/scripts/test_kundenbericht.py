@@ -804,7 +804,7 @@ DATEN_AN_ANTHROPIC = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreib
 
 def zusatz(g, v=3, modell="Claude Sonnet 5.5"):
     return (f"Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung "
-            f"in {g} von {v} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
+            f"in {g} von {v} Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung.")
 
 
 def test_kundenbericht_replay_satz(tmp_path):

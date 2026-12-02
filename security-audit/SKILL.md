@@ -279,7 +279,7 @@ Beim Ausweichtyp `--typ general-purpose --modell opus`. Fehlt `<usage>`, setze `
 **Nur mit `dynamisch`:** Je Eintrag in `statistik` aus dem Ergebnis von `warten` mit `tokens > 0` (auch ohne Replay-Ergebnis) eine Zeile, nach dem Replay. Es ist kein Subagent, sondern ein `claude`-Kindprozess, daher `--typ claude-cli --modell sonnet`; `--tool-uses` ist die Zahl der Versuche:
 
 ```
-python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add <agent_stats_datei> --rolle "Injection-Replay <befund>" --typ claude-cli --modell sonnet --tokens <tokens> --dauer <dauer_ms> --tool-uses <versuche> --kopf "Injection-Replay: tokens = Summe der Versuche (Eingabe, Ausgabe, Cache-Schreiben; ohne Cache-Lesen)"
+python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add <agent_stats_datei> --rolle "Injection-Replay <befund> (Token ohne Cache-Lesen)" --typ claude-cli --modell sonnet --tokens <tokens> --dauer <dauer_ms> --tool-uses <versuche>
 ```
 
 ## Schlussmeldung

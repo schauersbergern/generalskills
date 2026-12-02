@@ -277,7 +277,7 @@ _NACHWEIS_ANNAHME = "im Test nachgestellt unter der Annahme, dass das KI-Modell 
 _NACHWEIS_ABGELEITET = "aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle)"
 # Replay (TF1): fester Zusatz hinter `_NACHWEIS_ANNAHME` bei einem Replay-Ergebnis; `modell` ist durch das Schema auf [A-Za-z0-9 .-] begrenzt
 _NACHWEIS_REPLAY = ("Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung in "
-                    "{gefolgt} von {versuche} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
+                    "{gefolgt} von {versuche} Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung.")
 _GRENZE_REPLAY = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt."
 
 # Management-Zusammenfassung: je Stufe die Auswirkung (nur bei `bestätigt`, enthält „ausnutzbar“, Singular und Plural) und die Empfehlung
