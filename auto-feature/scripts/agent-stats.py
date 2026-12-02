@@ -19,9 +19,9 @@ Lesen geändert hat (Abbruch mit Meldung, Befehl wiederholen); Skripte aus der Z
   agent-stats.py tests-im-diff --owner <owner>[:<konto>] [--owner …] [--stichtag YYYY-MM-DD]
 
 Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10; gültig 0 < t <= 86400, sonst gilt git als
-nicht verfügbar); AGENT_STATS_REPOS (Ordner für
-summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH (gh-Programm für tests-im-diff, Standard gh);
-AGENT_STATS_GH_TIMEOUT (Sekunden je gh-Aufruf, Standard 120; gültig 0 < t <= 86400, sonst Standard mit Hinweis).
+nicht verfügbar); AGENT_STATS_REPOS (Ordner für summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH
+(gh-Programm für tests-im-diff, Standard gh); AGENT_STATS_GH_TIMEOUT (Sekunden je gh-Aufruf, Standard 120; gültig
+0 < t <= 86400, sonst Standard mit Hinweis).
 
 tests-im-diff liest das Testverhältnis aus den Bodies der auto-feature-PRs (`gh search prs "Tests im Diff"` je
 Owner; mit :<konto> läuft die Suche mit dem Token aus `gh auth token --user <konto>`, nur für diesen Aufruf). Es
@@ -29,7 +29,8 @@ liest erst alle Owner, zählt dann und gibt zuletzt die Tabelle aus: n, Median u
 (Σ Test / Σ Code) je Repo und gesamt, mit --stichtag getrennt nach Erstellung vor und ab dem Datum (UTC). Jeder
 Fehler (gh fehlt, hängt, scheitert, Konto nicht angemeldet, Limit, geändertes Format) endet mit Exit 1, Owner und
 Konto in der Meldung und ohne Tabelle. Grenzen: Die Suche liefert höchstens 1000 Treffer je Owner (bei 1000 Abbruch,
-nicht gekürzt). Ein Konto ohne Zugriff (auch ohne SSO-Freigabe) filtert private Repos still weg, deshalb nennt stderr
+nicht gekürzt). Das Ergebnis ist eine Momentaufnahme (PR-Bodies sind nachträglich änderbar, offene PRs können
+später geschlossen werden): Basiszeilen mit dem Datum der Abfrage festhalten. Ein Konto ohne Zugriff (auch ohne SSO-Freigabe) filtert private Repos still weg, deshalb nennt stderr
 je Owner und Konto die Trefferzahl. `incomplete_results` der Search-API gibt `gh search prs --json` vermutlich nicht
 weiter, eine serverseitig abgebrochene Suche wäre dann still unvollständig (Verdacht, nicht belegt).
 """
