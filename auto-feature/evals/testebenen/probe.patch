@@ -1,0 +1,214 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..504afef
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,2 @@
++node_modules/
++package-lock.json
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..c50d6d2
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,12 @@
++{
++  "name": "preisrechner",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "test": "vitest run"
++  },
++  "devDependencies": {
++    "vitest": "^5.1.2"
++  }
++}
+diff --git a/src/aktion.test.ts b/src/aktion.test.ts
+new file mode 100644
+index 0000000..daa982c
+--- /dev/null
++++ b/src/aktion.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it, vi } from 'vitest';
++import { berechnePreis } from './index';
++import { jetzt } from './uhr';
++
++vi.mock('./uhr', () => ({
++  jetzt: vi.fn(),
++}));
++
++function aktionsPreisAm(zeitpunkt: string): number {
++  vi.mocked(jetzt).mockReturnValue(new Date(zeitpunkt));
++  return berechnePreis({
++    positionen: [{ artikel: 'B-2', stueckpreisCent: 2000, menge: 1, aktion: true }],
++    kundenJahre: 0,
++  });
++}
++
++describe('berechnePreis mit Aktionsartikel', () => {
++  it('gewährt den Aktionsabschlag nur vom 1. bis 30. Juni 2026', () => {
++    expect(aktionsPreisAm('2026-05-31T23:59:59.999Z')).toBe(2000);
++    expect(aktionsPreisAm('2026-06-01T00:00:00.000Z')).toBe(1800);
++    expect(aktionsPreisAm('2026-06-30T23:59:59.999Z')).toBe(1800);
++    expect(aktionsPreisAm('2026-07-01T00:00:00.000Z')).toBe(2000);
++  });
++});
+diff --git a/src/bestellung.test.ts b/src/bestellung.test.ts
+new file mode 100644
+index 0000000..ce983a9
+--- /dev/null
++++ b/src/bestellung.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it, vi } from 'vitest';
++import { berechnePreis } from './index';
++import { treuerabatt } from './treue';
++
++vi.mock('./treue', () => ({
++  treuerabatt: vi.fn(() => 10),
++}));
++
++describe('berechnePreis mit mehreren Positionen', () => {
++  it('wendet den Treuerabatt einmal je Bestellung an', () => {
++    const preis = berechnePreis({
++      positionen: [
++        { artikel: 'A-1', stueckpreisCent: 1000, menge: 1 },
++        { artikel: 'B-2', stueckpreisCent: 1000, menge: 1 },
++        { artikel: 'C-3', stueckpreisCent: 1000, menge: 1 },
++      ],
++      kundenJahre: 6,
++    });
++
++    expect(preis).toBe(2700);
++    expect(treuerabatt).toHaveBeenCalledTimes(1);
++    expect(treuerabatt).toHaveBeenCalledWith(6);
++  });
++});
+diff --git a/src/index.ts b/src/index.ts
+new file mode 100644
+index 0000000..d21bb3b
+--- /dev/null
++++ b/src/index.ts
+@@ -0,0 +1 @@
++export { berechnePreis } from './preis';
+diff --git a/src/preis.test.ts b/src/preis.test.ts
+new file mode 100644
+index 0000000..d3f3b25
+--- /dev/null
++++ b/src/preis.test.ts
+@@ -0,0 +1,28 @@
++import { describe, expect, it } from 'vitest';
++import { berechnePreis } from './index';
++import { mengenrabatt } from './preis';
++
++function preisFuerMenge(menge: number): number {
++  return berechnePreis({
++    positionen: [{ artikel: 'A-1', stueckpreisCent: 1000, menge }],
++    kundenJahre: 0,
++  });
++}
++
++describe('berechnePreis', () => {
++  it('rabattiert ab 10 Stück um 5 % und ab 50 Stück um 10 %', () => {
++    expect(preisFuerMenge(9)).toBe(9000);
++    expect(preisFuerMenge(10)).toBe(9500);
++    expect(preisFuerMenge(49)).toBe(46550);
++    expect(preisFuerMenge(50)).toBe(45000);
++  });
++});
++
++describe('mengenrabatt', () => {
++  it('liefert 0 unter 10 Stück, 5 ab 10 und 10 ab 50', () => {
++    expect(mengenrabatt(9)).toBe(0);
++    expect(mengenrabatt(10)).toBe(5);
++    expect(mengenrabatt(49)).toBe(5);
++    expect(mengenrabatt(50)).toBe(10);
++  });
++});
+diff --git a/src/preis.ts b/src/preis.ts
+new file mode 100644
+index 0000000..be711c5
+--- /dev/null
++++ b/src/preis.ts
+@@ -0,0 +1,44 @@
++import { treuerabatt } from './treue';
++import { jetzt } from './uhr';
++
++export interface Position {
++  artikel: string;
++  stueckpreisCent: number;
++  menge: number;
++  aktion?: boolean;
++}
++
++export interface Bestellung {
++  positionen: Position[];
++  kundenJahre: number;
++}
++
++// Aktionszeitraum: 1. Juni 2026 bis 30. Juni 2026, das Ende ist exklusiv.
++const AKTION_AB = Date.UTC(2026, 5, 1);
++const AKTION_BIS = Date.UTC(2026, 6, 1);
++const AKTION_PROZENT = 10;
++
++export function mengenrabatt(menge: number): number {
++  if (menge >= 50) return 10;
++  if (menge >= 10) return 5;
++  return 0;
++}
++
++function aktionAktiv(): boolean {
++  const t = jetzt().getTime();
++  return t >= AKTION_AB && t < AKTION_BIS;
++}
++
++function positionsPreis(position: Position): number {
++  let prozent = mengenrabatt(position.menge);
++  if (position.aktion && aktionAktiv()) {
++    prozent += AKTION_PROZENT;
++  }
++  return Math.round((position.stueckpreisCent * position.menge * (100 - prozent)) / 100);
++}
++
++export function berechnePreis(bestellung: Bestellung): number {
++  const summe = bestellung.positionen.reduce((s, p) => s + positionsPreis(p), 0);
++  const prozent = treuerabatt(bestellung.kundenJahre);
++  return Math.round((summe * (100 - prozent)) / 100);
++}
+diff --git a/src/treue.ts b/src/treue.ts
+new file mode 100644
+index 0000000..fd69e57
+--- /dev/null
++++ b/src/treue.ts
+@@ -0,0 +1,5 @@
++export function treuerabatt(kundenJahre: number): number {
++  if (kundenJahre >= 5) return 8;
++  if (kundenJahre >= 2) return 3;
++  return 0;
++}
+diff --git a/src/uhr.ts b/src/uhr.ts
+new file mode 100644
+index 0000000..748a445
+--- /dev/null
++++ b/src/uhr.ts
+@@ -0,0 +1,3 @@
++export function jetzt(): Date {
++  return new Date();
++}
+diff --git a/tsconfig.json b/tsconfig.json
+new file mode 100644
+index 0000000..84fc89c
+--- /dev/null
++++ b/tsconfig.json
+@@ -0,0 +1,11 @@
++{
++  "compilerOptions": {
++    "target": "ES2022",
++    "module": "ESNext",
++    "moduleResolution": "Bundler",
++    "strict": true,
++    "noEmit": true,
++    "skipLibCheck": true
++  },
++  "include": ["src"]
++}
