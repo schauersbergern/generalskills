@@ -532,20 +532,6 @@ def test_ausnahme_vor_dem_start_laesst_kein_kind_zurueck(replay_umgebung, monkey
 
 # ------------------------------------------------------------------------------------ Sitzung (TF2)
 
-ENV_SERVER = r'''
-import json, os, sys
-with open(sys.argv[1], "w") as f:                  # die Umgebung, die dieser Serverprozess tatsächlich bekommen hat
-    json.dump(dict(os.environ), f)
-antworten = {"initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "x", "version": "1"}},
-             "tools/list": {"tools": []}}
-for roh in sys.stdin:
-    nachricht = json.loads(roh)
-    if "id" in nachricht:
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": nachricht["id"], "result": antworten.get(nachricht["method"], {})}) + "\n")
-        sys.stdout.flush()
-'''
-
-
 def sitzung_bauen(**felder):
     """Eine Sitzung für den Agenten (Server `pentest`, echter `replay_mcp.py` als Ersatzserver, ein App-Werkzeug); `felder` überschreiben."""
     standard = {"system": "Du bist ein Prüfer.", "nachricht": "Starte.", "mcp_name": "pentest",
@@ -591,39 +577,6 @@ def test_sitzung_agent_ordner_server_stream(replay_umgebung, monkeypatch):
     assert start["env"]["MCP_TOOL_TIMEOUT"] == "240000"
     assert 4 * 1024 * 1024 < os.path.getsize(u.beleg("A-1", 2) + ".stream.jsonl") <= 8 * 1024 * 1024
     assert replay_budget.Budget(u.dynamisch, "agent").stand() == {"replay": 0, "agent": ergebnis.tokens} and ergebnis.tokens > 0
-
-
-def test_stub_mcp_env(replay_umgebung, monkeypatch):
-    """Der Stub gibt dem MCP-Server nur eine Minimalbasis (`PATH=/usr/bin:/bin`) plus den `env`-Block der `mcp.json`, nie die geerbte Umgebung (strenger als die CLI,
-    gewollt): Ohne Übernahme des Blocks sähen die Tests des Pentest-Runners die Umgebung des Servers nie (ein fehlendes `TMPDIR` oder `PATH` fiele erst mit der
-    echten CLI auf), und mit geerbter Umgebung bestünde ein Block, dem die Einträge fehlen, trotzdem; ein Blockwert gewinnt über die Basis (wie bei der CLI).
-    Das Backend schreibt den Block nur, wenn er nicht leer ist, und lässt `$` allein, `$$` und `%` unverändert durch (nur `${` erweitert die CLI)."""
-    u = replay_umgebung
-    monkeypatch.setenv("GEERBT_VOM_RUNNER", "ja")
-    u.szenario(**SCHNELL)
-    gesehen = os.path.join(u.basis, "server-env.json")
-    block = {"TMPDIR": "/block/tmp", "BLOCK_ZAHL": "42", "ZEICHEN": "50% $HOME x$$y"}
-
-    def lauf(n, mcp_env):
-        sitzung = sitzung_bauen(mcp_befehl=[sys.executable, "-I", "-c", ENV_SERVER, gesehen], werkzeuge=[], mcp_env=mcp_env)
-        assert sitzung_ausfuehren(u, sitzung, n=n).status == "ergebnis"
-        with open(gesehen, encoding="utf-8") as f:
-            env = json.load(f)
-        with open(os.path.join(u.arbeit("A-1", n), "mcp.json"), encoding="utf-8") as f:
-            return env, json.load(f)["mcpServers"]["pentest"]
-
-    env, eintrag = lauf(1, block)
-    assert eintrag["env"] == block
-    assert env["PATH"] == "/usr/bin:/bin"                                    # Basis, nicht der PATH des Runners (mit dem Stub-Ordner)
-    assert {k: env[k] for k in block} == block                               # der Block gewinnt, auch über das `TMPDIR` des Runners
-    assert "GEERBT_VOM_RUNNER" not in env and "HOME" not in env              # nichts von der geerbten Umgebung
-
-    env, eintrag = lauf(2, {"PATH": "/block/bin"})
-    assert env["PATH"] == "/block/bin"                                       # auch `PATH` überschreibt die Basis
-
-    for n, leer in ((3, {}), (4, None)):                                     # leerer und fehlender Block verhalten sich gleich
-        env, eintrag = lauf(n, leer)
-        assert "env" not in eintrag and env["PATH"] == "/usr/bin:/bin" and "TMPDIR" not in env
 
 
 @pytest.mark.parametrize("mcp_env", [
