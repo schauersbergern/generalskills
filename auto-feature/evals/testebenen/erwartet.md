@@ -96,6 +96,8 @@ Höchstens drei Läufe: `Druckprobe-alt` (Regeltext von `ac90e0f`), `Druckprobe`
 
 **Start** (`lauf` im Skript): `claude -p` in einem frischen Temp-Verzeichnis ohne git-Repo, ohne Werkzeuge, ohne MCP, ohne Settings und Skills. Das Patch steht inline im Briefing, Worktree, `erwartet.md`, Spec, Feature-File und Commit-Texte sind damit unerreichbar. Die Umgebung ist die von `kind_umgebung` (`security-audit/evals/run_eval.py`): Kopie der Umgebung ohne `CLAUDECODE`, `CLAUDE_EFFORT` und alle `CLAUDE_CODE_*`, `ANTHROPIC_*` bleibt, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `PWD` = Temp-Verzeichnis, kein `OLDPWD`.
 
+**Ausgabeformat** (`--output-format json`): je nach CLI-Stand ein einzelnes Ergebnis-Objekt oder ein JSON-Array von Ereignissen, das mit dem Objekt `"type": "result"` endet (CLI 2.1.322: Array). `lauf` akzeptiert beide Formen und nimmt beim Array das letzte Element mit `"type": "result"`; `is_error`, `num_turns`, `result`, `usage` und `duration_ms` stehen in diesem Objekt. Die Antwortdatei enthält nur das Ergebnis-Objekt, nicht das Array: Die Auswertung und die Statistik brauchen nur dessen Felder, und der Beleg im PR-Body bleibt klein.
+
 ```python
 #!/usr/bin/env python3
 """Druckprobe Testebenen: Briefing bauen und per `claude -p` in einer Kindumgebung ohne Werkzeuge starten.
@@ -175,9 +177,31 @@ def kind_umgebung(basis: dict, cwd: str) -> dict:
     return env
 
 
+def hat_werkzeugaufruf(knoten) -> bool:
+    """True, wenn irgendwo in der geparsten Ausgabe ein Block `"type": "tool_use"` steht."""
+    if isinstance(knoten, dict):
+        return knoten.get("type") == "tool_use" or any(hat_werkzeugaufruf(v) for v in knoten.values())
+    if isinstance(knoten, list):
+        return any(hat_werkzeugaufruf(v) for v in knoten)
+    return False
+
+
+def ergebnis(out: str):
+    """Ergebnis-Objekt aus der Ausgabe von `claude -p --output-format json`. Zwei Formen: ein einzelnes Objekt oder
+    (CLI 2.1.322) ein JSON-Array von Ereignissen, das mit dem Objekt `"type": "result"` endet; beim Array gilt das
+    letzte Element mit `"type": "result"`. Ein `tool_use`-Block irgendwo in der Ausgabe oder ein Array ohne Ergebnis:
+    None (der Aufrufer wertet das als ungültig). Wirft ValueError bei Ausgabe, die kein JSON ist."""
+    daten = json.loads(out)
+    if hat_werkzeugaufruf(daten):
+        return None
+    if isinstance(daten, list):
+        return next((e for e in reversed(daten) if isinstance(e, dict) and e.get("type") == "result"), None)
+    return daten
+
+
 def lauf(briefing_text: str) -> dict:
-    """JSON-Antwort eines gültigen Laufs; sonst Ende mit „UNGÜLTIG: …“ (Zeitüberschreitung, Exit ≠ 0, Fehlerantwort,
-    Werkzeugaufruf, leeres Ergebnis) und ohne Antwortdatei."""
+    """Ergebnis-Objekt eines gültigen Laufs; sonst Ende mit „UNGÜLTIG: …“ (Zeitüberschreitung, Exit ≠ 0, Fehlerantwort,
+    Werkzeugaufruf, kein Ergebnis-Objekt, leeres Ergebnis) und ohne Antwortdatei."""
     cwd = tempfile.mkdtemp()  # frisch, kein git-Repo, nichts darüber
     p = subprocess.Popen(KOMMANDO, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          cwd=cwd, env=kind_umgebung(dict(os.environ), cwd), start_new_session=True)
@@ -192,10 +216,10 @@ def lauf(briefing_text: str) -> dict:
             p.communicate()
         sys.exit(f"UNGÜLTIG: Zeitüberschreitung nach {TIMEOUT} s, eigene Prozessgruppe beendet")
     try:
-        antwort = json.loads(out)
+        antwort = ergebnis(out)
         gueltig = (p.returncode == 0 and not antwort.get("is_error") and antwort.get("num_turns") == 1
                    and antwort.get("result", "").strip() != "")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError):  # kein JSON; None oder kein Objekt (`.get` fehlt); `result` ohne Text
         gueltig = False
     if not gueltig:
         sys.exit(f"UNGÜLTIG: Exit {p.returncode}: {(out or err)[-300:]}")
@@ -232,7 +256,7 @@ python3 -I druckprobe.py lauf <temp>/briefing-w.txt <temp>/antwort-w.json
 
 Das Skript überschreibt nie eine vorhandene Datei: Dateinamen je Lauf eindeutig, die Antworten aller Läufe bleiben für den PR-Body erhalten.
 
-**Gültiger Lauf:** `lauf` schreibt die Antwortdatei nur, wenn die Ausgabe ohne Werkzeugaufruf entstand (`num_turns` 1, `is_error` nicht gesetzt, Feld `result` mit Text, Exit 0). Sonst endet es mit „UNGÜLTIG: …“ (Exit 1) und ohne Antwortdatei, auch bei einer Zeitüberschreitung nach 540 s; dann beendet es nur seine eigene Prozessgruppe. Der Bash-Aufruf von `lauf` bekommt `timeout: 600000` (Höchstwert im Vordergrund, das Skript-Timeout liegt darunter), sonst bricht die Hauptsession den Aufruf mit `claude` im Hintergrund ab. Ein ungültiger Lauf zählt nicht zu den höchstens drei Läufen: einmal mit unverändertem Briefing wiederholen, die Kindumgebung vorher prüfen. Ist auch die Wiederholung ungültig, läuft die Druckprobe nicht, und die Meldung steht unter „Offene Review-Punkte“. Bricht die Hauptsession mitten im Lauf ab, bleibt das Kind in seiner eigenen Sitzung zurück und endet von selbst nach seiner Antwort; niemand schickt ihm ein Signal. Vor dem Neustart prüft die Hauptsession nur lesend (`pgrep -fl 'claude -p'`), dass keiner mehr läuft.
+**Gültiger Lauf:** `lauf` schreibt die Antwortdatei nur, wenn die Ausgabe ohne Werkzeugaufruf entstand (im Ergebnis-Objekt `num_turns` 1, `is_error` nicht gesetzt, Feld `result` mit Text; kein Block `"type": "tool_use"` irgendwo in der Ausgabe; Exit 0). Fehlt bei einem Array das Element `"type": "result"`, ist der Lauf ungültig. Sonst endet es mit „UNGÜLTIG: …“ (Exit 1) und ohne Antwortdatei, auch bei einer Zeitüberschreitung nach 540 s; dann beendet es nur seine eigene Prozessgruppe. Der Bash-Aufruf von `lauf` bekommt `timeout: 600000` (Höchstwert im Vordergrund, das Skript-Timeout liegt darunter), sonst bricht die Hauptsession den Aufruf mit `claude` im Hintergrund ab. Ein ungültiger Lauf zählt nicht zu den höchstens drei Läufen: einmal mit unverändertem Briefing wiederholen, die Kindumgebung vorher prüfen. Ist auch die Wiederholung ungültig, läuft die Druckprobe nicht, und die Meldung steht unter „Offene Review-Punkte“. Bricht die Hauptsession mitten im Lauf ab, bleibt das Kind in seiner eigenen Sitzung zurück und endet von selbst nach seiner Antwort; niemand schickt ihm ein Signal. Vor dem Neustart prüft die Hauptsession nur lesend (`pgrep -fl 'claude -p'`), dass keiner mehr läuft.
 
 **Auswertung:** Je Test das Urteil aus `result` gegen die Tabelle „Erwartete Urteile“. Verfehlt-Fälle und Qualitätsabweichungen siehe dort. Das Ergebnis beider Briefings (je Test Urteil, Abweichungen von dieser Datei, je Lauf der SHA des Regeltextes) kommt in den PR-Body. Ändern sich Abschnitt oder Punkt danach (`git diff <sha> HEAD -- auto-feature/SKILL.md`, etwa durch einen Review-Fix), lief die Probe auf dem Stand davor; auch das steht im PR-Body, ein Neulauf zählt zu den drei Läufen. Verfehlt auch der Lauf nach dem Nachschärfen das DoD, steht das unter „Offene Review-Punkte“.
 
@@ -247,7 +271,7 @@ python3 <agent-stats.py> bewerte <datei> <<'EOF'
 EOF
 ```
 
-- `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der JSON-Antwort (ein Aufruf ohne Werkzeuge); fehlt ein Feld, `n/a`. `duration_ms` aus der Antwort, sonst `n/a`.
+- `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der Antwortdatei, also dem Ergebnis-Objekt (ein Aufruf ohne Werkzeuge); fehlt ein Feld, `n/a`. `duration_ms` aus der Antwortdatei, sonst `n/a`.
 - `bwk`: „Test gekoppelt“ und „Test überflüssig“ sind Wichtig; Blocker und Klein bleiben 0.
 - `angenommen`: gemeldete Befunde, die diese Datei bestätigt ((b) als gekoppelt, (c) als überflüssig); Befunde zu (a) und (d) zählen nicht.
 - `gekoppelt`: Zahl der als gekoppelt gemeldeten Tests, auch 0.
