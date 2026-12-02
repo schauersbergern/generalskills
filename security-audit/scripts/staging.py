@@ -41,9 +41,10 @@ in allen `_lesarten`). Host = Authority ohne Benutzerangabe, Port, Klammern und 
   server, domain): jeder Host; die übrigen (`HOST_FELDER`: url, uri, link, src, href, callback, webhook, redirect, next, dest, proxy, endpoint, feed, …): ein lokaler Name (`localhost`, `app`, `db`, `llm`,
   `metadata`), IPv4 in jeder Schreibweise (Dezimal ab 2^24), IPv6, ein FQDN (außer mit Dateiendung);
 - (e) er nur aus E-Mail-Adressen besteht (Liste mit `,`/`;`, `Name <a@b>`), außer `@example.invalid`.
+Auch der **Name** (Parameter, JSON-Schlüssel, Header) wird als eigener Wert ohne Feldnamen und ohne (e) geprüft (`?169.254.169.254/latest=1`, `{"169.254.169.254/x": 1}`; Review R1-5).
 Keine Treffer: Pfadsegmente und Dateinamen im Pfad, Zahlen, Dezimalzahlen und Datumsangaben (`0.99`, `01.12.2026`, `version=10.0.1`), Zeitstempel (`2026-12-01T10:30`), `sort=created.desc`, `john.doe`, der Platzhalter
 vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); im JSON-Body zählen Zahlen als Text (`{"url": 2130706433}`; eine Ganzzahl über 4300 Ziffern lässt `json.loads` sonst scheitern und die Feldnamen gehen verloren) und bei einem doppelten Schlüssel jeder Wert; jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung (auch zu tief verschachteltes JSON).
-Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`proxy=redis`), Unicode-Punkte (`evil。com`), `url=0`, `;`-getrennte Query-Parameter, ein Query-Wert ohne `=`; ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
+Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`proxy=redis`), Unicode-Punkte (`evil。com`), `url=0`; Namen (Parameter, JSON-Schlüssel) zählen nur in den Formen (a) bis (c), ein nackter FQDN als Name geht durch; multipart- und XML-Bodies werden nicht zerlegt (ein Ziel im multipart-Feld `url` oder im Text eines XML-Elements geht durch); ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
 `@` im Pfad (sperrt `/@vite/…`); die echte Grenze ist das fehlende interne Netz des Staging-Ziels.
 """
 from __future__ import annotations
@@ -253,13 +254,13 @@ def _form_treffer(w: str, host_ok: tuple) -> bool:
     return port is not None and bool(_LABEL_RE.fullmatch(host))
 
 
-def _wert_treffer(wert: str, feld: str, host_ok: tuple) -> bool:
+def _wert_treffer(wert: str, feld: str, host_ok: tuple, adressen: bool = True) -> bool:
     """Ist der ganze Wert (in dieser Lesart) ein Netzziel? Reihenfolge: (e) Adressen, (b) Authority irgendwo im Wert, (a) Schema am Anfang; beginnt der Wert selbst mit einem Schema oder `//`, zählt nur dessen
     Host, sonst folgen (d) Host-Feld und (c) Form (ein `//` später im Wert, etwa im Query, schaltet sie nie ab)."""
     w = wert.strip().lower()
     if not w:
         return False
-    if _adressen_treffer(w):
+    if adressen and _adressen_treffer(w):          # `adressen=False` für Namen: ein JSON-Schlüssel `a@b.de` ist üblich
         return True
     beginnt_url = re.match(r"[/\\]{2}", w) is not None            # zwei Trenner: Authority; ein einzelner `\` ist kein Marker (`\redis` im Host-Feld bleibt ein Host)
     for m in _AUTHORITY_RE.finditer(w):
@@ -315,9 +316,10 @@ def _body_paare(body: str):
 
 
 def _paare_treffer(paare, host_ok: tuple) -> bool:
+    """Treffer, wenn ein Wert (im Kontext seines Namens) oder ein Name (als eigener Wert ohne Feldnamen, ohne E-Mail-Form; Review R1-5) wie ein Netzziel aussieht."""
     for name, wert in paare:
         for n in _lesarten(name):
-            if any(_wert_treffer(w, n, host_ok) for w in _lesarten(wert)):
+            if _wert_treffer(n, "", host_ok, adressen=False) or any(_wert_treffer(w, n, host_ok) for w in _lesarten(wert)):
                 return True
     return False
 
@@ -398,9 +400,9 @@ def _docker_umgebung() -> dict:
 
 
 def _container_argv(name: str, client: str) -> list:
-    """argv von `docker run` (ohne `docker`): Client als `-e <Text>`, sonst keine Argumente; Host und Zugänge gehen per stdin (Spec § 4.9 Nr. 2), keine `--env`, kein `--network`."""
+    """argv von `docker run` (ohne `docker`): Client als `-e <Text>`, sonst keine Argumente; `--log-driver none` (Review R1-6: die rohe Antwort der Staging-App erreicht nie den Log-Treiber des Daemons); Host und Zugänge gehen per stdin (Spec § 4.9 Nr. 2), keine `--env`, kein `--network`."""
     return ["run", "-i", "--rm", "--pull", "never", "--user", "node", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64",
-            "--read-only", "--tmpfs", "/tmp", "--name", name, IMAGE, "node", "--input-type=module", "-e", client]
+            "--log-driver", "none", "--read-only", "--tmpfs", "/tmp", "--name", name, IMAGE, "node", "--input-type=module", "-e", client]
 
 
 def _takt_pfad(host: str) -> str:

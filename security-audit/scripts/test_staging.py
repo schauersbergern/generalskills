@@ -59,6 +59,36 @@ def test_pfad_mit_schema_oder_host_abgelehnt():
         assert pruefen(pfad=pfad) is None, pfad
 
 
+@pytest.mark.parametrize("fall,kwargs", [
+    ("Parametername ist eine IP mit Pfad", dict(pfad="/proxy?169.254.169.254/latest=1")),
+    ("Parametername ist eine nackte IP", dict(pfad="/x?169.254.169.254=1")),
+    ("Parametername ist eine kurze IP mit Pfad", dict(pfad="/x?127.1/latest=1")),
+    ("Parametername ist eine Authority", dict(pfad="/x?//evil.example.com/a=1")),
+    ("JSON-Schlüssel ist eine IP mit Pfad", dict(methode="POST", body='{"169.254.169.254/latest/meta-data/": 1}', schreibend=True)),
+    ("JSON-Schlüssel ist eine URL", dict(methode="POST", body='{"http://evil.example.com/x": 1}', schreibend=True)),
+    ("JSON-Schlüssel ist ein Host mit Port und Pfad", dict(methode="POST", body='{"evil.example.com:8080/x": 1}', schreibend=True)),
+])
+def test_netzziel_erkennung_prueft_auch_namen_als_wert(fall, kwargs):
+    """Review R1-5. Laufzeitfehler: Die Erkennung prüfte nur Werte; ein Parametername (`?169.254.169.254/latest=1`) oder JSON-Schlüssel (`{"169.254.169.254/latest/meta-data/": 1}`), den die App als Ziel
+    liest (Proxy-Parameter, Map von URL auf Wert), ging als Sprungbrett zu fremden Zielen durch, obwohl derselbe Text als Wert abgelehnt wird. Namen zählen jetzt zusätzlich als Wert (ohne E-Mail-Form:
+    ein JSON-Schlüssel `a@b.de` ist üblich). Je Fall ein Treffer; die Gegenfälle stehen in `test_netzziel_namen_gewoehnlich_kein_treffer`."""
+    assert abgelehnt(pruefen(**kwargs)), fall
+
+
+def test_netzziel_namen_gewoehnlich_kein_treffer():
+    """Review R1-5, Gegenfall: Gewöhnliche Namen bleiben durch: Punkt- und Pfadnamen (`user.name`, `a/b`, `filter[name]`, `version.1.2`, `created.desc`), E-Mail-Adressen als JSON-Schlüssel
+    (`admin@kunde.de`) und ein Name, der nur ein Wort ist. Fängt: die Namensprüfung sperrt Formulare, Filter und Maps, die jede normale Web-App nutzt (kein Test der App mehr möglich)."""
+    assert pruefen(pfad="/x?sort.by=1&a/b=2&filter[name]=x&page.size=10&created.desc=1") is None
+    assert pruefen(methode="POST", body='{"user.name": 1, "a/b": 2, "version.1.2": 3, "admin@kunde.de": 4, "proxy": 5}', schreibend=True) is None
+
+
+@pytest.mark.parametrize("pfad", ["/x?a=1;url=evil.example.com", "/x?//evil.example.com/x", "/x?a=1;//evil.example.com/x"])
+def test_netzziel_semikolon_und_wert_ohne_gleichheitszeichen_sind_treffer(pfad):
+    """Review R1-5 (Prosa gegen Code): `staging.py` und `dynamisch.md` nannten `;`-getrennte Query-Parameter und einen Query-Wert ohne `=` als Durchlass, beide werden aber geprüft
+    (`_query_paare` teilt an `&` und `;`, ein Teil ohne `=` ist ein Wert ohne Namen). Der Test hält den Code fest, damit die Grenzliste nicht wieder Gegenteiliges behauptet."""
+    assert abgelehnt(pruefen(pfad=pfad)), pfad
+
+
 def test_netzziel_erkennung(monkeypatch):
     """SSRF (Spec § 4.9 Nr. 3, Plan N5/M3, Design-Pass DP1). Laufzeitfehler: Die App holt auf Zuruf des Agenten eine fremde Adresse ab (IP in jeder Schreibweise, IPv6, Authority mit Port oder einstufigem Namen,
     host:port, FQDN, URL, Host-Felder, auch kodiert) und erreicht damit Kundeninfrastruktur; umgekehrt sperrt eine zu grobe Erkennung gewöhnliche Requests (Dezimalzahlen, Datumsangaben, `wort.wort`,
@@ -340,7 +370,8 @@ def test_client_argv_mit_host_node(umg, monkeypatch):
     """Spec § 4.9 Nr. 2 (Pflichttest, M2, M9). Laufzeitfehler: Die argv, die `staging.py` an `docker run` gibt, stimmt nicht mit dem überein, was Node versteht (`-e`-Argument, `--input-type=module`, Client als
     Text statt Pfad) und der Client läuft im Container nie; Host, Port oder Zugangswert stehen in argv (sichtbar in `ps`) statt per stdin; die Umgebung des docker-Aufrufs trägt `CLAUDE_CODE_*`,
     `ANTHROPIC_*` oder `NODE_TLS_REJECT_UNAUTHORIZED` (Token der CLI erreicht den Container, TLS-Prüfung aus); die Ausgabe weicht vom Format von `poc.py anfrage` ab (Header, Kürzung auf 4096 Bytes,
-    Steuerzeichen), sodass `pentest_mcp` sie falsch maskiert oder dem Modell Escape-Folgen des Kunden durchreicht; `host_ok` fehlt trotz bestätigtem Host."""
+    Steuerzeichen), sodass `pentest_mcp` sie falsch maskiert oder dem Modell Escape-Folgen des Kunden durchreicht; `host_ok` fehlt trotz bestätigtem Host; der Container läuft ohne `--log-driver none` (Review R1-6: die rohe Antwort der Staging-App, mit `Location`-Host oder zurückgespiegeltem Zugang, ginge an den
+    Log-Treiber des Daemons und bliebe bei global gesetztem journald, syslog oder Remote-Treiber dauerhaft liegen)."""
     import pentest_mcp
     for name, wert in (("CLAUDE_CODE_OAUTH_TOKEN", "token-1"), ("ANTHROPIC_API_KEY", "key-1"), ("NODE_TLS_REJECT_UNAUTHORIZED", "0"), ("NODE_EXTRA_CA_CERTS", "/x.pem")):
         monkeypatch.setenv(name, wert)
@@ -372,7 +403,7 @@ def test_client_argv_mit_host_node(umg, monkeypatch):
         assert not any(ZIELHOST in x or WERT in x for x in argv)          # auch der Containername nennt weder Host noch Zugang
         argv[argv.index("--name") + 1] = "NAME"
         assert argv == ["run", "-i", "--rm", "--pull", "never", "--user", "node", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "256m", "--pids-limit", "64",
-                        "--read-only", "--tmpfs", "/tmp", "--name", "NAME", staging.IMAGE, "node", "--input-type=module", "-e", client], argv
+                        "--log-driver", "none", "--read-only", "--tmpfs", "/tmp", "--name", "NAME", staging.IMAGE, "node", "--input-type=module", "-e", client], argv
         assert not [k for k in a["env"] if k.startswith(("CLAUDE", "ANTHROPIC", "NODE_TLS", "NODE_EXTRA", LOOPBACK_VARIABLE))], sorted(a["env"])
         assert a["env"]["PATH"] == os.environ["PATH"] and a["env"]["HOME"] == os.environ["HOME"]
     assert len(namen) == len(aufrufe)     # je Aufruf ein eigener Name (sonst kollidieren parallele Container)
