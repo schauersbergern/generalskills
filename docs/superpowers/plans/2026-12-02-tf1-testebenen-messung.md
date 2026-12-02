@@ -54,7 +54,7 @@ TF-spezifisch:
 
 **Files:** Modify `auto-feature/scripts/agent-stats.py` (`SPALTEN` `:34-36`, `ist_datenzeile` `:76-80`, `agenten_ende` `:104-114`, neu `hebe_an`, `cmd_add` `:222-284`, `lies_zeilen` `:302-320`, `cmd_import` `:816-922`, `BEWERTBAR`/`cmd_bewerte` `:928-972`); Test `auto-feature/scripts/test_agent_stats.py`
 
-**Agent:** `sonnet-xhigh` (Dateiformat, nicht mechanisch; Messphase ungerade → Rolle `TF1 Impl-V T1`)
+**Agent:** `sonnet-xhigh` · Rolle `TF1 Impl T1` (In-place-Migration persistenter Dateien → Ausnahme „Migrationen“ der Messphase, nicht messfähig; Task-Review ebenfalls `sonnet-xhigh`)
 
 **Produces:** `SPALTEN` (17, letzte `"gekoppelt"`), `SPALTEN_ALT = SPALTEN[:16]`, `hebe_an(zeilen: list[str]) -> bool` (ändert in place), Zeilen-Dict aus `lies_zeilen` mit Schlüssel `"gek": int | None`.
 
@@ -107,7 +107,7 @@ Tests (alle CLI, Mock nur `gh`):
 - „`test_tests_im_diff_formatfehler`“ – ein geändertes `gh`-Format (fehlendes `nameWithOwner`, `number` als String, unbekannter `state`) ergibt still falsche Zahlen.
 
 - [ ] **Step 1: Failing tests:**
-  - `format_owner_stichtag`: Owner `beispiel-a:konto-a` (Repo `beispiel-a/alpha`: PR 1 merged `Herkunft: auto-feature` + `## Tests im Diff` + `` `Test +30 · Code +20 · Verhältnis 1.5` – Satz``, createdAt `2026-12-01T23:59:59Z`; PR 2 open `## Herkunft: auto-feature` + Codeblock `Test +10 · Code +10 · Verhältnis 1.0`, `2026-12-02T00:00:00Z`), Owner `beispiel-b:konto-b` (Repo `beispiel-b/beta`: PR 7 merged, freie Zeile `Test +40 · Code +10 · Verhältnis 4.0`, `2026-12-03T10:00:00Z`), Owner `beispiel-c` ohne Konto (Repo `beispiel-c/gamma`: PR 3 merged `Test +5 · Code +10`, `2026-11-20T08:00:00Z`). `TZ=Pacific/Kiritimati`. Ohne Stichtag: gesamt n 4, Median `1,25`, gepoolt `85/50 = 1,70`; je Repo eine Zeile. Mit `--stichtag 2026-12-02`: gesamt vor n 2 (PR 1, 3; Median `1,00`, gepoolt `35/30 = 1,17`), ab n 2 (PR 2, 7; Median `2,50`, gepoolt `50/20 = 2,50`). Token-Strings nicht in stdout/stderr.
+  - `format_owner_stichtag`: Owner `beispiel-a:konto-a` (Repo `beispiel-a/alpha`: PR 1 merged `Herkunft: auto-feature` + `## Tests im Diff` + `` `Test +30 · Code +20 · Verhältnis 1.5` – Satz``, createdAt `2026-12-01T23:59:59Z`; PR 2 open `## Herkunft: auto-feature` + Codeblock `Test +10 · Code +10 · Verhältnis 1.0`, `2026-12-02T00:00:00Z`), Owner `beispiel-b:konto-b` (Repo `beispiel-b/beta`: PR 7 merged, freie Zeile `Test +40 · Code +10 · Verhältnis 4.0`, `2026-12-03T10:00:00Z`), Owner `beispiel-c` ohne Konto (Repo `beispiel-c/gamma`: PR 3 merged, Body beginnt mit einer Leerzeile, dann `Herkunft: auto-feature`, Wert `Test +5 · Code +10 · Verhältnis 0.5`, `2026-11-20T08:00:00Z`). Alle gezählten Bodies beginnen (nach optionalen Leerzeilen) mit der Herkunftszeile. `TZ=Pacific/Kiritimati`. Ohne Stichtag: gesamt n 4, Median `1,25`, gepoolt `85/50 = 1,70`; je Repo eine Zeile. Mit `--stichtag 2026-12-02`: gesamt vor n 2 (PR 1, 3; Median `1,00`, gepoolt `35/30 = 1,17`), ab n 2 (PR 2, 7; Median `2,50`, gepoolt `50/20 = 2,50`). Token-Strings nicht in stdout/stderr.
   - `zaehlt_nicht`: Owner x und y finden beide `beispiel-x/delta` PR 5 (zählt einmal); dazu Body mit Leerzeile + `Notiz` + `Herkunft: auto-feature` (nicht gezählt), Body ohne Wertzeile, Body mit `Code +0` (Spalte Code +0 = 1, n unverändert), PR `closed`. stderr nennt die Zahlen (1 geschlossen, 1 ohne Herkunft, 1 ohne Wertzeile, 1 Dublette).
   - `gh_fehler` (subTests): Suche von Owner 2 scheitert nach erfolgreichem Owner 1 mit Konto (Token ausgegeben, dann Fehler); Konto nicht angemeldet; `AGENT_STATS_GH` zeigt ins Leere; Owner mit genau 1000 Treffern; `--stichtag 2026-12-2`. Je Fall: Exit ≠ 0, stderr enthält Owner und Konto (bzw. „Stichtag“), stdout ohne `|`, kein Token-String, kein `Traceback`.
   - `timeout`: `haengen`, `AGENT_STATS_GH_TIMEOUT=1` → Dauer < 4 s, Exit ≠ 0, Owner in stderr, kein `Traceback`.
@@ -136,6 +136,23 @@ Tests: keine – Prosa; der Task-Review liest sie am Diff (TF1-D7).
 - Ganze Suite: `python3 auto-feature/scripts/test_agent_stats.py` und `cd security-audit && python3 -m pytest -q` (Repo ohne CI).
 - Bestandsdaten: `summarize-all --repos ~/Projects` mit `alt.py` (origin/main) und neuem Skript, erste neun Spalten und „Messphasen“ gleich; im PR-Body nur das Ergebnis (Spec P1).
 - Basiszeile: `tests-im-diff --owner schauersbergern:schauersbergern --owner manibase-ai:manibase-ai`, im PR-Body nur die Gesamtzeile (Spec P1, P12).
+
+## Nachträge aus Plan-Review R1 (0/2/10), alles angenommen
+
+Gehen den Tasks vor.
+
+- **W1:** Task 1 prüft an `summarize`/`summarize-all` nur „erste neun Zellen = Literal“ und dass keine Zeile wegfällt. Die Assertion „neue Spalten zeigen ‚–‘ auf einer 16-Spalten-Datei“ gehört in Task 2 (`test_nach_version_gekoppelt_je_stand` bekommt zusätzlich eine 16-Spalten-Datei ohne Werte → beide neuen Spalten „–“).
+- **W2:** Fixture korrigiert (PR 3 mit `· Verhältnis 0.5`, Herkunft bei allen gezählten Bodies). Erwartungen bleiben.
+- **K1:** `add` in Task 1 mit `--tokens n/a`; Erwartung: erste neun Zellen gleich, Hinweis „Nicht ausgewertet: #…“ auf stderr.
+- **K2:** Zuerst ein No-op-`import` auf dem unveränderten `ALT16` (kein neuer Agent) → Datei byte-gleich, 16 Spalten. Dann der Import mit neuem Agenten. „Alle Zeilen 17“ heißt: alle Zeilen im Agenten-Block; der Kopf außerhalb bleibt 16 (P2).
+- **K3:** Zeilen unter dem zweiten Kopf in `ALT16` tragen Nummern, die im Block nicht vorkommen (ab 90).
+- **K4:** Timeout-Test prüft Owner und Konto (Owner mit Konto).
+- **K5:** `zaehlt_nicht` behält „Leerzeile + Notiz + Herkunft“ (nicht gezählt); PR 3 in `format_owner_stichtag` beginnt mit Leerzeile (gezählt) und fängt `splitlines()[0]`.
+- **K6:** `test_tests_im_diff_timeout` bekommt subTests `AGENT_STATS_GH_TIMEOUT` = `nan`, `inf`, `0`, `-1`, `abc` mit funktionierendem Stub: Exit 0, Tabelle, stderr-Hinweis auf Standard 120 s, kein Traceback.
+- **K7:** `STUB_DATEN` ist ein Dateipfad (JSON-Datei im Temp-Ordner); Shebang des Stubs mit `sys.executable`.
+- **K8:** Task 1 ist Migration → `Impl T1`, `sonnet-xhigh`, Task-Review `sonnet-xhigh` (oben geändert). Task 2 bleibt `Impl-M T2`, Task 3 `Impl-V T3`.
+- **K9:** Verifikation: Basiszeile gegen die Handstichprobe (22 PRs, Median 1,4) und die stderr-Zeile „Nicht gezählt“ prüfen; große Zahlen bei „ohne Herkunft“ oder „ohne Wertzeile“ untersucht die Hauptsession (nur Zählungen in den Bericht).
+- **K10:** Datei ohne Standardkopf: `hebe_an` hebt die Datenzeilen an, es gibt keinen Kopf zum Anheben. Kein eigener Test (Bestand nicht belegt, Lesen zeigt es).
 
 ## Offene Review-Punkte
 
