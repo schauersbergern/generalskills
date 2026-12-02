@@ -228,8 +228,9 @@ def lauf(briefing_text: str) -> dict:
 
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "briefing":
+        text = briefing(sys.argv[2], sys.argv[3])  # erst erzeugen: scheitert es, bleibt keine leere Datei zurück
         with open(sys.argv[4], "x", encoding="utf-8") as f:  # "x": ein vorhandenes Briefing wird nie überschrieben
-            f.write(briefing(sys.argv[2], sys.argv[3]))
+            f.write(text)
     elif len(sys.argv) == 4 and sys.argv[1] == "lauf":
         with open(sys.argv[2], encoding="utf-8") as f:
             briefing_text = f.read()
@@ -262,7 +263,7 @@ Das Skript überschreibt nie eine vorhandene Datei: Dateinamen je Lauf eindeutig
 
 **Asymmetrie:** Der neue Regeltext nennt in „Gegenrichtung“ die Zeile `gekoppelt: n`, der Rahmen verlangt sie nicht. Ein Reviewer kann sie trotzdem schreiben. `gekoppelt` zählt die Hauptsession aus den Urteilen (Zahl der als gekoppelt gemeldeten Tests), nie aus dieser Zeile. Der alte Regeltext kennt weder Befund noch Zeile; `Druckprobe-alt` bekommt die gemeldete Zahl, meist 0.
 
-**Statistik** (Skript `auto-feature/scripts/agent-stats.py` aus dem TF1-Worktree `testebenen-messung`, solange TF1 nicht gemergt ist, danach das des Haupt-Checkouts, sobald es `gekoppelt` kennt; kein Mischbetrieb mit dem alten Skript, denn dessen `bewerte` kürzt auf 16 Spalten). Rollen `Druckprobe-alt`, `Druckprobe`, `Druckprobe W`; Typ `sonnet-high`. `claude -p` hat kein Subagent-Transkript, also `add`, danach `bewerte`. Beides erst nach gültigem Lauf und fertiger Auswertung, in einem Bash-Aufruf (sonst bleibt eine Zeile ohne Urteil, und `summarize` warnt). Ein ungültiger Versuch bekommt `add … --rolle "<Rolle>" --tokens n/a --dauer n/a --tool-uses 0 --tf TF2 --status abgebrochen` und kein `bewerte`; steht die Rolle danach doppelt, bewertet `bewerte` die gültige Zeile mit `{"nr": <n>, …}` statt `tf` und `rolle` (sonst „2 passende Zeilen statt genau einer“, nichts geschrieben). Fixer und Re-Review des Nachschärfens sind Subagenten und kommen wie sonst per `import` in die Statistik (`TF2 Fix Druckprobe` zählt zur Gruppe `Fix`), nicht per `add`. Der Eintrag der `claude -p`-Läufe:
+**Statistik** (Skript `auto-feature/scripts/agent-stats.py` aus dem TF1-Worktree `testebenen-messung`, solange TF1 nicht gemergt ist, danach das des Haupt-Checkouts, sobald es `gekoppelt` kennt; kein Mischbetrieb mit dem alten Skript, denn dessen `bewerte` kürzt auf 16 Spalten). Rollen `Druckprobe-alt`, `Druckprobe`, `Druckprobe W`; Typ `sonnet-high`. `claude -p` hat kein Subagent-Transkript, also `add`, danach `bewerte`. Beides erst nach gültigem Lauf und fertiger Auswertung, in einem Bash-Aufruf (sonst bleibt eine Zeile ohne Urteil, und `summarize` warnt). Ein ungültiger Versuch bekommt `add … --rolle "<Rolle>" --tokens n/a --tool-uses 0 --tf TF2 --status abgebrochen` (ohne `--dauer`: das Skript trägt dann selbst „n/a“ ein, denn `--dauer` ist eine Ganzzahl) und kein `bewerte`; steht die Rolle danach doppelt, bewertet `bewerte` die gültige Zeile mit `{"nr": <n>, …}` statt `tf` und `rolle` (sonst „2 passende Zeilen statt genau einer“, nichts geschrieben). Fixer und Re-Review des Nachschärfens sind Subagenten und kommen wie sonst per `import` in die Statistik (`TF2 Fix Druckprobe` zählt zur Gruppe `Fix`), nicht per `add`. Der Eintrag der `claude -p`-Läufe:
 
 ```
 python3 <agent-stats.py> add <datei> --rolle "Druckprobe" --typ sonnet-high --tokens <t> --dauer <duration_ms> --tool-uses 0 --tf TF2
@@ -271,7 +272,7 @@ python3 <agent-stats.py> bewerte <datei> <<'EOF'
 EOF
 ```
 
-- `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der Antwortdatei, also dem Ergebnis-Objekt (ein Aufruf ohne Werkzeuge); fehlt ein Feld, `n/a`. `duration_ms` aus der Antwortdatei, sonst `n/a`.
+- `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der Antwortdatei, also dem Ergebnis-Objekt (ein Aufruf ohne Werkzeuge); fehlt ein Feld, `n/a`. `duration_ms` aus der Antwortdatei; fehlt der Wert, `--dauer` weglassen (das Skript trägt „n/a“ ein, `--dauer n/a` bricht ab).
 - `bwk`: „Test gekoppelt“ und „Test überflüssig“ sind Wichtig; Blocker und Klein bleiben 0.
 - `angenommen`: gemeldete Befunde, die diese Datei bestätigt ((b) als gekoppelt, (c) als überflüssig); Befunde zu (a) und (d) zählen nicht.
 - `gekoppelt`: Zahl der als gekoppelt gemeldeten Tests, auch 0.
