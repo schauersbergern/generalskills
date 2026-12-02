@@ -117,6 +117,8 @@ _ZAHL_TEIL_RE = re.compile(r"0x[0-9a-f]+|[0-9]+")
 _LABEL_RE = re.compile(r"[a-z][a-z0-9-]*")
 _CAMEL_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")                # `imageURL` -> `image_url`, `returnTo` -> `return_to`
 _FELD_SUFFIX_RE = re.compile(r"(?:^|_)(?:url|uri|host)$")
+_FELDER_FLACH = frozenset(f.replace("_", "") for f in HOST_FELDER)            # `hostName` -> `host_name`, aber `hostname`; `webHook` -> `web_hook`, aber `webhook`: der Vergleich läuft ohne `_`
+_FELDER_STRENG_FLACH = frozenset(f.replace("_", "") for f in HOST_FELDER_STRENG)
 
 
 class Ablehnung(NamedTuple):
@@ -207,10 +209,11 @@ def _adressen_treffer(w: str) -> bool:
 
 
 def _host_feld(name: str) -> tuple:
-    """`(ist Host-Feld, streng)`: Name aus `HOST_FELDER` oder mit Suffix `url`/`uri`/`host` (Groß-/Kleinschreibung, `-`, `_` und camelCase egal: `imageURL`, `X-Callback-Url`, `cacheHost`, `returnTo`);
-    streng nur für `HOST_FELDER_STRENG` und das Suffix `host`."""
+    """`(ist Host-Feld, streng)`: Name aus `HOST_FELDER` oder mit Suffix `url`/`uri`/`host` (Groß-/Kleinschreibung, `-`, `_` und camelCase egal: `imageURL`, `X-Callback-Url`, `cacheHost`, `returnTo`,
+    `hostName`, `webHook`: die Namen der Listen zusätzlich ohne `_` verglichen); streng nur für `HOST_FELDER_STRENG` und das Suffix `host`."""
     klein = _CAMEL_RE.sub("_", name.strip().replace("-", "_")).lower()
-    return klein in HOST_FELDER or bool(_FELD_SUFFIX_RE.search(klein)), klein in HOST_FELDER_STRENG or klein.endswith("_host")
+    flach = klein.replace("_", "")
+    return flach in _FELDER_FLACH or bool(_FELD_SUFFIX_RE.search(klein)), flach in _FELDER_STRENG_FLACH or klein.endswith("_host")
 
 
 def _feld_treffer(w: str, host_ok: tuple, streng: bool) -> bool:
@@ -258,7 +261,7 @@ def _wert_treffer(wert: str, feld: str, host_ok: tuple) -> bool:
         return False
     if _adressen_treffer(w):
         return True
-    beginnt_url = w.startswith(("//", "\\"))
+    beginnt_url = re.match(r"[/\\]{2}", w) is not None            # zwei Trenner: Authority; ein einzelner `\` ist kein Marker (`\redis` im Host-Feld bleibt ein Host)
     for m in _AUTHORITY_RE.finditer(w):
         host = _authority_host(m.group("auth"))
         if host and not _ausgenommen(host, host_ok):
@@ -282,6 +285,10 @@ def _query_paare(query: str):
             yield (name, wert) if gleich else ("", teil)
 
 
+class _Objekt(list):
+    """Ein JSON-Objekt als Liste seiner `(Schlüssel, Wert)`-Paare: auch bei einem doppelten Schlüssel zählt jeder Wert (`json.loads` behielte nur den letzten, die App läse vielleicht den ersten)."""
+
+
 def _json_blaetter(daten):
     """`(Feldname, Text)` aller Strings eines JSON-Werts (Feldname leer in Listen)."""
     stapel = [("", daten)]
@@ -289,16 +296,17 @@ def _json_blaetter(daten):
         name, wert = stapel.pop()
         if isinstance(wert, str):
             yield name, wert
-        elif isinstance(wert, dict):
-            stapel.extend((str(k), v) for k, v in wert.items())
+        elif isinstance(wert, _Objekt):
+            stapel.extend((str(k), v) for k, v in wert)
         elif isinstance(wert, list):
             stapel.extend((name, v) for v in wert)
 
 
 def _body_paare(body: str):
-    """`(Feldname, Text)`: bei JSON jeder String, sonst der ganze Text und die Formularwerte."""
+    """`(Feldname, Text)`: bei JSON jeder String, sonst der ganze Text und die Formularwerte. Zahlen zählen als Text (`parse_int`/`parse_float` `str`: `{"url": 2130706433}` ist ein Host, und eine Ganzzahl über
+    4300 Ziffern ließe `json.loads` mit `ValueError` scheitern, sodass die Feldnamen des Bodys verloren gingen)."""
     try:
-        daten = json.loads(body)
+        daten = json.loads(body, parse_int=str, parse_float=str, object_pairs_hook=_Objekt)
     except ValueError:                  # kein JSON; ein `RecursionError` (zu tief verschachtelt) bleibt unbehandelt: `anfrage_pruefen` lehnt ab
         yield "", body
         yield from _query_paare(body)

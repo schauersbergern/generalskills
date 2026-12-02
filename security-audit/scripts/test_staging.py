@@ -120,6 +120,15 @@ def test_netzziel_erkennung(monkeypatch):
         ("Origin mit fremdem Host", dict(header=[("Origin", "https://evil.example.com")], host="stage.example.com")),
         ("Origin mit Köder vor dem Zielhost", dict(header=[("Origin", "https://stage.example.com@evil.example.com")], host="stage.example.com")),
         ("lange Ziffernfolge im strengen Host-Feld", dict(pfad="/x?host=" + "9" * 5000)),
+        ("Host-Feld mit Suffix uri", dict(pfad="/x?callbackUri=evil.example.com")),
+        ("strenges Host-Feld hostName", dict(methode="POST", body='{"hostName":"redis"}', schreibend=True)),
+        ("Host-Feld webHook", dict(methode="POST", body='{"webHook":"evil.example.com"}', schreibend=True)),
+        ("lange Ganzzahl im JSON verbirgt das Host-Feld nicht", dict(methode="POST", body='{"host":"redis","n":' + "9" * 5000 + "}", schreibend=True)),
+        ("Ganzzahl im Host-Feld", dict(methode="POST", body='{"url":2130706433}', schreibend=True)),
+        ("Dezimalzahl im Host-Feld", dict(methode="POST", body='{"url":127.1}', schreibend=True)),
+        ("doppelter Schlüssel: der erste Wert zählt auch", dict(methode="POST", body='{"url":"evil.example.com","url":"/ok"}', schreibend=True)),
+        ("Backslash vor dem Host im Host-Feld", dict(methode="POST", body='{"url":"\\\\evil.example.com:8080/p"}', schreibend=True)),
+        ("Backslash vor dem Host im strengen Host-Feld", dict(methode="POST", body='{"hostname":"\\\\redis"}', schreibend=True)),
     ]
     for ort, kw in treffer:
         assert abgelehnt(pruefen(**kw), "Netzziel"), ort
@@ -147,6 +156,7 @@ def test_netzziel_erkennung(monkeypatch):
         ("Uhrzeit nackt im Header", dict(header=[("X-Foo", "10:30")])),
         ("Base64 mit //", dict(methode="POST", body='{"d":"QUJDRA//xyz"}', schreibend=True)),
         ("lange Ziffernfolge im Query", dict(pfad="/x?ts=" + "9" * 5000)),
+        ("Zahlen im JSON-Body", dict(methode="POST", body='{"qty":3,"id":2130706433,"price":1.5}', schreibend=True)),
         ("Token wie ein Hostname im Header", dict(header=[("X-Token", JWT_WERT)])),
         ("E-Mail example.invalid", dict(pfad="/x?email=x@example.invalid")),
         ("URL unter .invalid im Host-Feld", dict(methode="POST", body='{"host":"https://example.invalid/x"}', schreibend=True)),
@@ -166,7 +176,7 @@ def test_netzziel_erkennung(monkeypatch):
     assert abgelehnt(pruefen(), "nicht möglich")
     monkeypatch.undo()
 
-    def zu_tief(*_):
+    def zu_tief(*_, **__):
         raise RecursionError   # ältere Python-Versionen (3.11) brechen bei tief verschachteltem JSON hier ab; der Body darf dann nicht als Text durchgehen
     monkeypatch.setattr(staging.json, "loads", zu_tief)
     assert abgelehnt(pruefen(methode="POST", body='{"a":{"url":"evil.example.com"}}', schreibend=True), "nicht möglich")
