@@ -47,6 +47,17 @@ class Basis(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r
 
+    def fake_git(self, koerper):
+        """Verzeichnis mit einem `git`, das vor dem echten im PATH liegt; $@ steht als Argumente bereit."""
+        echt = shutil.which("git")
+        bin_ = os.path.join(self.d, "fakebin")
+        os.makedirs(bin_, exist_ok=True)
+        pfad = os.path.join(bin_, "git")
+        with open(pfad, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\n{koerper}\nexec "{echt}" "$@"\n')
+        os.chmod(pfad, 0o755)
+        return {"PATH": bin_ + os.pathsep + os.environ["PATH"]}
+
     def zeilen(self):
         out = {}
         for z in open(self.datei, encoding="utf-8"):
@@ -354,17 +365,6 @@ class SkillStand(Basis):
         os.symlink(os.path.join(repo, "auto-feature"), link)  # wie ~/.claude/skills/auto-feature
         return repo, os.path.join(link, "scripts", "agent-stats.py"), g("log", "-1", "--format=%h").strip()
 
-    def fake_git(self, koerper):
-        """Verzeichnis mit einem `git`, das vor dem echten im PATH liegt; $@ steht als Argumente bereit."""
-        echt = shutil.which("git")
-        bin_ = os.path.join(self.d, "fakebin")
-        os.makedirs(bin_, exist_ok=True)
-        pfad = os.path.join(bin_, "git")
-        with open(pfad, "w", encoding="utf-8") as f:
-            f.write(f'#!/bin/sh\n{koerper}\nexec "{echt}" "$@"\n')
-        os.chmod(pfad, 0o755)
-        return {"PATH": bin_ + os.pathsep + os.environ["PATH"]}
-
     def add_skript(self, skript, rolle, **kw):
         return lauf("add", self.datei, "--rolle", rolle, "--typ", "sonnet-xhigh", "--tokens", "1",
                     "--zeit", "2026-10-24 10:00", skript=skript, **kw)
@@ -445,6 +445,31 @@ class SkillStand(Basis):
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("nicht ermittelbar", r.stderr)
         self.assertEqual(self.kopf(), [], self.text())
+
+    def test_parallel_geaenderte_datei_wird_nicht_ueberschrieben(self):
+        # Zwei Sessions auf einer Datei: Die andere ersetzt sie, während dieser Befehl auf git wartet (der Stand wird
+        # nach dem Lesen der Datei abgefragt). Ohne Prüfung schriebe er seinen älteren Stand über ihren, und deren
+        # Urteil (auch „gekoppelt“, dessen Fehlen keine Warnung auslöst) wäre ohne Hinweis weg.
+        _, skript, _ = self.checkout()  # echter Checkout: stamp ohne --stand braucht einen ermittelbaren Stand
+        self.add_mit(self.A, rolle="Impl T1")
+        basis = self.text()
+        fremd = basis.replace("Impl T1", "Impl T1 (andere Session)")
+        quelle = os.path.join(self.d, "fremd.md")
+        with open(quelle, "w", encoding="utf-8") as f:
+            f.write(fremd)
+        env = self.fake_git(f'cp "{quelle}" "{self.datei}.neu" && mv "{self.datei}.neu" "{self.datei}"')
+        for befehl in (["add", self.datei, "--rolle", "Impl T2", "--typ", "sonnet-xhigh", "--tokens", "1",
+                        "--zeit", "2026-10-24 10:00"],
+                       ["stamp", self.datei, "--ersetzen"]):
+            with self.subTest(befehl=befehl[0]):
+                with open(self.datei, "w", encoding="utf-8") as f:
+                    f.write(basis)
+                r = lauf(*befehl, env_extra=env, skript=skript)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("anderen Prozess", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(self.text(), fremd)
+                self.assertEqual([n for n in os.listdir(self.d) if n.startswith(".agent-stats-")], [])  # kein Rest
 
     def test_gleicher_stand_mit_und_ohne_uhrzeit_ist_kein_wechsel(self):  # R2-2
         alt = "generalskills@aaaaaaa (2026-10-24, main)"
@@ -867,6 +892,25 @@ class Import(Basis):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.zeilen()[1][11], "0/1/0")
+
+    def test_import_ueberschreibt_parallel_geaenderte_datei_nicht(self):
+        # Wie bei add: Der Skill-Stand wird nach dem Lesen der Datei abgefragt, dort ersetzt die andere Session sie.
+        self.agent("a1", "TF1 Impl T1")
+        self.importiere()
+        basis = lies(self.datei)
+        fremd = basis.replace("Impl T1", "Impl T1 (andere Session)")
+        quelle = os.path.join(self.d, "fremd.md")
+        with open(quelle, "w", encoding="utf-8") as f:
+            f.write(fremd)
+        self.agent("a2", "TF1 Impl T2")
+        env = self.fake_git(f'cp "{quelle}" "{self.datei}.neu" && mv "{self.datei}.neu" "{self.datei}"')
+        r = lauf("import", self.datei, "s1", home=self.home, env_extra=env)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("anderen Prozess", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(lies(self.datei), fremd)
+        r = self.importiere()  # ohne die Störung geht derselbe Import durch und trägt den zweiten Agenten ein
+        self.assertEqual(len(self.zeilen()), 2, r.stdout)
 
     def test_alte_datei_import_zweimal(self):
         # Zusage TF1-D5: Eine Datei mit 16 Spalten wird beim Import angehoben, ohne dass die Tabelle sich

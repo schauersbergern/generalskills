@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Agent-Statistik: Zeilen eintragen, auswerten, Thread-Tokens aus Transkripten holen.
 
-Format und Spalten: Skill auto-feature, Abschnitt „Agent-Statistik“. Nur Standardbibliothek.
+Format und Spalten: Skill auto-feature, Abschnitt „Agent-Statistik“. Nur Standardbibliothek. Schreibende Befehle
+(add, import, bewerte, stamp, summarize --write) schreiben nicht über eine Datei, die ein anderer Prozess seit dem
+Lesen geändert hat (Abbruch mit Meldung, Befehl wiederholen); Skripte aus der Zeit davor prüfen das nicht.
 
   agent-stats.py add <datei> --rolle "Review R1 Korrektheit" --typ opus-xhigh --tokens 254691 \
       --dauer 500731 --tool-uses 57 [--tf 171] [--bwk 0/1/3] [--angenommen 2] \
@@ -100,7 +102,31 @@ def zahl(text):
     return int(t) if t.isdigit() else None
 
 
-def schreibe(pfad, zeilen):
+def stempel(pfad):
+    """Identität der Datei (Inode, Änderungszeit in ns, Größe); None, wenn es sie nicht gibt. `schreibe` ersetzt die
+    Datei jedes Mal durch eine neue (neuer Inode), also fällt jede Änderung durch einen anderen Prozess auf."""
+    try:
+        s = os.stat(pfad)
+    except FileNotFoundError:
+        return None
+    return s.st_ino, s.st_mtime_ns, s.st_size
+
+
+def lies_datei(pfad):
+    """(Zeilen, Stempel) der Datei, ohne Datei ([], None). Der Stempel wird vor dem Lesen genommen: eine Änderung
+    zwischen beiden Schritten fällt beim Schreiben auf, die umgekehrte Reihenfolge ließe sie durch."""
+    vorher = stempel(pfad)
+    if vorher is None:
+        return [], None
+    with open(pfad, encoding="utf-8") as f:
+        return f.read().splitlines(), vorher
+
+
+def schreibe(pfad, zeilen, vorher):
+    """Schreibt die Datei neu, aber nur, wenn sie noch so ist wie beim Lesen (`vorher` = Stempel aus lies_datei).
+    Hat ein anderer Prozess sie seither geändert, endet der Befehl ohne zu schreiben: Zwei Sessions auf einer Datei
+    überschrieben sich sonst gegenseitig ohne Hinweis. Die Prüfung liegt unmittelbar vor dem Ersetzen; ganz
+    ausschließen kann das Fenster dazwischen nur eine Sperre, und ältere Skripte prüfen nicht."""
     # Über eine Temp-Datei, damit ein Abbruch keine gekürzte Datei hinterlässt.
     ordner = os.path.dirname(pfad) or "."
     os.makedirs(ordner, exist_ok=True)
@@ -110,6 +136,9 @@ def schreibe(pfad, zeilen):
             f.write("\n".join(zeilen).rstrip() + "\n")
         if os.path.exists(pfad):
             os.chmod(tmp, stat.S_IMODE(os.stat(pfad).st_mode))
+        if stempel(pfad) != vorher:
+            sys.exit(f"{pfad}: wurde während des Befehls von einem anderen Prozess geändert, nichts geschrieben. "
+                     "Befehl wiederholen.")
         os.replace(tmp, pfad)
     except BaseException:
         os.unlink(tmp)
@@ -284,7 +313,7 @@ def stand_einfuegen(zeilen, text):
 
 def cmd_add(a):
     pfad = os.path.expanduser(a.datei)
-    zeilen = open(pfad, encoding="utf-8").read().splitlines() if os.path.exists(pfad) else []
+    zeilen, vorher = lies_datei(pfad)
     hebe_an(zeilen)  # nur im Speicher; geschrieben wird erst am Ende, ein Abbruch lässt die Datei, wie sie ist
     daten = [(i, zellen(z)) for i, z in enumerate(zeilen) if ist_datenzeile(z)]
 
@@ -344,7 +373,7 @@ def cmd_add(a):
         # Stand, auch „unbekannt“, damit die Zeile nicht unter dem vorigen Stand zählt.
         stand_einfuegen(zeilen, f"- Skills ab #{nr}: {jetzt}")
         print(f"Skill-Stand ab #{nr}: {jetzt}", file=sys.stderr)
-    schreibe(pfad, zeilen)
+    schreibe(pfad, zeilen, vorher)
     print(f"#{nr} eingetragen: {rolle} · {a.typ} · Δ {delta}")
 
 
@@ -448,7 +477,7 @@ def cmd_summarize(a):
     if not a.write:
         print("\n".join(tabelle))
         return
-    text = open(pfad, encoding="utf-8").read().splitlines()
+    text, vorher = lies_datei(pfad)
     # Nur den eigenen, markierten Block ersetzen; fremder Text und Datenzeilen bleiben stehen.
     block = [MARKE, *tabelle, MARKE_ENDE]
     starts = [i for i, z in enumerate(text) if z.strip() == MARKE]
@@ -462,7 +491,7 @@ def cmd_summarize(a):
         sys.exit(f"Marker der Auswertung unvollständig oder doppelt (Start in Zeile "
                  f"{', '.join(str(i + 1) for i in starts) or '–'}, Ende in Zeile "
                  f"{', '.join(str(i + 1) for i in enden) or '–'}). Bitte von Hand reparieren.")
-    schreibe(pfad, text)
+    schreibe(pfad, text, vorher)
     print(f"Auswertung geschrieben: {pfad}")
 
 
@@ -673,7 +702,7 @@ def cmd_stamp(a):
     pfad = os.path.expanduser(a.datei)
     if not os.path.isfile(pfad):
         sys.exit(f"{pfad}: keine Datei.")
-    zeilen = open(pfad, encoding="utf-8").read().splitlines()
+    zeilen, vorher = lies_datei(pfad)
     stand = a.stand or skills_stand()
     if not stand:
         sys.exit("Skill-Stand unbekannt: --stand angeben.")
@@ -684,7 +713,7 @@ def cmd_stamp(a):
     for i in reversed(vorhanden):
         del zeilen[i]
     stand_einfuegen(zeilen, text)
-    schreibe(pfad, zeilen)
+    schreibe(pfad, zeilen, vorher)
     print(f"{pfad}: {text}")
 
 
@@ -892,7 +921,7 @@ def cmd_import(a):
     ordner = os.path.join(os.path.splitext(max(dateien, key=os.path.getsize))[0], "subagents")
 
     pfad = os.path.expanduser(a.datei)
-    zeilen = open(pfad, encoding="utf-8").read().splitlines() if os.path.exists(pfad) else []
+    zeilen, vorher = lies_datei(pfad)
     hebe_an(zeilen)  # nur im Speicher: bei „Nichts Neues zu importieren“ bleibt die Datei, wie sie ist
     _, bekannt = lies_marke(zeilen)
     nur_tf = {tf_norm(t) for t in a.tf}
@@ -991,7 +1020,7 @@ def cmd_import(a):
         zeilen += ["", f"<!-- agent-stats:importiert {text} -->"]
     else:
         zeilen[marke] = f"<!-- agent-stats:importiert {text} -->"
-    schreibe(pfad, zeilen)
+    schreibe(pfad, zeilen, vorher)
 
 
 # ---------- bewerte ----------
@@ -1003,7 +1032,7 @@ BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppel
 def cmd_bewerte(a):
     """Urteilsspalten mehrerer Zeilen in einem Aufruf; erst alles prüfen, dann schreiben."""
     pfad = os.path.expanduser(a.datei)
-    zeilen = open(pfad, encoding="utf-8").read().splitlines()
+    zeilen, vorher = lies_datei(pfad)
     hebe_an(zeilen)  # nur im Speicher; geschrieben wird erst nach der Prüfung aller Eingabezeilen
     eintraege = []
     for n, roh in enumerate(sys.stdin, 1):
@@ -1046,7 +1075,7 @@ def cmd_bewerte(a):
             if feld in e:
                 c[spalte] = str(e[feld])
         zeilen[i] = zeile_md(c)
-    schreibe(pfad, zeilen)
+    schreibe(pfad, zeilen, vorher)
     print(f"{len(eintraege)} Zeilen bewertet.")
 
 
