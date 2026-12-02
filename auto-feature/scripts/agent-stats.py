@@ -1121,8 +1121,12 @@ def gh_aufruf(args, timeout, token=None):
     except OSError as e:
         raise GhFehler(f"gh nicht ausführbar ({programm}): {e.strerror or e}") from None
     if r.returncode != 0:
-        # Der Grund steht oft erst in Zeile 2: alle Zeilen, einzeilig, gekürzt.
-        grund = " ".join(r.stderr.split())[:300] or "ohne Meldung"
+        # Der Grund steht oft erst in Zeile 2: alle Zeilen, einzeilig, gekürzt. Ein Token, das gh selbst
+        # ausgäbe, wird vorher geschwärzt (nach dem Kürzen könnte ein Rest davon stehen bleiben).
+        grund = " ".join(r.stderr.split())
+        if token:
+            grund = grund.replace(token, "***")
+        grund = grund[:300] or "ohne Meldung"
         raise GhFehler(f"gh {' '.join(args[:2])} endete mit Exit {r.returncode}: {grund}")
     return r.stdout
 

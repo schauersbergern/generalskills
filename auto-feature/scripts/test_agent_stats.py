@@ -1546,8 +1546,8 @@ class TestsImDiff(Basis):
         zwei = ("--owner", "beispiel-a:konto-a", "--owner", "beispiel-b:konto-b")
         log = os.path.join(self.d, "gh.log")
         # Die Suche des zweiten Owners scheitert, nachdem der erste samt Token gelesen ist: der Grund steht erst
-        # in Zeile 2 von gh-stderr und der Rest ist lang.
-        lang = "gh: Suche fehlgeschlagen\nHTTP 422: Validation Failed\n" + "x" * 500
+        # in Zeile 2 von gh-stderr, der Rest ist lang, und gh gibt in Zeile 1 selbst das Token aus (nie in einer Meldung).
+        lang = f"gh: Suche mit {TOKEN_B} fehlgeschlagen\nHTTP 422: Validation Failed\n" + "x" * 500
         daten = {"konten": konten, "fehler": {"beispiel-b": lang},
                  "owner": {"beispiel-a": gut, "beispiel-b": {"konto": "konto-b", "treffer": []}}}
         r = self.tid(*zwei, daten=daten)
