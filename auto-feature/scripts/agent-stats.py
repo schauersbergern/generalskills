@@ -369,12 +369,15 @@ def cmd_add(a):
         zeilen += ["## Agenten", "", zeile_md(SPALTEN), zeile_md(["---"] * len(SPALTEN)), neu]
     bisher = staende(zeilen)
     jetzt = stand or "unbekannt"
+    wechsel = None
     if (bisher and stand_kern(bisher[-1][1]) != stand_kern(jetzt)) or (not bisher and stand):
         # Wechsel mitten im Lauf (oder Datei aus der Zeit vor dem Stempel): ab dieser Zeile gilt der neue
         # Stand, auch „unbekannt“, damit die Zeile nicht unter dem vorigen Stand zählt.
         stand_einfuegen(zeilen, f"- Skills ab #{nr}: {jetzt}")
-        print(f"Skill-Stand ab #{nr}: {jetzt}", file=sys.stderr)
+        wechsel = f"Skill-Stand ab #{nr}: {jetzt}"
     schreibe(pfad, zeilen, vorher)
+    if wechsel:  # erst nach dem Schreiben: bei Abbruch (Datei parallel geändert) wäre die Meldung falsch
+        print(wechsel, file=sys.stderr)
     print(f"#{nr} eingetragen: {rolle} · {a.typ} · Δ {delta}")
 
 
@@ -980,6 +983,7 @@ def cmd_import(a):
         return
 
     ids = dict(bekannt)
+    meldungen = []  # erst nach dem Schreiben ausgeben: bei Abbruch (Datei parallel geändert) wären sie falsch
     for aid, groesse, zeile, werte in geaendert:
         c = zellen(zeilen[zeile])[:len(SPALTEN)]
         # Neu aus dem Transkript: Zeit, Werte, Fortsetzungen; Urteilsspalten (auch „gekoppelt“) und Rolle bleiben stehen.
@@ -989,7 +993,7 @@ def cmd_import(a):
             c[15] = werte[14]
         zeilen[zeile] = zeile_md(c)
         ids[aid] = (int(c[0]), groesse)
-        print(f"#{c[0]} aktualisiert: {c[2]} {c[3]} · {c[4]} · {c[7]} tokens")
+        meldungen.append(f"#{c[0]} aktualisiert: {c[2]} {c[3]} · {c[4]} · {c[7]} tokens")
 
     daten = [zellen(z) for z in zeilen if ist_datenzeile(z)]
     # Auch Nummern aus dem Marker zählen: eine von Hand gelöschte letzte Zeile wird nicht neu vergeben.
@@ -1014,7 +1018,7 @@ def cmd_import(a):
             stand_einfuegen(zeilen, f"- Skills ab #{nr + 1}: {jetzt}")
         for i, (aid, groesse, werte) in enumerate(neu):
             ids[aid] = (nr + i + 1, groesse)
-            print(f"#{nr + i + 1} {werte[1]} {werte[2]} · {werte[3]} · {werte[6]} tokens · {werte[14]}")
+            meldungen.append(f"#{nr + i + 1} {werte[1]} {werte[2]} · {werte[3]} · {werte[6]} tokens · {werte[14]}")
     text = " ".join(f"{aid}:{v[0]}:{v[1]}" if v else aid for aid, v in sorted(ids.items()))
     marke = next((i for i, z in enumerate(zeilen) if IMPORTIERT.match(z.strip())), None)
     if marke is None:
@@ -1022,6 +1026,7 @@ def cmd_import(a):
     else:
         zeilen[marke] = f"<!-- agent-stats:importiert {text} -->"
     schreibe(pfad, zeilen, vorher)
+    print("\n".join(meldungen))
 
 
 # ---------- bewerte ----------

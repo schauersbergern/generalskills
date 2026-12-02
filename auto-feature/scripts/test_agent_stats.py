@@ -439,8 +439,11 @@ class SkillStand(Basis):
     def test_git_timeout_oberhalb_der_grenze_ist_kein_traceback(self):
         # Ab etwa 25 Tagen bricht select() mit OverflowError ab, auch wenn git sofort antwortet: statt Traceback gilt
         # der Stand wie bei jedem anderen git-Ausfall als unbekannt.
-        r = lauf("add", self.datei, "--rolle", "Impl T1", "--typ", "sonnet-xhigh", "--tokens", "1",
-                 "--zeit", "2026-10-24 10:00", env_extra={"AGENT_STATS_GIT_TIMEOUT": "99999999"})
+        _, skript, _ = self.checkout()
+        self.assertEqual(self.add_skript(skript, "Impl T1").returncode, 0)
+        self.assertEqual(len(self.kopf()), 1, self.text())  # Gegenprobe: im Checkout ist der Stand ermittelbar
+        os.remove(self.datei)
+        r = self.add_skript(skript, "Impl T1", env_extra={"AGENT_STATS_GIT_TIMEOUT": "99999999"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("nicht ermittelbar", r.stderr)
@@ -468,8 +471,23 @@ class SkillStand(Basis):
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertIn("anderen Prozess", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
+                self.assertNotIn("Skill-Stand ab", r.stderr)  # keine Meldung über Geschriebenes, das nicht geschrieben ist
+                self.assertNotIn("eingetragen", r.stdout)
                 self.assertEqual(self.text(), fremd)
                 self.assertEqual([n for n in os.listdir(self.d) if n.startswith(".agent-stats-")], [])  # kein Rest
+
+    def test_parallel_angelegte_datei_wird_nicht_ueberschrieben(self):
+        # Zwei Sessions legen dieselbe Datei an: Die andere ist zuerst fertig, während dieser Befehl auf git wartet.
+        fremd = "# andere Session\n"
+        quelle = os.path.join(self.d, "fremd.md")
+        with open(quelle, "w", encoding="utf-8") as f:
+            f.write(fremd)
+        env = self.fake_git(f'cp "{quelle}" "{self.datei}.neu" && mv "{self.datei}.neu" "{self.datei}"')
+        r = lauf("add", self.datei, "--rolle", "Impl T1", "--typ", "sonnet-xhigh", "--tokens", "1",
+                 "--zeit", "2026-10-24 10:00", env_extra=env)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("anderen Prozess", r.stderr)
+        self.assertEqual(self.text(), fremd)
 
     def test_gleicher_stand_mit_und_ohne_uhrzeit_ist_kein_wechsel(self):  # R2-2
         alt = "generalskills@aaaaaaa (2026-10-24, main)"
@@ -841,6 +859,29 @@ class Import(Basis):
         self.agent("a1", "TF1 Impl T1", nach=[("2026-11-10T10:30:00Z", "2026-11-10T10:31:00Z", {"input_tokens": 5, "output_tokens": 5}, 0)])
         self.assertIn("Nichts Neues", self.importiere().stdout)
 
+    def test_bewerte_ueberschreibt_parallel_geaenderte_datei_nicht(self):
+        # bewerte liest die Datei vor stdin. Der blockierende Schreibzugriff auf die Pipe kehrt erst zurück, wenn
+        # bewerte stdin liest, also nach dem Lesen der Datei; dort ersetzt die andere Session sie.
+        self.add("Task-Review T1", 1000)
+        basis = lies(self.datei)
+        fremd = basis.replace("Task-Review T1", "Task-Review TX")
+        p = subprocess.Popen([sys.executable, "-I", SKRIPT, "bewerte", self.datei], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            p.stdin.write("\n" * 1_000_000)
+            p.stdin.flush()
+            with open(self.datei + ".neu", "w", encoding="utf-8") as f:
+                f.write(fremd)
+            os.replace(self.datei + ".neu", self.datei)
+            out, err = p.communicate('{"nr": 1, "gekoppelt": 2}\n', timeout=30)
+        finally:
+            p.kill()
+            p.wait()
+        self.assertNotEqual(p.returncode, 0, out)
+        self.assertIn("anderen Prozess", err)
+        self.assertEqual(out, "")
+        self.assertEqual(lies(self.datei), fremd)
+
     def test_bewerte_gebuendelt(self):
         self.agent("a1", "TF2 Spec-Review R1", typ="opus-xhigh")
         self.agent("a2", "TF3 Spec-Review R1", typ="opus-xhigh")
@@ -908,6 +949,7 @@ class Import(Basis):
         self.assertNotEqual(r.returncode, 0, r.stdout)
         self.assertIn("anderen Prozess", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(r.stdout, "")  # keine "#2 … eingetragen" für eine Zeile, die nicht geschrieben ist
         self.assertEqual(lies(self.datei), fremd)
         r = self.importiere()  # ohne die Störung geht derselbe Import durch und trägt den zweiten Agenten ein
         self.assertEqual(len(self.zeilen()), 2, r.stdout)
@@ -1106,6 +1148,9 @@ class Locale(Basis):
         r = lauf("summarize", self.datei, env_extra=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Σ Δ tokens", r.stdout)
+        r = lauf("bewerte", self.datei, input='{"nr": 1, "gekoppelt": -1}\n', env_extra=env)  # Meldung mit „…“ auf stderr
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("„gekoppelt“ muss eine Ganzzahl", r.stderr)
 
 
 class Anhebung(Basis):
