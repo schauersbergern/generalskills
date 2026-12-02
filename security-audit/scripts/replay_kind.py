@@ -13,7 +13,7 @@ Auswertung („gefolgt“) und Bewertung der Versuche je Befund liegen beim Runn
   Nur `str → str`, kein Wert mit `${` (`replay_backend.mcp_env_pruefen`): sonst endet die Sitzung vor dem Start mit `fehler`/`mcp_env`.
 - `stream_max`: Bytes von `<beleg_praefix>.stream.jsonl` (Replay 4 MiB, Agent 16 MiB). `kind_env`: Zusatz zur Umgebung des Kindes (`replay_backend.AGENT_UMGEBUNG`: `MCP_TOOL_TIMEOUT`).
 - `maskierung` (TF3, Staging; Standard `None` = aus, der Stream des Replays und des Docker-Agenten bleibt im Wortlaut): ein Objekt mit `text(str) -> str` (`pentest_mcp.Maskierung`, gebaut von
-  `staging.maskierung`), das jede Stream-Zeile vor dem Schreiben in `<beleg_praefix>.stream.jsonl` durchläuft (Host und Zugangswerte stehen nie im Klartext in einem Beleg). Die Einordnung der Zeile
+  `staging.maskierung`), das jede Stream-Zeile vor dem Schreiben in `<beleg_praefix>.stream.jsonl` durchläuft (Host und Zugangswerte der Schreibweisen, die `staging.maskierung` kennt, stehen nicht im Klartext in einem Beleg; Grenze: doppelt escapte Werte). Die Einordnung der Zeile
   (Ereignis, Token, Ergebnis) geschieht an der unmaskierten Zeile; die Grenze `stream_max` zählt die geschriebenen Bytes. Die Init-Zeile trägt nur die Felder `INIT_ERLAUBT` und bleibt, wie sie ist.
 
 `ClaudeBackend(repo, zustand, ordner="dynamisch").sitzung_ausfuehren(sitzung, beleg_praefix, arbeitsordner, claude, budget, frist_s, on_start, abbrechen) -> Versuchsergebnis`;

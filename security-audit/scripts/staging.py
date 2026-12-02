@@ -21,8 +21,8 @@ API (Eingaben: `methode` und `pfad` als `str`, `header` als Liste aus `(Name, We
   Host steht nie in der Ausgabe).
 - `takt_abwarten(eintrag, frist_s=TAKT_FRIST) -> None | Ablehnung`: Takt je Host, prozess- und laufübergreifend (Spec § 4.8 Nr. 9, § 4.9 Nr. 10). Sperrdatei `<tempfile.gettempdir()>/security-audit-staging-<sha256(host)[:16]>.takt`
   (der Host steht nie im Namen; `O_NOFOLLOW`, normale Datei, Besitzer = aktueller User, sonst Ablehnung; Rechte 0600), `flock` exklusiv mit Frist `frist_s` (Standard 30 s, danach `Ablehnung(TEXT_TAKT)`), darunter `TAKT_SCHLAF`
-  (0,5 s, gemessen mit `time.monotonic()` im sperrenden Prozess; kein Zeitstempel in der Datei, kein Zeitvergleich über Prozesse), dann Freigabe. Erst danach darf der Request starten: Request-Starts je Host liegen
-  mindestens 0,5 s auseinander (2 Requests/s). `None` heißt Takt erhalten. Auch die Staging-Probe (3c) ruft diese Funktion auf, bevor sie einen Request stellt.
+  (0,5 s, gemessen mit `time.monotonic()` im sperrenden Prozess; kein Zeitstempel in der Datei, kein Zeitvergleich über Prozesse), dann Freigabe. Erst danach darf der Request starten: Vergaben des Takts je Host liegen
+  mindestens 0,5 s auseinander (2 Requests/s im Mittel; der Container startet nach der Vergabe, die Requests selbst können wegen unterschiedlicher Startzeiten näher zusammenrücken). `None` heißt Takt erhalten. Auch die Staging-Probe (3c) ruft diese Funktion auf, bevor sie einen Request stellt.
 - `maskierung(ziel, zugaenge, weitere=()) -> pentest_mcp.Maskierung` (Task 4a): die gemeinsame Fabrik für MCP-Server (Antworten, Protokolle, Kandidatendatei) und Runner (Stream). `ziel` ist ein `ziele.Eintrag` oder das `ziel`-Objekt
   des MCP-Auftrags (`host`), `zugaenge` die Liste `{name, header_name, header_wert}`, `weitere` zusätzliche Paare `(Name, Wert)` (die `--env`-Werte der Rolle; sie haben Vorrang bei gleicher Schreibweise). Paare: `ZIEL` für den
   Host (ohne Beachtung der Groß-/Kleinschreibung, Ersatz `<ENV:ZIEL>`), `ZUGANG_1` … je Zugang in der Reihenfolge der Liste (Ersatz `<ZUGANG:name>`, auch für den Teil nach dem letzten Leerzeichen des Werts: `Bearer <token>`).
@@ -42,7 +42,7 @@ in allen `_lesarten`). Host = Authority ohne Benutzerangabe, Port, Klammern und 
   `metadata`), IPv4 in jeder Schreibweise (Dezimal ab 2^24), IPv6, ein FQDN (außer mit Dateiendung);
 - (e) er nur aus E-Mail-Adressen besteht (Liste mit `,`/`;`, `Name <a@b>`), außer `@example.invalid`.
 Keine Treffer: Pfadsegmente und Dateinamen im Pfad, Zahlen, Dezimalzahlen und Datumsangaben (`0.99`, `01.12.2026`, `version=10.0.1`), Zeitstempel (`2026-12-01T10:30`), `sort=created.desc`, `john.doe`, der Platzhalter
-vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung (auch zu tief verschachteltes JSON).
+vor dem Ersetzen (`<ZUGANG:a.b.de>`), `@` im Query. Robust: keine Zahlumwandlung ohne Längengrenze (Teile über 39 Zeichen sind keine IP); im JSON-Body zählen Zahlen als Text (`{"url": 2130706433}`; eine Ganzzahl über 4300 Ziffern lässt `json.loads` sonst scheitern und die Feldnamen gehen verloren) und bei einem doppelten Schlüssel jeder Wert; jede unerwartete Ausnahme in `anfrage_pruefen` ist eine Ablehnung (auch zu tief verschachteltes JSON).
 Grenzen (gehören in `dynamisch.md`): einstufige Namen in url-artigen Feldern (`proxy=redis`), Unicode-Punkte (`evil。com`), `url=0`, `;`-getrennte Query-Parameter, ein Query-Wert ohne `=`; ein nackter FQDN oder eine kurze/Dezimal-IP in einem Feld ohne Host-Namen, ein Ziel mitten in Fließtext, ein einstufiger Name mit Port (`id:123`) als Fehlalarm,
 `@` im Pfad (sperrt `/@vite/…`); die echte Grenze ist das fehlende interne Netz des Staging-Ziels.
 """
@@ -410,7 +410,7 @@ def _takt_pfad(host: str) -> str:
 
 def _takt_datei_oeffnen(host: str) -> int | None:
     """Öffnet die Takt-Datei (`O_NOFOLLOW`, `O_NONBLOCK`, Rechte 0600 beim Anlegen) und prüft sie am offenen Deskriptor: normale Datei (keine FIFO, kein Gerät) und Besitzer ist der aktuelle User (sonst `None`); abweichende Rechte der eigenen Datei
-    (anderer Modus, ungewöhnliche umask) werden auf 0600 gesetzt, damit die Takt-Datei den Takt nicht dauerhaft blockiert."""
+    (anderer Modus, ungewöhnliche umask) werden auf 0600 gesetzt (Härtung: andere Nutzer können die Datei nicht lesen; `flock` selbst braucht die Rechte nicht)."""
     try:
         fd = os.open(_takt_pfad(host), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0), 0o600)       # nur lesend (`flock` braucht kein Schreibrecht); `O_NONBLOCK`: `open` einer FIFO am Takt-Pfad blockiert sonst ohne Frist
     except OSError:

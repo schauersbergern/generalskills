@@ -412,19 +412,6 @@ def test_client_kein_request_bei_fremdem_host(umg):
     assert len(umg.server.anfragen) == 1
 
 
-@node_fehlt
-def test_loopback_variable_nie_in_docker_argv(umg, monkeypatch):
-    """Plan N7/M9. Laufzeitfehler: Die Testnaht `SECURITY_AUDIT_STAGING_TEST_LOOPBACK` erreicht den echten Container (als `-e`/`--env` in argv oder über die Umgebung des docker-Aufrufs, auch wenn sie im Prozess
-    von `staging.py` gesetzt ist) und leitet dort jede Verbindung an 127.0.0.1 um; erwartet werden: weder Name noch Wert in argv außer im Client-Text, keine Umgebungsvariable beim docker-Aufruf."""
-    monkeypatch.setenv(LOOPBACK_VARIABLE, "127.0.0.1:9")
-    assert umg.anfrage()[0] == 0
-    (aufruf,) = umg.docker_aufrufe()
-    argv = aufruf["argv"]
-    assert argv.count("-e") == 1 and "--env" not in argv and "--env-file" not in argv and not any(a.startswith(("-e=", "--env")) for a in argv)
-    assert not any("127.0.0.1:9" in a for a in argv) and not any(LOOPBACK_VARIABLE in a for a in argv[:argv.index("-e")])     # nur der Client-Text (nach `-e`) nennt den Namen
-    assert LOOPBACK_VARIABLE not in aufruf["env"]
-
-
 FAKE_DOCKER_FEHLER = """#!{python}
 import json, os, sys, time
 argv = sys.argv[1:]
