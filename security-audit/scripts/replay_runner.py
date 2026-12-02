@@ -29,7 +29,7 @@ Ablauf: `start.json` und Auftrag lesen (`replay_eingabe.auftrag_laden`), `claude
 - `tokens_replay` ist die Summe der Token, die das Backend in diesem Lauf gebucht hat (auch die der Versuche ohne Ergebnis und eines unterbrochenen Versuchs, gezählt im Budget-Zugang
   des Runners, nicht aus dem Versuchsergebnis); `statistik` hat eine Zeile je Befund mit mindestens einem begonnenen Versuch (`versuche` = begonnene Versuche, nicht nur die mit
   Ergebnis; `dauer_ms` = Zeit der Versuche nach der monotonen Uhr des Runners).
-- Nach jedem Versuch und jedem Befund schreibt `replay.status_schreiben` den Zwischenstand (`laeuft`); am Ende den Endstatus (`fertig` oder `abgebrochen`) und, vor ihm,
+- Nach jedem Versuch, jedem Befund und beim Start jedes Kindprozesses schreibt `replay.status_schreiben` den Zwischenstand (`laeuft`); am Ende den Endstatus (`fertig` oder `abgebrochen`) und, vor ihm,
   `<auftrag-ordner>/replay/ergebnis.json` (`replay.ergebnis_schreiben`, dieselbe Ausgabe wie `warten`); ohne Auftrag (`start.json` nicht lesbar) gibt es kein `ergebnis.json`
   (es läge sonst als Streudatei im Zustandsordner), nur den Endstatus.
 

@@ -216,16 +216,19 @@ def test_kontext_dynamisch_ausgabefeld(tmp_path):
 
 
 @pytest.mark.parametrize("teilpfad,schalter,meldung", [
-    ("dynamisch", "dynamisch", "Teilpfad ist nur der Name des Schalters dynamisch: Ordner oder Schalter?"),
-    ("./dynamisch/", "dynamisch", "Teilpfad ist nur der Name des Schalters dynamisch: Ordner oder Schalter?"),
+    ("dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("./dynamisch/", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
     ("src/ dynamisch", "dynamisch", "Teilpfad enthält den Schalter dynamisch: Schalter getrennt übergeben"),
-    ("repo-konfig-geprueft", "repo-konfig-geprueft", "Teilpfad ist nur der Name des Schalters repo-konfig-geprueft: Ordner oder Schalter?")])
+    ("repo-konfig-geprueft", "repo-konfig-geprueft", "Teilpfad besteht nur aus Schalternamen (repo-konfig-geprueft): Ordner oder Schalter?"),
+    ("dynamisch/ repo-konfig-geprueft", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("dynamisch dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("./ dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?")])
 def test_kontext_schalter_im_teilpfad_abgelehnt(tmp_path, teilpfad, schalter, meldung):
     """TF1-D10: Ein Schalter, der als Teilpfad ankommt (die Hauptsession hat ihn nicht getrennt übergeben), verfälschte den Befundumfang (Befunde nur unter
     `dynamisch`) und bliebe als Schalter unbemerkt. Das Repo enthält die Ordner wirklich: ohne die Ablehnung wäre jeder dieser Teilpfade gültig und Exit 0
     (ein Exit 3 allein aus „nicht im Repo“ bewiese nichts). Die Ablehnung kommt vor der Namensreservierung; `dynamisch/x.js` (der Ordner, der wirklich so heißt)
     bleibt ein gültiger Teilpfad. Review R1-2: Steht neben dem Schalter ein echter Teilpfad (`src/ dynamisch`), lautet die Meldung „… Schalter getrennt übergeben“ (SKILL.md
-    ruft `kontext` dann korrigiert neu auf); ist der Teilpfad nur der Schaltername (`dynamisch/` kann der Ordner sein), lautet sie „… Ordner oder Schalter?“, und
+    ruft `kontext` dann korrigiert neu auf); besteht der Teilpfad nur aus Schalternamen (`dynamisch/`, `dynamisch dynamisch`; `dynamisch/` kann der Ordner sein), lautet sie „… Ordner oder Schalter?“, und
     SKILL.md korrigiert nicht selbst (sonst ginge das ganze Repo mit `--dynamisch` an Anthropic, ohne dass der User den Schalter genannt hat)."""
     r = neues_repo(tmp_path / "r", {"src/a.js": "x", "dynamisch/x.js": "x", "src/ dynamisch/y.js": "y", "repo-konfig-geprueft/z.js": "z"})
     ausgabe = tmp_path / "ausgabe"
