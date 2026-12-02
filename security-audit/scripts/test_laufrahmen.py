@@ -128,3 +128,21 @@ def test_start_json_reserve_und_ziel_host(tmp_path):
             json.dump({"version": 1, **grund, feld: wert}, f)
         with pytest.raises(ValueError):
             rahmen.start_lesen(ordner)
+
+
+def test_warten_ohne_signal_bei_symlink_ordner(tmp_path, monkeypatch, capsys):
+    """Wie `prozess.stoppen_fuer` darf `warten` kein Signal über einen Symlink oder einen Ordner eines anderen Users senden: `O_NOFOLLOW` schützt nur die letzte Komponente von `kind.pid`.
+    Der Ordner `pentest` ist hier ein Symlink auf einen echten Ordner mit `runner.pid` und `kind.pid`. Erwartet: kein Aufruf von `prozess.beenden_wenn_eigen` (kein Prozess und
+    kein Signal im Test: der Aufruf wird abgefangen), Exit 4 wie sonst, und die stderr-Zeile ohne Werte."""
+    echt = tmp_path / "echt"
+    echt.mkdir(mode=0o700)
+    (echt / "runner.pid").write_text("{}")
+    (echt / "kind.pid").write_text("{}")
+    link = tmp_path / "pentest"
+    link.symlink_to(echt)
+    aufrufe = []
+    monkeypatch.setattr(prozess, "beenden_wenn_eigen", lambda *a, **k: aufrufe.append(a) or "beendet")
+
+    assert _pentest_rahmen().warten(str(link), 0) == 4
+    assert aufrufe == []
+    assert "Kindprozess des beendeten Runners ließ sich nicht beenden" in capsys.readouterr().err

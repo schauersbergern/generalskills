@@ -13,7 +13,7 @@ Aufruf (immer als einzelner einfacher Befehl): `python3 -I <skill>/scripts/repla
   hinterließ (`kind.pid`; lässt es sich nicht erkennen oder beenden: Exit 1 `intern`), prüft die Voraussetzungen (§ 4.4: `claude` nicht aus
   Repo oder Zustandsordner, `claude auth status`, Token-Budget) und startet den Runner losgelöst (`--intern-laufen`, eigene Session, stdin `/dev/null`, stdout und
   stderr in `runner.log`). Schreibt `runner.pid` vor der Rückkehr. Kehrt nach den Prüfungen zurück (die Anmeldeprüfung darf bis zu 30 s dauern), nie erst mit dem Ende des Replays; stdout `{"gestartet": true, "befunde": n}`.
-- `warten --lauf <id> [--sekunden N]`: berührt `herzschlag` und wartet höchstens N Sekunden (Standard und Obergrenze 540) auf einen Endstatus; wiederholbar.
+- `warten --lauf <id> [--sekunden N]`: berührt `herzschlag` und wartet höchstens N Sekunden (Standard und Obergrenze 540) auf einen Endstatus; wiederholbar. Ist der Runner ohne Endstatus verschwunden (Exit 4 `runner-abgebrochen`), beendet es vorher das Kind, das er hinterließ (`kind.pid`): ohne den Runner hätte es keine Frist mehr.
 - `stoppen --lauf <id>`: `prozess.stoppen_fuer` (Runner, dann dessen Kindgruppe); idempotent; stdout `{"gestoppt": "beendet" | "nichts"}`.
 - `--intern-laufen <lauf>` (kein Unterbefehl, nicht in SKILL.md): Einstieg des Runners; ruft `replay_runner.laufen(lauf) -> int` auf.
 
