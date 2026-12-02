@@ -1203,21 +1203,26 @@ class Anhebung(Basis):
         self.assertEqual(len([z for z in text.splitlines() if z.startswith("| # |")]), 1)
         self.assertLess(text.index("| 1 |"), text.index("## Threads"))
 
-    def test_gekoppelt_zelle_mit_hochgestellter_ziffer_stuerzt_nicht(self):
-        # „²“ ist für str.isdigit() eine Ziffer, int("²") wirft ValueError: summarize bräche mit Traceback ab.
-        self.add("Impl T1", 1000)
-        self.add("Impl T1", 2000)
+    def test_gekoppelt_zelle_zaehlt_nur_reine_ziffern(self):
+        # Von Hand eingetragene Zellen zählen nur, wenn sie ganz aus den Ziffern 0–9 bestehen. „²“ ist für
+        # str.isdigit() eine Ziffer, int("²") wirft ValueError (summarize bräche mit Traceback ab); „2,5“ und
+        # „3 offen“ zählten bei einem bloßen Präfix-Treffer als 2 und 3 und verfälschten die Summe ohne Hinweis.
+        zellen_ = ["²", "2,5", "3 offen", "4"]
+        for n in range(len(zellen_)):
+            self.add("Impl T1", 1000 * (n + 1))
         zeilen = lies(self.datei).splitlines()
         for i, z in enumerate(zeilen):
-            if z.startswith(("| 1 |", "| 2 |")):
-                zeilen[i] = z[:-len("| – |")] + ("| ² |" if z.startswith("| 1 |") else "| 3 |")
+            m = re.match(r"\| (\d) \|", z)
+            if m and z.endswith("| – |"):
+                zeilen[i] = z[:-len("| – |")] + f"| {zellen_[int(m.group(1)) - 1]} |"
         with open(self.datei, "w", encoding="utf-8") as f:
             f.write("\n".join(zeilen) + "\n")
         self.assertIn("| ² |", lies(self.datei))
         r = lauf("summarize", self.datei)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("| Impl | opus-xhigh | 2 |", r.stdout)
+        zeile = next(z for z in r.stdout.splitlines() if z.startswith("| Impl |"))
+        self.assertEqual([zell(zeile)[2], *zell(zeile)[9:]], ["4", "4", "4,00 (1 von 4)"])
 
 
 def zeile_add(datei, rolle, typ, tf="TF1", zeit="2026-12-02 10:00", *extra):
