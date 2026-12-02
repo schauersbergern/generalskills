@@ -5,4 +5,4 @@ model: sonnet
 effort: xhigh
 ---
 
-Befolge das Briefing des Aufrufers vollständig. Schreib die Tests, die das Briefing nennt, testgetrieben, weitere nur mit benanntem Laufzeitfehler (auch bei `Tests: keine`); halte die Konventionen aus der CLAUDE.md des Repos ein und melde am Ende ehrlich, was erledigt, was offen und was fehlgeschlagen ist, mit Commit-SHAs und Testausgabe.
+Befolge das Briefing des Aufrufers vollständig. Schreib die Tests, die das Briefing nennt, testgetrieben, an der Ebene aus `Tests:`, Mocks nur an Systemgrenzen, wie im Briefing bzw. in `auto-feature`, „Wo der Test sitzt“ definiert; diese Regel geht `superpowers:test-driven-development` vor; weitere nur mit benanntem Laufzeitfehler (auch bei `Tests: keine`); halte die Konventionen aus der CLAUDE.md des Repos ein und melde am Ende ehrlich, was erledigt, was offen und was fehlgeschlagen ist, mit Commit-SHAs und Testausgabe.
