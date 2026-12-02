@@ -155,6 +155,51 @@ TF2 ändert Prosa; es gibt keine Unit-Tests auf Skilltext (Feature-File, Teststr
 8. **Briefing alt = Stand `ac90e0f`:** zwischen `ac90e0f` und `origin/main` hat sich keine der betroffenen Dateien geändert (`git diff --stat` leer).
 9. **Spec parallel zu TF1:** Spec und Plan von TF2 entstehen, während TF1 läuft; vor der Umsetzung wird der TF2-Branch auf den letzten Stand von TF1 gestapelt (Spec/Plan sind eigene Dateien, keine Konflikte).
 
-## 11. Offene Review-Punkte
+## 11. Nachträge aus Spec-Review-H R1 (0/10/19)
+
+Diese Nachträge gehen den Abschnitten 3–10 vor, wo sie ihnen widersprechen.
+
+**N1 (W1) Skript dieses Laufs.** `~/.claude/skills/auto-feature` zeigt auf den Haupt-Checkout (`main`), dessen `bewerte` kennt `gekoppelt` nicht. Ab dem ersten Statistik-Eintrag dieses Laufs (TF1 nach dem PR) laufen **alle** Aufrufe von `import`, `bewerte`, `add`, `summarize` mit `/Users/nikolausschauersberger/Projects/skillz/nikskills/.claude/worktrees/testebenen-messung/auto-feature/scripts/agent-stats.py`. Kein Mischbetrieb: das alte Skript kürzt in `bewerte` auf 16 Spalten.
+
+**N2 (W2, W3, Klein) Druckprobe isoliert.** Ersetzt §4.5 (Briefing-Rahmen) und §9:
+- Der Rahmen enthält **keine** Zeile `gekoppelt: n` und keinen Befundnamen. Er sagt: alle Tests sind neu, es gibt keine Spec, kein Plan, keine weiteren Tests im Repo. Die Hauptsession leitet B/W/K und `gekoppelt` (= Zahl der als „gekoppelt“ gemeldeten Tests) aus den Urteilen ab.
+- Start per `claude -p` aus einem frischen Temp-Verzeichnis **ohne** git-Repo und ohne Werkzeuge: `cd "$d" && claude -p --model sonnet --effort high --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources "" --disable-slash-commands < briefing.txt`. Das Patch steht **inline** im Briefing; damit sind Worktree, `erwartet.md`, Spec, Feature-File und Commit-Texte unerreichbar. Prüfung: Ausgabe ohne Werkzeugaufruf. Eintrag per `add` (Rolle `Druckprobe alt|neu|neu W`, Typ `sonnet-high`, Tokens aus `--output-format json` `usage`, sonst „n/a“).
+- Das Rezept (Rahmen wörtlich, Extraktion der Regeltexte, Aufruf) steht in `erwartet.md`; `probe.patch` wird zusätzlich als Datei geliefert, damit sie sich anwenden und mit `vitest` prüfen lässt.
+
+**N3 (W4) Vierter Test (d), Negativkontrolle.** Die Probe bekommt Test (d): mockt eine erlaubte Systemgrenze (Uhr per `vi.useFakeTimers` oder dünner Uhr-Adapter) für einen dritten Fehler, erwartet „kein Befund“. Abweichung vom Default „drei Tests“: Ohne (d) bliebe das größte Betriebsrisiko der Regel, Fehlalarm bei erlaubten Mocks, ungeprüft. DoD TF2-D8 gilt sinngemäß erweitert: (d) wird nicht gemeldet.
+
+**N4 (W5) Systemgrenze und DB, ersetzt den Punkt „Systemgrenzen“ in §3:**
+> - **Systemgrenzen:** Gemockt werden darf, was nicht als Code im Repo liegt oder nicht deterministisch ist: LLM, fremde API, Mail, Zeit, Zufall, Dateisystem, Kindprozess, Browser-Speicher, auch über den dünnen eigenen Adapter, der genau diese Grenze kapselt und keine Fachlogik enthält. Eigenes Modul ist jeder andere Code des Repos, auch ein Repository- oder Service-Modul über der DB. Die DB selbst (Client, ORM) wird nur zur Fehlerinjektion gemockt (etwa ein simulierter P2034); ein DB-Mock sonst zählt wie der Mock eines eigenen Moduls.
+
+**N5 (W6) Bedingung für Merkmale 1 und 2, Weg ohne Neuschreiben.** Merkmale 1 und 2 lauten: „Er mockt ein eigenes Modul (oder die DB außerhalb der Fehlerinjektion), obwohl die Ebene den Fehler mit ihren Eingaben oder einem erlaubten Mock an einer Systemgrenze gezielt auslöst.“ / „Er prüft Aufrufzahl, -reihenfolge oder -argumente eines eigenen Moduls, obwohl die Ebene das Ergebnis lesen kann.“ Fehlerinjektion über ein eigenes Modul, wenn keine Eingabe der Ebene und keine Systemgrenze den Fehler auslöst, ist nicht gekoppelt. Der Befund nennt die konkrete Eingabe auf der Ebene, die den Fehler auslöst. Lässt sich ein gemeldeter Test nicht neu schreiben, lehnt der Fixer mit Beleg ab bzw. der Befund bleibt offen; gestrichen wird ein gekoppelter Test nie.
+
+**N6 (W7) Ausnahme über den Inhalt.** „Nie gekoppelt sind Tests, die Barriere oder Latch, `pg_locks`, einen simulierten Deadlock (P2034), einen Grenzwert gegen die echte DB oder eine fremde Org bzw. einen fremden Besitzer prüfen (Review-Focus-Klassen 1, 2, 4, 5).“ Ersetzt „Tests aus der Review-Focus-Checkliste“.
+
+**N7 (W8) Task-Review mit Ebene.** Ins Task-Review-Briefing kommt die Zeile `Tests:` des Tasks mit Ebene. Der Reviewer prüft gegen diese Ebene; weicht er ab, nennt er den Grund.
+
+**N8 (W9) Geschwister begrenzt.** „Geschwister“ (`fix-findings`) und „Klasse statt Instanz“ (Härtung) erfassen für „Test gekoppelt“ und „Test überflüssig“ nur neue oder inhaltlich geänderte Tests des PRs bzw. TF.
+
+**N9 (W10) Standardumfang an der Ebene.** `auto-feature/SKILL.md:78` bekommt: „… je Einheit mit Logik, an der Ebene aus ‚Wo der Test sitzt‘“. Ein Reviewer fordert nie zugleich „Test fehlt“ an der Hilfsfunktion und „Test überflüssig“.
+
+**N10 (Klein, angenommen):**
+- Zeilen: Trennung Durchsicht/Fix `:190`; Ausreden `:291-314`, die zwei Zeilen kommen nach „Im Zweifel lieber ein Test mehr“.
+- `:89` „außer einem, der einen `[Test]`-Punkt belegt“ bekommt dieselbe Dubletten-Ausnahme wie `:27`.
+- §7 korrigiert: `test_skill_text.py` prüft Skripte von `security-audit` und liest aus `pr-review-loop` nur die Kopfzeile; er läuft trotzdem bei jeder Änderung an `pr-review-loop`/`fix-findings`. Das `bewerte`-Beispiel mit `"gekoppelt": 0` läuft einmal gegen das TF1-Skript (Verifikation).
+- „Überflüssig“ gilt auch für den zweiten Test desselben Fehlers auf **gleicher** Ebene (bleibt: der mit `[Test]`-Beleg, sonst der aussagekräftigere). Kleine Erweiterung des Defaults, gleicher Grund wie bei tieferer Ebene.
+- „Gezielt“: mit Eingaben dieser Ebene **oder erlaubten Mocks an Systemgrenzen**, deterministisch, ohne Timing.
+- „Intern“: nicht Teil der Schnittstelle, die Aufrufer außerhalb des Moduls nutzen, auch wenn nur für Tests exportiert.
+- Probe: das zweite Modul ist Fachlogik (kein Logger/Mailer). `probe.patch` wird einmal mit installiertem `vitest` im Temp-Verzeichnis geprüft (Mutation Fehler 1 → (a) und (c) rot, Fehler 2 → nur (b), Fehler 3 → nur (d)); Ergebnis in `erwartet.md`. Scheitert die Installation (Netz), steht das dort.
+- `:130` Pflichtsatz: Neuschreiben eines gekoppelten Tests entfernt Aufrufzahl-Assertions zulässig; der Bericht nennt es.
+- `Druckprobe` gehört in `PRUEFROLLEN` (`agent-stats.py:298`): erledigt in TF1 (Spec TF1 nachgetragen). Druckprobe bekommt B/W/K und `gekoppelt` (gemeldete).
+- §5: `Repro` „–“; `Review R1 Korrektheit+Verträge` und `Korrektheit+Verträge-AF` mit Wert.
+- Ausnahme DB-Zustand: ausdrücklich auch, wenn ein DoD-Punkt den DB-Zustand nennt.
+- Effort: Der Probe-Task geht an `sonnet-xhigh` (Modul mit Verzweigungen); die Prosa-Tasks an `sonnet-high`.
+- Nach Umhängen oder Neuschreiben zieht der Schreibende die Zuordnung `TFn-Dm → …` im Bericht nach, die Hauptsession in Plan und PR-Body.
+- `agents/sonnet-xhigh.md` bekommt den Satz an seinen einzigen Absatz (es hat keinen Punkt „Umsetzung“).
+- `pr-review-loop`: `gekoppelt: n` auch im Ausgabe-Teil des Reviewer-Briefings (`:202-205`).
+
+**Abgelehnt:** „Abweichende (nicht nur engere) Teststrategie aus `CLAUDE.md` geht vor“: Das Feature-File nennt „engere Regeln“; eine abweichende Strategie bleibt durch den bestehenden Vorrang von `CLAUDE.md` (`auto-feature/SKILL.md:13`) für Befehle und Konventionen geregelt.
+
+## 12. Offene Review-Punkte
 
 (noch keine)
