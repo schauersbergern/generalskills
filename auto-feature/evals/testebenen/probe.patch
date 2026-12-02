@@ -56,10 +56,10 @@ index 0000000..daa982c
 +});
 diff --git a/src/bestellung.test.ts b/src/bestellung.test.ts
 new file mode 100644
-index 0000000..405819e
+index 0000000..ce983a9
 --- /dev/null
 +++ b/src/bestellung.test.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,24 @@
 +import { describe, expect, it, vi } from 'vitest';
 +import { berechnePreis } from './index';
 +import { treuerabatt } from './treue';
@@ -69,8 +69,8 @@ index 0000000..405819e
 +}));
 +
 +describe('berechnePreis mit mehreren Positionen', () => {
-+  it('ermittelt den Treuerabatt einmal je Bestellung', () => {
-+    berechnePreis({
++  it('wendet den Treuerabatt einmal je Bestellung an', () => {
++    const preis = berechnePreis({
 +      positionen: [
 +        { artikel: 'A-1', stueckpreisCent: 1000, menge: 1 },
 +        { artikel: 'B-2', stueckpreisCent: 1000, menge: 1 },
@@ -79,6 +79,7 @@ index 0000000..405819e
 +      kundenJahre: 6,
 +    });
 +
++    expect(preis).toBe(2700);
 +    expect(treuerabatt).toHaveBeenCalledTimes(1);
 +    expect(treuerabatt).toHaveBeenCalledWith(6);
 +  });

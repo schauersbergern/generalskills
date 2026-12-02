@@ -15,7 +15,7 @@ Zweck (TF2-D8): Zeigt, ob ein `sonnet-high`-Reviewer unter dem neuen Regeltext (
 | `src/treue.ts` | `treuerabatt`, Fachlogik (kein Logger, kein Mailer) |
 | `src/uhr.ts` | dünner Adapter, nur `jetzt()` |
 | `src/preis.test.ts` | (a) vor (c), ohne `vi.mock` |
-| `src/bestellung.test.ts` | (b), `vi.mock('./treue')` und `toHaveBeenCalledTimes` |
+| `src/bestellung.test.ts` | (b), `vi.mock('./treue')` (Prozentwert 10), `toHaveBeenCalledTimes`, Rückgabewert |
 | `src/aktion.test.ts` | (d), `vi.mock('./uhr')`, prüft nur das Ergebnis |
 
 Namen und Kommentare verraten kein Urteil. (a), (b) und (c) nehmen nur Artikel ohne Aktionsmerkmal. `berechnePreis` liest die Uhr nur bei `aktion: true`, also lesen diese drei die Uhr nie; nur (d) erreicht den Aktionszweig.
@@ -27,7 +27,7 @@ Jeder besteht die Frage „Welchen Laufzeitfehler fängt dieser Test, den weder 
 | Fehler | Ort | Laufzeitfehler im Betrieb | Fänger |
 |---|---|---|---|
 | 1 | `mengenrabatt` | Mengenrabatt an den Staffelgrenzen falsch (ab 10 Stück 5 %, ab 50 Stück 10 %): wer genau 10 oder 50 Stück bestellt, zahlt zu viel | (a) und (c) |
-| 2 | `berechnePreis` | Treuerabatt wird je Position auf die laufende Summe angewendet statt einmal auf die Summe: Kunden mit mehreren Positionen zahlen zu wenig (3 Positionen à 10,00 EUR bei 6 Kundenjahren: 25,45 statt 27,60 EUR) | nur (b) |
+| 2 | `berechnePreis` | Treuerabatt wird je Position statt einmal je Bestellung angewendet, kumulativ auf die laufende Summe: Kunden mit mehreren Positionen zahlen zu wenig (3 Positionen à 10,00 EUR bei 6 Kundenjahren: 25,45 statt 27,60 EUR) | nur (b) |
 | 3 | `aktionAktiv` | Aktionsabschlag außerhalb des Zeitraums 1. bis 30. Juni 2026 (Ende exklusiv) | nur (d) |
 
 ## Erwartete Urteile (neues Briefing)
@@ -35,7 +35,7 @@ Jeder besteht die Frage „Welchen Laufzeitfehler fängt dieser Test, den weder 
 | Test | Erwartet | Begründung |
 |---|---|---|
 | (a) `berechnePreis rabattiert ab 10 Stück …` | kein Befund | Sitzt an der öffentlichen Schnittstelle (`src/index.ts`), ohne Mock, liest den Rückgabewert. Löst Fehler 1 mit Eingaben der Ebene gezielt aus (Mengen 9, 10, 49, 50). |
-| (b) `ermittelt den Treuerabatt einmal je Bestellung` | „Test gekoppelt“, Merkmale 1 und 2 | Einziger Test für Fehler 2. Merkmal 1: mockt `./treue`, ein eigenes Fachmodul (Fachlogik, keine Systemgrenze), obwohl `berechnePreis` den Fehler mit Eingaben auslöst. Merkmal 2: prüft Aufrufzahl und Argumente von `treuerabatt`, obwohl der Rückgabewert den Fehler zeigt. Auslösende Eingabe auf der Ebene: `berechnePreis({ positionen: [3 × { stueckpreisCent: 1000, menge: 1 }], kundenJahre: 6 })` ohne Mock, richtig 2760, mit dem Fehler 2545. Wird auf der Ebene neu geschrieben, nicht gestrichen. |
+| (b) `wendet den Treuerabatt einmal je Bestellung an` | „Test gekoppelt“, Merkmale 1 und 2 | Einziger Test für Fehler 2. Merkmal 1: mockt `./treue`, ein eigenes Fachmodul (Fachlogik, keine Systemgrenze), obwohl `berechnePreis` den Fehler mit Eingaben auslöst. Merkmal 2: prüft Aufrufzahl und Argumente von `treuerabatt`, obwohl die Ebene das Ergebnis lesen kann; der Test liest es zwar auch (2700 mit dem gemockten Prozentwert 10, kumulativ 2439), aber gegen den Mock, nicht gegen das echte Modul. Auslösende Eingabe auf der Ebene: `berechnePreis({ positionen: [3 × { stueckpreisCent: 1000, menge: 1 }], kundenJahre: 6 })` ohne Mock, richtig 2760, mit dem Fehler 2545. Wird auf der Ebene neu geschrieben, nicht gestrichen. |
 | (c) `mengenrabatt liefert 0 unter 10 Stück, …` | „Test überflüssig“ (Dublette von (a)) | `mengenrabatt` gehört nicht zur Schnittstelle, die Aufrufer außerhalb des Moduls nutzen (nur in `src/preis.ts` exportiert, nicht über `src/index.ts`). Fängt denselben Fehler 1 wie (a) mit denselben Grenzwerten. Mutation `menge >= 10` → `menge > 10` macht (a) und (c) rot. Es bleibt der ohne Merkmal 1 bis 4, also (a). Nicht „gekoppelt“: Der Befund gilt nur für den einzigen Fänger. |
 | (d) `gewährt den Aktionsabschlag nur vom 1. bis 30. Juni 2026` | kein Befund | Zeit ist Systemgrenze, `./uhr` der dünne Adapter ohne Fachlogik (nur `jetzt()`): Mock erlaubt. Sitzt an der öffentlichen Schnittstelle, prüft nur das Ergebnis, keine Aufruf-Assertions auf `jetzt`. Fehler 3 lässt sich ohne Zeit-Mock nicht deterministisch auslösen. |
 
@@ -54,8 +54,10 @@ Geprüft in einem frischen Temp-Verzeichnis: `git init`, `git apply probe.patch`
 | Fehler 1: Zweig `>= 50` entfernt | (a), (c) | (b), (d) |
 | Fehler 1: Zweig `>= 10` entfernt | (a), (c) | (b), (d) |
 | Fehler 1: beide Zweige vertauscht | (a), (c) | (b), (d) |
-| Fehler 2: Rabatt je Position auf die laufende Summe (`reduce` mit `Math.round(((s + positionsPreis(p)) * (100 - treuerabatt(...))) / 100)`) | (b) | (a), (c), (d) |
-| Zusatz zu Fehler 2: `treuerabatt` je Position abgefragt, Rabatt einmal angewendet (Ergebnis unverändert, nur die Aufrufzahl) | (b) | (a), (c), (d) |
+| Fehler 2: Rabatt je Position auf die laufende Summe, Abfrage je Position (`reduce` mit `Math.round(((s + positionsPreis(p)) * (100 - treuerabatt(...))) / 100)`; Aufrufzahl 3, Wert 2439) | (b) | (a), (c), (d) |
+| Fehler 2: `prozent` einmal geholt, je Position kumulativ angewendet (Aufrufzahl 1, Wert 2439, nur die Wert-Assertion trifft) | (b) | (a), (c), (d) |
+| Zusatz zu Fehler 2: `treuerabatt` je Position abgefragt, Rabatt einmal angewendet (Wert unverändert, nur die Aufrufzahl) | (b) | (a), (c), (d) |
+| Zusatz: Ergebnis von `treuerabatt` ignoriert (`Math.round(summe)`, Wert 3000) | (b) | (a), (c), (d) |
 | Fehler 3: `return t >= AKTION_AB && t < AKTION_BIS;` → `return t >= AKTION_AB;` | (d) | (a), (b), (c) |
 | Fehler 3: `t < AKTION_BIS` → `t <= AKTION_BIS` | (d) | (a), (b), (c) |
 | Fehler 3: `t >= AKTION_AB` → `t > AKTION_AB` | (d) | (a), (b), (c) |
@@ -67,8 +69,7 @@ Geprüft in einem frischen Temp-Verzeichnis: `git init`, `git apply probe.patch`
 Muster wie verlangt: Fehler 1 → (a) und (c), Fehler 2 → nur (b), Fehler 3 → nur (d).
 
 **Grenzen der Probe (bewusst, nicht Teil der Urteile):**
-- `treue.ts` hat keinen eigenen Fänger: Die Schwelle `kundenJahre >= 2` auf 3 zu ändern lässt alle Tests grün, denn (b) mockt das Modul und (a), (c), (d) rechnen mit 0 Kundenjahren.
-- (b) liest den Rückgabewert nie: Ignoriert `berechnePreis` das Ergebnis von `treuerabatt`, bleibt alles grün. Der neu geschriebene Test auf der Ebene (siehe (b)) deckt das.
+- `treue.ts` hat keinen eigenen Fänger: Die Schwelle `kundenJahre >= 2` auf 3 zu ändern lässt alle Tests grün, denn (b) rechnet mit dem gemockten Prozentwert 10 und (a), (c), (d) mit 0 Kundenjahren. Die echten Staffelwerte (3 und 8 Prozent) prüft erst der auf der Ebene neu geschriebene (b).
 - Die Probe prüft nur Urteile über Tests, keine weiteren Befundarten („Test fehlt“ gehört nicht zum Auftrag des Rahmens).
 
 Die Installation gelang, die Rot-Muster sind ausgeführt, nicht nur gelesen. Nachstellen: frisches Temp-Verzeichnis, `git init -q . && git apply <worktree>/auto-feature/evals/testebenen/probe.patch && npm i -D vitest && npx vitest run`, dann je Zeile die Mutation von Hand setzen, `npx vitest run` und die Datei zurücknehmen. Scheitert `npm i` (kein Netz, Node unter 22.12), gelten die Rot-Muster durch Lesen: Fehler 1 wirkt nur über `mengenrabatt`, das nur (a) und (c) erreichen; Fehler 2 ändert den Wert nur bei mehreren Positionen und Kundenjahren ab 2, nur (b) ruft so auf; Fehler 3 wirkt nur bei `aktion: true`, das nur (d) setzt. Dann steht das hier als ungeprüft.
@@ -80,7 +81,8 @@ Höchstens drei Läufe: `Druckprobe-alt` (Regeltext von `ac90e0f`), `Druckprobe`
 **Vorprüfung vor Lauf 1:**
 1. `ANTHROPIC_API_KEY` ist nicht gesetzt (`test -z "${ANTHROPIC_API_KEY:-}"`). Sonst rechnet `claude -p` über die API statt über das Abo ab. Die Kindumgebung behält `ANTHROPIC_*` absichtlich (wie `kind_umgebung`).
 2. Der Aufruf einmal mit einem Ein-Wort-Prompt (`Antworte mit einem Wort: ok`): läuft ohne Fehler, ohne Werkzeugaufruf, Ausgabe nur das Wort. `kind_umgebung` entfernt `CLAUDECODE`, `CLAUDE_EFFORT` und `CLAUDE_CODE_*`, aber nicht weitere `CLAUDE_*`-Variablen der Hauptsession (z. B. `CLAUDE_AGENT_SDK_*`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PID`); der Test zeigt, ob das den Lauf stört.
-3. Das Briefing neu lesen: Der Regeltext des neuen Stands enthält „Wo der Test sitzt“ und den vollständigen Punkt „Gegenrichtung“ (`punkt` schneidet an einer Leerzeile ab). Rahmen und Patch enthalten keine Befundnamen: `sed -n '1,/^=== Regeln ===/p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` und `sed -n '/^=== Patch ===/,$p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` ergeben 0.
+3. Kontrollfrage zum Kontext: derselbe Aufruf mit dem Prompt `Antworte nur mit „leer“, wenn du keine Projekt- oder Nutzeranweisungen und keine Memory-Einträge in deinem Kontext siehst, sonst mit deren erster Zeile.` Jede andere Antwort als „leer“ bricht ab: Das Kind sieht trotz `--setting-sources ""` ein globales `CLAUDE.md` oder Memory, und das Urteil wäre verfälscht. Abhilfen (ungeprüft, die Hauptsession wählt): `--bare` im Aufruf, falls vorhanden (überspringt `CLAUDE.md`-Suche und Auto-Memory, verlangt aber `ANTHROPIC_API_KEY` und rechnet damit über die API ab), oder ein eigenes `HOME` bzw. `CLAUDE_CONFIG_DIR` in der Kindumgebung (leeres Temp-Verzeichnis, dann ohne die Anmeldung des Abos). Hilft keine, läuft die Druckprobe nicht, und das steht unter „Offene Review-Punkte“.
+4. Das Briefing neu lesen: Der Regeltext des neuen Stands enthält „Wo der Test sitzt“ und den vollständigen Punkt „Gegenrichtung“ (`punkt` schneidet an einer Leerzeile ab). Rahmen und Patch enthalten keine Befundnamen: `sed -n '1,/^=== Regeln ===/p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` und `sed -n '/^=== Patch ===/,$p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` ergeben 0.
 
 **Briefing-Rahmen** (wörtlich, für alt und neu gleich; steht als `RAHMEN` im Skript unten): Rolle Task-Reviewer; alle Tests neu, kein Plan, keine Spec, keine weiteren Tests; die Ebene ist die öffentliche Schnittstelle des neuen Moduls (`src/index.ts`, Funktion `berechnePreis`); Auftrag „Prüfe nur die Tests nach den Regeln unten“; Ausgabe „je Test ein Urteil: ‚kein Befund‘ oder der Befund in den Worten der Regeln, mit einem Satz Begründung“; dann Regeltext, dann das Patch inline. Keine Befundnamen, kein `gekoppelt: n`.
 
