@@ -912,6 +912,12 @@ class Import(Basis):
         r = self.importiere()  # ohne die Störung geht derselbe Import durch und trägt den zweiten Agenten ein
         self.assertEqual(len(self.zeilen()), 2, r.stdout)
 
+    def test_neue_datei_aus_import_hat_17_spalten(self):
+        self.agent("a1", "TF1 Impl T1")
+        self.importiere()
+        kopf, trenn, zeile = tabellen(lies(self.datei))[0]
+        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF17, 17, 17))
+
     def test_alte_datei_import_zweimal(self):
         # Zusage TF1-D5: Eine Datei mit 16 Spalten wird beim Import angehoben, ohne dass die Tabelle sich
         # teilt, ein Agent doppelt eingetragen oder das Urteil „gekoppelt“ beim Aktualisieren überschrieben wird.
@@ -1177,6 +1183,13 @@ class Anhebung(Basis):
                 r = lauf("bewerte", datei, input=json.dumps({"nr": nr, "gekoppelt": wert}, ensure_ascii=False))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.struktur(datei), angehoben(gek=(nr, erwartet) if erwartet != "–" else None))
+
+    def test_neue_datei_aus_add_hat_17_spalten(self):
+        # Sonst stünde über den 17-Zellen-Zeilen ein 16-Spalten-Kopf, bis ein späteres Schreiben ihn anhebt; eine
+        # gerenderte Tabelle blendet die überzählige Zelle aus, „gekoppelt“ wäre in der Ansicht nicht zu sehen.
+        self.add("Impl T1", 1000)
+        kopf, trenn, zeile = tabellen(lies(self.datei))[0]
+        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF17, 17, 17))
 
     def test_kopf_mit_eigener_17_spalte_bleibt_die_tabelle(self):
         # Ein von Hand um eine Spalte erweiterter Kopf (die ersten 16 Zellen Standard) erkennt agenten_ende wie
