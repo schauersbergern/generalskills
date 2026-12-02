@@ -16,9 +16,10 @@ Format und Spalten: Skill auto-feature, Abschnitt „Agent-Statistik“. Nur Sta
   agent-stats.py threads <local_…|cli-uuid|self> … [--subagents] [--md]
   agent-stats.py tests-im-diff --owner <owner>[:<konto>] [--owner …] [--stichtag YYYY-MM-DD]
 
-Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10); AGENT_STATS_REPOS (Ordner für
+Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10; gültig 0 < t <= 86400, sonst gilt git als
+nicht verfügbar); AGENT_STATS_REPOS (Ordner für
 summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH (gh-Programm für tests-im-diff, Standard gh);
-AGENT_STATS_GH_TIMEOUT (Sekunden je gh-Aufruf, Standard 120; gültig nur endlich und > 0, sonst Standard mit Hinweis).
+AGENT_STATS_GH_TIMEOUT (Sekunden je gh-Aufruf, Standard 120; gültig 0 < t <= 86400, sonst Standard mit Hinweis).
 
 tests-im-diff liest das Testverhältnis aus den Bodies der auto-feature-PRs (`gh search prs "Tests im Diff"` je
 Owner; mit :<konto> läuft die Suche mit dem Token aus `gh auth token --user <konto>`, nur für diesen Aufruf). Es
@@ -34,7 +35,6 @@ import argparse
 import datetime as dt
 import glob
 import json
-import math
 import os
 import re
 import stat
@@ -175,14 +175,30 @@ def hebe_an(zeilen):
 
 # ---------- Skill-Stand ----------
 
+# Obergrenze für Timeouts aus der Umgebung (Sekunden): darüber bricht subprocess mit OverflowError ab (select()
+# rechnet in Millisekunden und kennt nur etwa 25 Tage), auch wenn das Programm sofort antwortet.
+TIMEOUT_MAX = 86400.0
+
+
+def timeout_wert(roh):
+    """Sekunden als Zahl, wenn roh eine Zahl mit 0 < t <= TIMEOUT_MAX ist (nan und inf fallen heraus), sonst None."""
+    try:
+        t = float(roh)
+    except ValueError:
+        return None
+    return t if 0 < t <= TIMEOUT_MAX else None
+
+
 class GitAusfall(Exception):
     """git fehlt oder hängt: weitere Aufrufe lohnen nicht."""
 
 
 def git(ordner, *args):
     """Ausgabe des Aufrufs, None bei Exit != 0; wirft GitAusfall, wenn git fehlt oder hängt."""
+    timeout = timeout_wert(os.environ.get("AGENT_STATS_GIT_TIMEOUT", 10))
+    if timeout is None:
+        raise GitAusfall(f"AGENT_STATS_GIT_TIMEOUT ungültig (Zahl in Sekunden, größer 0 und höchstens {TIMEOUT_MAX:g})")
     try:
-        timeout = float(os.environ.get("AGENT_STATS_GIT_TIMEOUT", 10))
         r = subprocess.run(["git", "-C", ordner, *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         raise GitAusfall(str(e)) from e
@@ -1052,13 +1068,10 @@ def gh_timeout():
     roh = os.environ.get("AGENT_STATS_GH_TIMEOUT")
     if roh is None:
         return GH_TIMEOUT_STANDARD
-    try:
-        t = float(roh)
-    except ValueError:
-        t = None
-    if t is None or not math.isfinite(t) or t <= 0:
-        print(f"AGENT_STATS_GH_TIMEOUT={roh!r} ungültig (endliche Zahl > 0 in Sekunden erwartet): "
-              f"Standard {GH_TIMEOUT_STANDARD:g} s.", file=sys.stderr)
+    t = timeout_wert(roh)
+    if t is None:
+        print(f"AGENT_STATS_GH_TIMEOUT={roh!r} ungültig (Zahl in Sekunden, größer 0 und höchstens {TIMEOUT_MAX:g} "
+              f"erwartet): Standard {GH_TIMEOUT_STANDARD:g} s.", file=sys.stderr)
         return GH_TIMEOUT_STANDARD
     return t
 

@@ -436,6 +436,16 @@ class SkillStand(Basis):
                 self.assertEqual(len(gerufen), aufrufe, gerufen)  # der hängende Aufruf war der letzte
                 self.assertIn(befehl, gerufen[-1])
 
+    def test_git_timeout_oberhalb_der_grenze_ist_kein_traceback(self):
+        # Ab etwa 25 Tagen bricht select() mit OverflowError ab, auch wenn git sofort antwortet: statt Traceback gilt
+        # der Stand wie bei jedem anderen git-Ausfall als unbekannt.
+        r = lauf("add", self.datei, "--rolle", "Impl T1", "--typ", "sonnet-xhigh", "--tokens", "1",
+                 "--zeit", "2026-10-24 10:00", env_extra={"AGENT_STATS_GIT_TIMEOUT": "99999999"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("nicht ermittelbar", r.stderr)
+        self.assertEqual(self.kopf(), [], self.text())
+
     def test_gleicher_stand_mit_und_ohne_uhrzeit_ist_kein_wechsel(self):  # R2-2
         alt = "generalskills@aaaaaaa (2026-10-24, main)"
         neu = "generalskills@aaaaaaa (2026-10-24 10:00, main)"
@@ -1543,9 +1553,15 @@ class TestsImDiff(Basis):
         r = self.tid("--owner", "beispiel-a:konto-a", daten=daten, env_extra={"AGENT_STATS_GH_TIMEOUT": "1"})
         self.assertLess(time.monotonic() - t0, 4)
         self.abbruch(r, daten, "beispiel-a", "konto-a", "AGENT_STATS_GH_TIMEOUT")
+        # gh hängt schon bei `auth token` (etwa ein Keychain-Dialog): derselbe Timeout, derselbe Abbruch
+        daten = {"konten": konten, "owner": {"beispiel-a": gut}, "haengen": "auth"}
+        t0 = time.monotonic()
+        r = self.tid("--owner", "beispiel-a:konto-a", daten=daten, env_extra={"AGENT_STATS_GH_TIMEOUT": "1"})
+        self.assertLess(time.monotonic() - t0, 4)
+        self.abbruch(r, daten, "beispiel-a", "konto-a", "AGENT_STATS_GH_TIMEOUT")
         # Ungültiger Wert: Standard 120 s mit Hinweis, der Lauf geht weiter
         daten = {"konten": konten, "owner": {"beispiel-a": gut}}
-        for roh in ("nan", "0", "abc"):
+        for roh in ("nan", "0", "abc", "99999999"):  # 99999999: über der Grenze bräche select() mit OverflowError ab
             with self.subTest(timeout=roh):
                 r = self.tid("--owner", "beispiel-a:konto-a", daten=daten, env_extra={"AGENT_STATS_GH_TIMEOUT": roh})
                 self.assertEqual(self.tabelle(r)[-1], ["gesamt", "alle", "1", "1,50", "1,50", "0"])
