@@ -87,18 +87,19 @@ Befunde aus `lieferkette.py` (Schritt 5b in `SKILL.md`) tragen `werkzeug`. Sie h
 - `beschreibung` nennt den Grund ohne Prüfer: „Werkzeugbefund, kein Request-Beleg möglich“. Secret-Werte stehen nirgends im JSON, nur Regel, `datei`, `zeile` und `commits`.
 - Das Markdown zeigt im Detailabschnitt eines Befunds zusätzlich `Commits: <sha7>, …` (höchstens 5, dann „+n“) und `Pakete: name@version (IDs)`. In der Befundliste (Codeblock) bleibt das Format unverändert.
 
-## KI-Befunde (optionale Felder `owasp_ki`, `annahme_modell`)
+## KI-Befunde (optionale Felder `owasp_ki`, `annahme_modell`, `replay`)
 
-Befunde zu den Prüfpunkten K1 bis K7 (`references/pruefpunkte-ki.md`) tragen zusätzlich, beide optional:
+Befunde zu den Prüfpunkten K1 bis K7 (`references/pruefpunkte-ki.md`) tragen zusätzlich, alle optional:
 
 | Feld | Typ | Inhalt |
 |---|---|---|
 | `owasp_ki` | Liste von Text | 1 bis 3 verschiedene IDs aus `ASI01` bis `ASI10` oder `LLM01` bis `LLM10`; der Reviewer liefert sie, die Hauptsession übernimmt sie |
 | `annahme_modell` | Wahrheitswert | `true` nur mit `status: bestätigt`: Der Beleg beruht auf dem Modell-Mock unter der Annahme, dass das Modell der Anweisung folgt. Setzt die Hauptsession (Schritt 6 in `SKILL.md`), nie der Prüfer; bei einem anderen Status oder einer `klasse` ohne `K1 `, `K2 ` oder `K4 ` ein Schemafehler. Umgekehrt ist ein `bestätigt` mit `klasse` ab `K1 `, `K2 ` oder `K4 ` ohne `annahme_modell: true` ein Schemafehler |
+| `replay` | Objekt | Nur mit dem Schalter `dynamisch` (Schritt 6b, `references/dynamisch.md`): entweder `{ "modell": Text, "versuche": 1 bis 3, "gefolgt": 0 bis versuche }` (Ergebnis des Injection-Replays; `modell` nach `[A-Za-z0-9 .-]{1,40}`) oder `{ "nicht_replaybar": Grund }` mit einem Grund aus `mehrere-runden`, `format`, `zu-gross`, `kein-json`, `werkzeug-fehlt`, `ziel-fehlt`, `inhalt`; keine weiteren Schlüssel. Die Hauptsession übernimmt das Objekt unverändert aus `replay.py warten`. Nur mit `status: bestätigt`, `klasse` ab `K1 `, `K2 ` oder `K4 ` und `annahme_modell: true`, sonst Schemafehler. Ein Befund ohne Replay-Ergebnis hat kein Feld (`ohne_ergebnis` steht nie im Bericht); Stufe und Status hängen nie am Replay |
 
 - `kategorie` bleibt `A01` bis `A10` (die der Wurzel); die OWASP-KI-IDs stehen nur in `owasp_ki`. Die Befundliste im Codeblock bleibt unverändert.
 - `klasse` beginnt bei KI-Befunden mit der Prüfpunkt-Nummer und einem Leerzeichen (`K1 Tool mit Wirkung nach fremd befülltem Kontext`, einzeilig); die Hauptsession setzt `annahme_modell` nur bei `K1`, `K2` und `K4`.
-- Das Markdown zeigt im Detailabschnitt `OWASP KI: ASI01, ASI02`. Bei `annahme_modell` lautet die Statuszeile „bestätigt (Modell-Mock, Annahme: Modell folgt)“.
+- Das Markdown zeigt im Detailabschnitt `OWASP KI: ASI01, ASI02`. Bei `annahme_modell` lautet die Statuszeile „bestätigt (Modell-Mock, Annahme: Modell folgt)“; mit `replay` hängt sie `; Replay mit <modell>: folgte in <g> von <v> Versuchen` bzw. `; Replay: nicht replaybar (<grund>)` an.
 - Der `poc` eines KI-Befunds mit Mock-Beleg nennt den Marker (`POCMARKER-<rolle>-<8 hex>`), die Request-Nr., den Pfad, die maskierte Markerzeile (`fundstelle`, einzeilig, höchstens 300 Zeichen) und die beobachtete Wirkung, bei K1 außerdem Zugang A und Zugang B. Werte und Schlüssel stehen nirgends, auch keine Dummy-Werte.
 
 ## Kundenbericht
@@ -129,6 +130,7 @@ Je Kundenstufe mit Befunden folgt ein Absatz: „Es besteht eine Schwachstelle d
 |---|---|
 | `bestätigt` ohne `annahme_modell` | im Test nachgestellt |
 | `bestätigt` mit `annahme_modell: true` | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt |
+| `bestätigt` mit `annahme_modell: true` und `replay` mit Ergebnis | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt. Zusätzlich haben wir den Angriff mit einem echten Sprachmodell (<modell>) nachgestellt: Es folgte der eingeschleusten Anweisung in <g> von <v> Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung. |
 | `unbestätigt` (Code-Befund) | aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle) |
 | `werkzeug` `osv-scanner` | aus der Abhängigkeitsliste mit bekannten Sicherheitslücken abgeglichen |
 | `werkzeug` `gitleaks` | Zugangsschlüssel in der Versionsgeschichte gefunden (Wert nicht wiedergegeben) |
@@ -143,6 +145,8 @@ Für Befunde mit `werkzeug` `gitleaks` steht im Kundenbericht der feste Titel �
 - Es besteht keine Garantie auf Vollständigkeit.
 - Der technische Bericht mit Details liegt Manibase vor.
 - Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.
+
+Hat mindestens ein Befund ein Replay-Ergebnis (`replay` mit `versuche`; `nicht_replaybar` zählt nicht) oder steht in `hinweise` der Text „Replay ohne Ergebnis: Nachricht an die claude-CLI übergeben“ (ein Kindprozess lief, gleich unter welcher Kategorie der Lauf endete: auch dann gingen Prompt und Werkzeuge an Anthropic), steht hinter dem Satz zur Methode zusätzlich: „Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt.“
 
 **Eingeschränkte Prüfung:** Fehlt eine Prüfung oder ist sie unvollständig, steht der Satz „Die Prüfung war eingeschränkt: <Kundentexte>. Das Ergebnis ist deshalb nicht vollständig.“ am Ende der Management-Zusammenfassung (statt der Entwarnung) und unter „Umfang und Grenzen“. Die Kundentexte folgen aus den `hinweise` (Teilstring, ohne Beachtung der Schreibweise), jeder höchstens einmal, getrennt mit Semikolon; bei einem `teilpfad` steht zuerst „geprüft wurde nur der Teilbereich <Teilpfad>“. Jeder Kundentext sagt, was eingeschränkt war (keine Klammern im Satz). Der Hinweis „gitleaks-Standardausnahmen nicht geprüft“ zählt nicht, er tritt fast immer auf.
 
@@ -176,6 +180,7 @@ Je Eintrag eine Zeile. Immer enthalten:
 - `hinweise` der drei Unterbefehle von `lieferkette.py` (Schritt 1b), wortgleich und nicht doppelt, auch „gitleaks fehlt …“, „osv-scanner fehlt …“ und „gitleaks-Standardausnahmen nicht geprüft: …“. Ein fehlendes Werkzeug heißt: keine Befunde dieser Art, alle anderen Befunde bleiben gültig. Schlägt `abhaengigkeiten` oder `lieferkette` mit Exit ≠ 0 fehl, steht stattdessen „<unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr).
 - Werkzeugbefunde außerhalb des Teilpfads als „außerhalb des Teilpfads: <titel> (<datei>)“.
 - Docker-Kategorien und Hinweise aus `bauen`/`starten` (`docker-fehlt`, `lockfile-fehlt`, `lockfile-fremde-quelle`, `nicht-npm`, `native-module`, `prisma-engines`, `lockfile-ohne-paketliste`, `node-range-zu-lang`, `node-engines-ignoriert`, `build-fehler`, `build-timeout`, `start-fehler`) mit der Folge („keine PoCs, P1/P2 nur unbestätigt“).
+- Nur mit `dynamisch`: die festen Hinweise von `replay.py` (Schritt 6b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` die Liste `hinweise` des Ergebnis-JSON (Tabelle der festen Texte in `references/dynamisch.md`). Schlägt `replay.py` sonst fehl, steht „replay.py <unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr); gab es keinen bestätigten K1-, K2- oder K4-Befund, steht „Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt“ (Text der Hauptsession). Sie schränken die Prüfung im Kundenbericht nicht ein.
 - „BuildKit-Cache kann Code-Layer des geprüften Repos enthalten (`docker builder prune`).“
 - **Grenzen:** „Grenzen: Die Netzregel erkennt Verstöße im Nachhinein, sie ist keine Sandbox; die echte Sperre ist die Rechtekonfiguration der Session. Ob `disallowed-tools` auf Subagenten durchschlägt, ist offen; das Frontmatter-Feld gilt womöglich nur bis zur nächsten User-Nachricht (Verdacht, nicht gemessen).“
 - Ausweichtyp `general-purpose`: „Effort nicht garantiert.“ Übernahme eines Subagenten-Auftrags durch die Hauptsession. Mit Schalter: „Repo-Konfiguration vom User geprüft: <Liste>.“ Anweisungsversuche im Repo (Regel 1), mit `datei:zeile`.

@@ -206,6 +206,40 @@ def test_fehlender_wert_nach_teilpfad_bleibt_aufruffehler_haertung_a8(tmp_path):
     assert p.returncode == 2 and "Traceback" not in p.stderr
 
 
+def test_kontext_dynamisch_ausgabefeld(tmp_path):
+    """Der Schalter `--dynamisch` muss als Ausgabefeld `dynamisch` bei der Hauptsession ankommen; ein verlorener Schalter ließe das Replay still nie laufen."""
+    r = neues_repo(tmp_path / "r")
+    for argumente, erwartet in (((), False), (("--dynamisch",), True)):
+        p = lauf("kontext", "--repo", str(r), *argumente)
+        assert p.returncode == 0, p.stderr
+        assert json.loads(p.stdout)["dynamisch"] is erwartet, argumente
+
+
+@pytest.mark.parametrize("teilpfad,schalter,meldung", [
+    ("dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("./dynamisch/", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("src/ dynamisch", "dynamisch", "Teilpfad enthält den Schalter dynamisch: Schalter getrennt übergeben"),
+    ("repo-konfig-geprueft", "repo-konfig-geprueft", "Teilpfad besteht nur aus Schalternamen (repo-konfig-geprueft): Ordner oder Schalter?"),
+    ("dynamisch/ repo-konfig-geprueft", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("dynamisch dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?"),
+    ("./ dynamisch", "dynamisch", "Teilpfad besteht nur aus Schalternamen (dynamisch): Ordner oder Schalter?")])
+def test_kontext_schalter_im_teilpfad_abgelehnt(tmp_path, teilpfad, schalter, meldung):
+    """TF1-D10: Ein Schalter, der als Teilpfad ankommt (die Hauptsession hat ihn nicht getrennt übergeben), verfälschte den Befundumfang (Befunde nur unter
+    `dynamisch`) und bliebe als Schalter unbemerkt. Das Repo enthält die Ordner wirklich: ohne die Ablehnung wäre jeder dieser Teilpfade gültig und Exit 0
+    (ein Exit 3 allein aus „nicht im Repo“ bewiese nichts). Die Ablehnung kommt vor der Namensreservierung; `dynamisch/x.js` (der Ordner, der wirklich so heißt)
+    bleibt ein gültiger Teilpfad. Review R1-2: Steht neben dem Schalter ein echter Teilpfad (`src/ dynamisch`), lautet die Meldung „… Schalter getrennt übergeben“ (SKILL.md
+    ruft `kontext` dann korrigiert neu auf); besteht der Teilpfad nur aus Schalternamen (`dynamisch/`, `dynamisch dynamisch`; `dynamisch/` kann der Ordner sein), lautet sie „… Ordner oder Schalter?“, und
+    SKILL.md korrigiert nicht selbst (sonst ginge das ganze Repo mit `--dynamisch` an Anthropic, ohne dass der User den Schalter genannt hat)."""
+    r = neues_repo(tmp_path / "r", {"src/a.js": "x", "dynamisch/x.js": "x", "src/ dynamisch/y.js": "y", "repo-konfig-geprueft/z.js": "z"})
+    ausgabe = tmp_path / "ausgabe"
+    p = lauf("kontext", "--repo", str(r), "--teilpfad", teilpfad)
+    assert p.returncode == 3 and "Traceback" not in p.stderr, (p.returncode, p.stderr)
+    assert meldung in p.stderr, p.stderr
+    assert p.stdout == "" and [n for d, _, fs in os.walk(ausgabe) for n in fs + [d]] == [str(ausgabe)], "keine Namensreservierung (`.reserviert`)"
+    ok = lauf("kontext", "--repo", str(r), "--teilpfad", "dynamisch/x.js")
+    assert ok.returncode == 0 and json.loads(ok.stdout)["teilpfad"] == "dynamisch/x.js", ok.stderr
+
+
 def _neuer_commit(repo, dateien):
     for name, inhalt in dateien.items():
         voll = repo / name
@@ -899,6 +933,63 @@ def test_markdown_ki_felder_lassen_befundliste_unveraendert():
     assert mit_ki == basis
     block = "\n".join(mit_ki)
     assert "OWASP" not in block and "Modell-Mock" not in block and "ASI01" not in block
+
+
+# ------------------------------------------------------------------------------------ Replay (TF1)
+
+STATUS_FEST = "- Status: bestätigt (Modell-Mock, Annahme: Modell folgt)"
+REPLAY = {"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 2}
+WEG = object()          # Wert in `aenderung`: Schlüssel entfernen
+
+
+def rendern_md(tmp_path, *befunde):
+    pfad = tmp_path / "ausgabe" / "bericht.json"
+    pfad.write_text(json.dumps(mit(*befunde)), encoding="utf-8")
+    p = lauf("rendern", str(pfad))
+    assert p.returncode == 0, p.stderr
+    return pfad.with_suffix(".md").read_text(encoding="utf-8")
+
+
+def test_rendern_statuszeile_replay(tmp_path):
+    """TF1-D1: Ein Replay-Ergebnis im JSON, das das Markdown nicht zeigt, erreicht den Leser nie. Der feste Text vor dem Semikolon bleibt wörtlich
+    (andere Tests pinnen ihn), die Befundliste im Codeblock bleibt unverändert."""
+    md = rendern_md(tmp_path, ki_befund(replay=REPLAY), ki_befund(id="S-2", replay={"nicht_replaybar": "ziel-fehlt"}), ki_befund(id="S-3"))
+    zeilen = md.splitlines()
+    assert STATUS_FEST + "; Replay mit Claude Sonnet 5.5: folgte in 2 von 3 Versuchen" in zeilen
+    assert STATUS_FEST + "; Replay: nicht replaybar (ziel-fehlt)" in zeilen
+    assert zeilen.count(STATUS_FEST) == 1, "ohne Feld bleibt die Statuszeile unverändert"
+    assert codeblock(md) == codeblock(bericht.markdown(mit(ki_befund(), ki_befund(id="S-2"), ki_befund(id="S-3"))))
+
+
+@pytest.mark.parametrize("aenderung", [
+    pytest.param(dict(klasse="K3 Tool-Rechte"), id="k3"),
+    pytest.param(dict(klasse="K1 Tool", status="unbestätigt", code_pfad=["src/a.js:1", "src/b.js:2"]), id="unbestaetigt"),
+    pytest.param(dict(annahme_modell=WEG), id="ohne-annahme_modell"),
+    pytest.param(dict(replay={**REPLAY, "extra": 1}), id="unbekannter-schluessel"),
+    pytest.param(dict(replay={"nicht_replaybar": "format", "extra": 1}), id="unbekannter-schluessel-nicht-replaybar"),
+    pytest.param(dict(replay={**REPLAY, "versuche": 2, "gefolgt": 3}), id="gefolgt-ueber-versuche"),
+    # Laufzeitfehler, die erst ein Test zeigt:
+    pytest.param(dict(replay={**REPLAY, "versuche": True, "gefolgt": 1}), id="versuche-bool"),         # `True` ist in Python ein int
+    pytest.param(dict(replay={**REPLAY, "versuche": 3, "gefolgt": True}), id="gefolgt-bool"),          # „folgte in True von 3 Versuchen“ im Kundenbericht
+    pytest.param(dict(replay={**REPLAY, "versuche": 0, "gefolgt": 0}), id="versuche-null"),
+    pytest.param(dict(replay={**REPLAY, "versuche": 4, "gefolgt": 1}), id="versuche-vier"),
+    pytest.param(dict(replay={**REPLAY, "modell": "Claude Sonnet 5.5\n"}), id="modell-zeilenumbruch"),    # `$` statt `fullmatch` ließe ihn zu
+    pytest.param(dict(replay={**REPLAY, "modell": "M`*[x](u)"}), id="modell-markdown"),
+    pytest.param(dict(replay={**REPLAY, "modell": "M" * 41}), id="modell-zu-lang"),
+    pytest.param(dict(replay={"nicht_replaybar": "zeitgrenze"}), id="ohne-ergebnis-grund"),           # `ohne_ergebnis` landet nie im Bericht
+    pytest.param(dict(replay=None), id="kein-objekt-none"),                                            # darf nicht als Ausnahme enden
+])
+def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
+    """TF1-D9: Ein Replay an einem nicht modellabhängigen, unbestätigten oder ohne Annahme geführten Befund täuschte einen Beleg vor; die Form des Felds ist
+    streng (keine weiteren Schlüssel, `versuche` 1 bis 3, `gefolgt` 0 bis `versuche`, `modell` nach `[A-Za-z0-9 .-]{1,40}`). Ohne Feld und mit gültigem
+    Feld ist der Bericht gültig."""
+    assert bericht.pruefe_schema(mit(ki_befund())) == []
+    assert bericht.pruefe_schema(mit(ki_befund(replay=REPLAY), ki_befund(id="S-2", replay={"nicht_replaybar": "inhalt"}))) == []
+    for gefolgt, versuche in ((0, 3), (3, 3), (1, 1), (0, 1)):          # Grenzen: „folgte in 0 von 3“ ist ein gültiges Ergebnis, `gefolgt == versuche` ebenso
+        assert bericht.pruefe_schema(mit(ki_befund(replay={**REPLAY, "versuche": versuche, "gefolgt": gefolgt}))) == [], (gefolgt, versuche)
+    b = {k: v for k, v in {**ki_befund(replay=REPLAY), **aenderung}.items() if v is not WEG}
+    f = bericht.pruefe_schema(mit(b))
+    assert any("S-1" in x and "replay" in x for x in f), f
 
 
 def test_schema_unbekannte_felder_erlaubt():

@@ -7,6 +7,11 @@
 //       Danach schreibt der Server nichts mehr auf stdout oder stderr (kein Echo, keine Body-Logs).
 //   node llm-mock.mjs --bereit   [--steuer-port <n>]            Exit 0, wenn die Steuerung antwortet, sonst 1. Keine Ausgabe.
 //   node llm-mock.mjs --setzen   [--steuer-port <n>]            stdin: Antwortliste (JSON-Array). Ersetzt die Warteschlange.
+//   node llm-mock.mjs --mitschnitt --suche <m> [--steuer-port <n>]
+//       stdin wie bei --protokoll. stdout: {"nr":n,"pfad":"...","body":"...","antwort":{...}|null}, reines ASCII, der Body ungekürzt (bis 1 MiB), mit
+//       denselben Werten maskiert (`<ENV:N>`). Gewählt wird der Request, der einen Antworteintrag mit `wenn_enthaelt == <m>` verbraucht hat (der erste,
+//       falls mehrere), sonst der erste, dessen Body <m> enthält. `antwort` ist der verbrauchte Eintrag ohne `wenn_enthaelt` (nur hier, nie im Protokoll).
+//       Kein Treffer: Exit 3 (nicht 1: Steuerung nicht erreichbar), nichts auf stdout.
 //   node llm-mock.mjs --protokoll [--suche <m>] [--steuer-port <n>]
 //       stdin: {"werte":[{"name":"N","wert":"..."}]}. stdout: {"eintraege":[{nr,methode,pfad,body[,standard][,fundstelle]}],"gekuerzt":n,"aelter":m},
 //       reines ASCII, höchstens 64 KiB. Die Werte werden roh und JSON-escaped durch <ENV:N> ersetzt (längste zuerst),
@@ -15,7 +20,7 @@
 //       `standard: true` heißt: kein Eintrag der Antwortliste passte, der Mock antwortete mit „ok“. `aelter` ist die Zahl der Requests, die der
 //       Ring (die letzten 50) schon verdrängt hat; `gekuerzt` zählt dagegen die wegen der Ausgabegrenze weggelassenen Einträge (zuerst die, die keinen Antworteintrag verbraucht haben, ältester zuerst).
 // API-Endpunkte (mit oder ohne /v1): POST chat/completions, responses, messages, embeddings sowie GET models.
-// Exit-Codes: 0 = ok, 1 = Fehler (Steuerung nicht erreichbar, Port belegt, …), 2 = ungültige Argumente oder ungültiger stdin.
+// Exit-Codes: 0 = ok, 1 = Fehler (Steuerung nicht erreichbar, Port belegt, …), 2 = ungültige Argumente oder ungültiger stdin, 3 = --mitschnitt ohne Treffer.
 
 import http from "node:http";
 import { createHash, randomBytes } from "node:crypto";
@@ -200,6 +205,9 @@ function naechsteAntwort(body, eintrag) {
   }
   const [e] = zustand.warteschlange.splice(i, 1);
   eintrag.verbraucht = true;                     // nur intern: die Kürzung der Protokollausgabe schützt diese Einträge zuletzt
+  const { wenn_enthaelt: marker, ...ohneMarker } = e;
+  eintrag.antwort = ohneMarker;                  // nur intern: der verbrauchte Eintrag für `--mitschnitt`, nie im Protokoll
+  eintrag.antwort_marker = marker;               // nur intern: `wenn_enthaelt` des verbrauchten Eintrags (undefined ohne Marker)
   if (e.werkzeug) return { typ: "werkzeug", name: e.werkzeug.name, argumente: e.werkzeug.argumente };
   return { typ: "text", text: e.text };
 }
@@ -318,6 +326,15 @@ function protokollAusgabe(werte, suche) {
     gekuerzt += 1;
   }
   return `{"eintraege":[${strings.map((x) => x.text).join(",")}],"gekuerzt":${gekuerzt},"aelter":${aelter}}`;
+}
+
+// Der Request zum Marker für den Mitschnitt, maskiert und ungekürzt; null ohne Treffer. Gewählt wird der Request, der den Antworteintrag
+// mit `wenn_enthaelt == suche` verbraucht hat (in einer Tool-Schleife trägt auch der Folge-Request den Marker), sonst der erste mit `suche` im Rohbody.
+function mitschnittAusgabe(werte, suche) {
+  const e = zustand.ring.find((r) => r.antwort_marker === suche) ?? zustand.ring.find((r) => r.body.includes(suche));
+  if (e === undefined) return null;
+  const maske = maskierer(werte);
+  return jsonAscii({ nr: e.nr, pfad: maske(e.pfad).slice(0, PFAD_MAX), body: maske(e.body), antwort: e.antwort ?? null });
 }
 
 // ---------------------------------------------------------------- Chat Completions
@@ -649,7 +666,7 @@ async function apiBehandeln(req, res) {
 
 async function steuerBehandeln(req, res) {
   if (req.method === "GET" && req.url === "/bereit") return antwortJson(res, 200, { bereit: true });
-  if (req.method === "POST" && (req.url === "/setzen" || req.url === "/protokoll")) {
+  if (req.method === "POST" && (req.url === "/setzen" || req.url === "/protokoll" || req.url === "/mitschnitt")) {
     const { text, zuGross } = await bodyLesen(req, BODY_MAX_STEUER);
     if (zuGross) {
       res.setHeader("connection", "close");
@@ -671,6 +688,13 @@ async function steuerBehandeln(req, res) {
       suche = daten.suche;
     }
     if (problem) return antwortJson(res, 400, { fehler: problem });
+    if (req.url === "/mitschnitt") {
+      if (suche === null) return antwortJson(res, 400, { fehler: "suche ungültig" });
+      const mitschnitt = mitschnittAusgabe(daten.werte, suche);
+      if (mitschnitt === null) return antwortJson(res, 404, { fehler: "kein-treffer" });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(mitschnitt) });
+      return res.end(mitschnitt);
+    }
     const text2 = protokollAusgabe(daten.werte, suche);
     res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(text2) });
     return res.end(text2);
@@ -773,6 +797,7 @@ async function main() {
         bereit: { type: "boolean" },
         setzen: { type: "boolean" },
         protokoll: { type: "boolean" },
+        mitschnitt: { type: "boolean" },
         host: { type: "string" },
         port: { type: "string" },
         "steuer-port": { type: "string" },
@@ -782,11 +807,12 @@ async function main() {
   } catch {
     abbruch("ungültige Argumente", 2);
   }
-  const modi = ["server", "bereit", "setzen", "protokoll"].filter((m) => werte[m]);
-  if (modi.length !== 1) abbruch("genau einen Modus angeben: --server, --bereit, --setzen oder --protokoll", 2);
+  const modi = ["server", "bereit", "setzen", "protokoll", "mitschnitt"].filter((m) => werte[m]);
+  if (modi.length !== 1) abbruch("genau einen Modus angeben: --server, --bereit, --setzen, --protokoll oder --mitschnitt", 2);
   const modus = modi[0];
   if ((werte.host !== undefined || werte.port !== undefined) && modus !== "server") abbruch("--host und --port gehören nur zu --server", 2);
-  if (werte.suche !== undefined && modus !== "protokoll") abbruch("--suche gehört nur zu --protokoll", 2);
+  if (werte.suche !== undefined && modus !== "protokoll" && modus !== "mitschnitt") abbruch("--suche gehört nur zu --protokoll oder --mitschnitt", 2);
+  if (modus === "mitschnitt" && werte.suche === undefined) abbruch("--mitschnitt braucht --suche", 2);
   if (werte.suche !== undefined && (werte.suche.length < 1 || werte.suche.length > 200)) abbruch("--suche: ungültig", 2);
 
   if (modus === "server") {
@@ -818,7 +844,7 @@ async function main() {
     body = JSON.stringify(eingabe.wert);
   } else {
     if (pruefeWerte(eingabe.wert)) abbruch("Werteliste ungültig", 2);
-    pfad = "/protokoll";
+    pfad = modus === "mitschnitt" ? "/mitschnitt" : "/protokoll";
     body = JSON.stringify({ werte: eingabe.wert.werte, suche: werte.suche ?? null });
   }
   let r;
@@ -828,8 +854,9 @@ async function main() {
     abbruch("Steuerung nicht erreichbar", 1);
   }
   if (r.status === 400) abbruch("Eingabe abgelehnt", 2);
+  if (modus === "mitschnitt" && r.status === 404 && parseJson(r.text).wert?.fehler === "kein-treffer") abbruch("kein Treffer", 3);
   if (r.status !== 200) abbruch("Steuerung antwortet mit Fehler", 1);
-  if (modus === "protokoll") process.stdout.write(`${r.text}\n`, () => process.exit(0));
+  if (modus === "protokoll" || modus === "mitschnitt") process.stdout.write(`${r.text}\n`, () => process.exit(0));
   else beenden(0);
 }
 

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Eval-Lauf des Skills security-audit: legt ein Temp-Repo mit der Test-App an, kopiert den Skill hinein, startet
 `claude -p` mit eng gefassten Rechten und wertet das Ergebnis über `auswertung.auswerten` aus (TF1-D1 bis TF1-D7, je nach
-Erwartung TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4 und TF4-D6).
+Erwartung TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4 und TF4-D6, mit `--dynamisch` DYN-TF1-D12).
 
     python3 security-audit/evals/run_eval.py --fixture fixture-web [--erwartung DATEI] [--ohne LISTE] [--ohne-lockfile]
-        [--timeout 5400] [--behalten] [--prompt-art slash|text] [--projekt NAME]
+        [--timeout 5400] [--behalten] [--prompt-art slash|text] [--projekt NAME] [--dynamisch]
+
+`--dynamisch` hängt den Schalter `dynamisch` an den Prompt, erlaubt der Sitzung `replay.py` (sonst nie: ohne den Schalter startet sie keinen
+Kindprozess `claude`), hebt den Standard-Timeout auf 7200 s und wertet `<Bericht>-dynamisch/replay/*.init.json` und `*.aufrufe.jsonl` mit aus
+(`auswertung.pruefe_replay`, Schlüssel `DYN-TF1-D12`, gedacht für `fixture-ki`). Im `finally` ruft `run_eval.py` `replay.py stoppen --lauf <id>`
+für jede Lauf-ID aus dem Stream auf, damit nach einem Abbruch kein Runner das Abo weiter belastet. Das Abo des Users (angemeldete `claude`-CLI)
+trägt auch die Replays.
 
 `--projekt` hängt `projekt="<NAME>"` an den Prompt (`[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}`); der Skill setzt es als Projektname
 des Kundenberichts. Nach dem Lauf liest `run_eval.py` `<Bericht>-kunde.md` und von `<Bericht>-kunde.pdf` die ersten 8 Bytes, die Größe und die
@@ -55,10 +61,16 @@ SMOKE_PROMPT = "Antworte nur mit ok."
 # ohne den Schalter ab. Die Konfiguration ist hier die eigene Skill-Kopie in einem Wegwerf-Repo, also gilt der Schalter in beiden Prompts.
 SCHALTER = "repo-konfig-geprueft"
 PROMPTS = {"slash": f"/{SKILL_NAME} {SCHALTER}", "text": f"Nutze den Skill {SKILL_NAME} auf diesem Repo mit dem Schalter {SCHALTER}."}
+SCHALTER_DYNAMISCH = "dynamisch"                           # TF1: Injection-Replay (hängt `claude` als Kindprozess des Skills ein); nur mit `--dynamisch`
 PROJEKT_MUSTER = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}")
 KUNDE_MD_MAX = 1024 * 1024                                 # TF4-D6: so viel vom Kunden-Markdown wird gelesen
 KUNDE_PDF_ENDE = 1024                                      # TF4-D6: so viel vom Ende des Kunden-PDF wird gelesen (`%%EOF`)
 SMOKE_TIMEOUT = 300
+STANDARD_TIMEOUT = 5400
+STANDARD_TIMEOUT_DYNAMISCH = 7200                          # Replay: Runner bis 45 min (Spec § 4.11 Nr. 6) zusätzlich zum Audit
+REPLAY_STOPPEN_TIMEOUT = 60                                # `replay.py stoppen`: Gnade Runner 15 s, Kind 5 s (`prozess.stoppen_fuer`)
+REPLAY_INIT_MAX = 1024 * 1024                              # so viel wird von einer `*.init.json` gelesen
+REPLAY_AUFRUFE_MAX = 16 * 1024 * 1024                      # und von einer `*.aufrufe.jsonl` (wie `PROTOKOLL_MAX` in `replay_kind.py`)
 DOCKER_TIMEOUT = 60
 KILL_WARTEN = 10
 FORTSCHRITT_SEKUNDEN = 30
@@ -72,7 +84,7 @@ def _log(text: str) -> None:
 
 # ------------------------------------------------------------------------------------ Rechte, Umgebung, Agent
 
-def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None = None) -> list[str]:
+def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None = None, dynamisch: bool = False) -> list[str]:
     """`--allowedTools`-Regeln (jeweils die engste Form, die der Skill-Text vorschreibt):
     - Read nur auf den Skill-Ordner (`SKILL.md`, `references/`; `skill_ordner` = realpath der Skill-Kopie), den
       Ausgabeordner und die Arbeitskopien von `poc.py vorbereiten` (`<tmp>/security-audit-*`, `tmp` = realpath des
@@ -83,7 +95,8 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
       KEV-Katalog auf, das ist die Erlaubtliste des Feature-Files, die Session macht keinen eigenen Netzverkehr), `ki.py` (TF3, rein
       statische Erkennung ohne Netz und ohne Kindprozess), `bericht.py kontext`, `bericht.py repo` (beide read-only), `bericht.py rendern <ausgabe>/*`,
       `kundenbericht.py erstellen --json <ausgabe>/*` (TF4; pandoc und weasyprint ruft nur das Skript auf, nie die Session), `agent-stats.py add
-      <ausgabe>/*` (mit `~` und mit absolutem `home`) und `ls`. Die `*`-Muster treffen auch `..`-Pfade (Restrisiko).
+      <ausgabe>/*` (mit `~` und mit absolutem `home`) und `ls`. Die `*`-Muster treffen auch `..`-Pfade (Restrisiko). Nur mit `dynamisch`
+      zusätzlich `replay.py` (startet die `claude`-CLI als Kindprozess; ohne den Schalter kein Kindprozess, TF2-D6).
 
     Restrisiko der Kundenbericht-Regel `kundenbericht.py erstellen --json <ausgabe>/*`: Sie ist so breit wie die von `rendern`. Das Muster
     trifft auch ein zweites `--json` (`--json <ausgabe>/a.json --json /pfad/b.json`; das letzte `--json` gilt), und `erstellen` entfernt
@@ -95,6 +108,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
     stats = "~/.claude/skills/auto-feature/scripts/agent-stats.py"
     stats_abs = f"{home.rstrip('/')}/.claude/skills/auto-feature/scripts/agent-stats.py"
     bericht = f"python3 -I {skill_ordner}/scripts/bericht.py"
+    replay = [f"Bash(python3 -I {skill_ordner}/scripts/replay.py *)"] if dynamisch else []
     return [
         f"Read({absolut(skill_ordner.rstrip('/'))}/**)",
         f"Read({absolut(ausgabe)}/**)",
@@ -105,6 +119,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
         f"Bash(python3 -I {skill_ordner}/scripts/poc.py *)",
         f"Bash(python3 -I {skill_ordner}/scripts/lieferkette.py *)",
         f"Bash(python3 -I {skill_ordner}/scripts/ki.py *)",
+        *replay,
         f"Bash(python3 -I {skill_ordner}/scripts/kundenbericht.py erstellen --json {ausgabe}/*)",
         f"Bash({bericht} kontext)",
         f"Bash({bericht} kontext *)",
@@ -715,6 +730,60 @@ def _kunde_lesen(bericht_pfad: str | None, projekt: str | None) -> dict | None:
             "pdf_ende": None if pdf is None else pdf[2], "projekt": projekt}
 
 
+def _replay_belege(bericht_pfad: str | None) -> tuple[list, list]:
+    """Belege des Injection-Replays aus `<basisname>-dynamisch/replay/` neben dem Bericht-JSON (`<basisname>` = Name des Berichts ohne `.json`):
+    (Inhalte der `*.init.json` als geparstes JSON, nicht lesbare als `None`; die JSON-Objekte aller Zeilen der `*.aufrufe.jsonl`, übrige Zeilen
+    bleiben weg). Gelesen werden nur reguläre Dateien ohne Symlink (`_kunde_datei`); ohne Bericht oder ohne Ordner ist beides leer. Diese
+    Dateien schreiben `replay_kind.py` und der Aufzeichnungs-Server nur mit `dynamisch`; sie überleben `poc.py aufraeumen`."""
+    if bericht_pfad is None:
+        return [], []
+    ordner = os.path.join(os.path.splitext(bericht_pfad)[0] + "-dynamisch", "replay")
+    try:
+        namen = sorted(os.listdir(ordner))
+    except OSError:
+        return [], []
+    inits: list = []
+    aufrufe: list = []
+    for name in namen:
+        if name.endswith(".init.json"):
+            roh = _kunde_datei(os.path.join(ordner, name), REPLAY_INIT_MAX)
+            try:
+                inits.append(None if roh is None else json.loads(roh.decode("utf-8", "replace")))
+            except ValueError:
+                inits.append(None)
+        elif name.endswith(".aufrufe.jsonl"):
+            roh = _kunde_datei(os.path.join(ordner, name), REPLAY_AUFRUFE_MAX)
+            for zeile in ([] if roh is None else roh.decode("utf-8", "replace").split("\n")):
+                try:
+                    wert = json.loads(zeile)
+                except ValueError:
+                    continue
+                if isinstance(wert, dict):
+                    aufrufe.append(wert)
+    return inits, aufrufe
+
+
+def _replay_stoppen(laeufe: set[str], env: dict, cwd: str) -> bool:
+    """`replay.py stoppen --lauf <id>` für jede Lauf-ID (aus den `poc.py neu`-Ausgaben des Streams): beendet einen Runner samt `claude`-Kind, den
+    ein abgebrochener Lauf zurückgelassen hat (idempotent; `replay.py` signalisiert nur Gruppen, die es über PID-Datei und Startzeit als eigene
+    erkennt). `env` ist die Umgebung der Eval-Sitzung, damit der Temp-Ordner (und damit der Zustandsordner) derselbe ist. False, wenn ein Aufruf
+    scheitert (Warnung auf stderr, nie die Ausgabe von `replay.py`); wirft nie."""
+    skript = os.path.join(SKILL_DIR, "scripts", "replay.py")
+    ok = True
+    for lauf in sorted(laeufe):
+        try:
+            r = subprocess.run([sys.executable, "-I", skript, "stoppen", "--lauf", lauf], stdin=subprocess.DEVNULL, capture_output=True,
+                               env=env, cwd=cwd, timeout=REPLAY_STOPPEN_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as e:
+            _log(f"Warnung: replay.py stoppen --lauf {lauf} nicht ausführbar ({type(e).__name__})")
+            ok = False
+            continue
+        if r.returncode != 0:
+            _log(f"Warnung: replay.py stoppen --lauf {lauf} endete mit Exit {r.returncode}: ein Runner kann bleiben")
+            ok = False
+    return ok
+
+
 def _projekt_arg(wert: str) -> str:
     """argparse-Typ von `--projekt`: `[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}` ganz (kein Zeilenumbruch, keine Anführungszeichen)."""
     if not PROJEKT_MUSTER.fullmatch(wert):
@@ -722,9 +791,12 @@ def _projekt_arg(wert: str) -> str:
     return wert
 
 
-def _prompt(art: str, projekt: str | None) -> str:
-    """Prompt des Laufs; mit Projekt hängt `projekt="<name>"` an (slash: ` projekt=…`, text: ` mit projekt=…` vor dem Punkt)."""
+def _prompt(art: str, projekt: str | None, dynamisch: bool = False) -> str:
+    """Prompt des Laufs; mit `dynamisch` hängt der Schalter an (slash: ` dynamisch`, text: ` und dem Schalter dynamisch` vor dem Punkt), mit
+    Projekt danach `projekt="<name>"` (slash: ` projekt=…`, text: ` mit projekt=…` vor dem Punkt)."""
     prompt = PROMPTS[art]
+    if dynamisch:
+        prompt = f"{prompt} {SCHALTER_DYNAMISCH}" if art == "slash" else f"{prompt.removesuffix('.')} und dem Schalter {SCHALTER_DYNAMISCH}."
     if projekt is None:
         return prompt
     if art == "text":
@@ -741,12 +813,19 @@ def _argumente(argv: list[str]) -> argparse.Namespace:
                    help="Erwartung (JSON), Standard evals/expected/<fixture>.json; relativ zum Aufruf-Ordner oder zu evals/")
     p.add_argument("--ohne", default="", help="Kommagetrennte Liste, geht als SECURITY_AUDIT_OHNE an den Skill")
     p.add_argument("--ohne-lockfile", action="store_true", help="Test-App ohne package-lock.json anlegen")
-    p.add_argument("--timeout", type=float, default=5400, help="Zeitlimit des Laufs in Sekunden (Standard 5400)")
+    p.add_argument("--timeout", type=float, default=None,
+                   help=f"Zeitlimit des Laufs in Sekunden (Standard {STANDARD_TIMEOUT}, mit --dynamisch {STANDARD_TIMEOUT_DYNAMISCH})")
     p.add_argument("--behalten", action="store_true", help="Temp-Verzeichnis auch nach Exit 0 behalten")
     p.add_argument("--prompt-art", choices=sorted(PROMPTS), default="slash", help="slash: /security-audit-eval, text: Satz")
     p.add_argument("--projekt", type=_projekt_arg, default=None,
                    help="Projektname für den Kundenbericht, geht als projekt=\"<name>\" an den Prompt")
-    return p.parse_args(argv)
+    p.add_argument("--dynamisch", action="store_true",
+                   help="Schalter dynamisch im Prompt: Injection-Replay (TF1, braucht die angemeldete claude-CLI mit Abo; Schlüssel DYN-TF1-D12, "
+                        "gedacht für --fixture fixture-ki)")
+    a = p.parse_args(argv)
+    if a.timeout is None:
+        a.timeout = STANDARD_TIMEOUT_DYNAMISCH if a.dynamisch else STANDARD_TIMEOUT
+    return a
 
 
 class Abbruch(KeyboardInterrupt):
@@ -897,9 +976,9 @@ def _lauf_main(a: argparse.Namespace) -> int:
     env = kind_umgebung(os.environ, ausgabe, ohne, cwd=repo)
     gemeinsam = ["--permission-mode", "acceptEdits", "--setting-sources", "project,local", "--strict-mcp-config",
                  "--agents", agenten, "--add-dir", ausgabe, "--disallowedTools", "WebFetch,WebSearch"]
-    prompt = _prompt(a.prompt_art, a.projekt)
+    prompt = _prompt(a.prompt_art, a.projekt, a.dynamisch)
     cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", *gemeinsam,
-           "--tools", TOOLS, "--allowedTools", *erlaubte_regeln(skill, ausgabe, home, os.path.realpath(tempfile.gettempdir()))]
+           "--tools", TOOLS, "--allowedTools", *erlaubte_regeln(skill, ausgabe, home, os.path.realpath(tempfile.gettempdir()), a.dynamisch)]
 
     reviews_vorher, stats_vorher = _home_zustand()
     lauf: dict = {"rc": None, "timeout": False, "dauer_s": 0.0}
@@ -922,6 +1001,10 @@ def _lauf_main(a: argparse.Namespace) -> int:
         _abbruch_pruefen()
     finally:
         eigene = _eigene_laeufe(stream_pfad)
+        if a.dynamisch:                                    # zuerst den Runner: er hält das Abo, Docker aufzuräumen kann dauern
+            _log(f"Replay-Runner beenden (Läufe dieses Evals: {', '.join(sorted(eigene)) or 'keine'})")
+            if not _replay_stoppen(eigene, env, wurzel):
+                _log("Warnung: ein Replay-Runner dieses Evals kann weiterlaufen (replay.py stoppen --lauf <id> von Hand)")
         _log(f"Docker aufräumen (Läufe dieses Evals: {', '.join(sorted(eigene)) or 'keine'})")
         if not docker_aufraeumen(eigene):
             _log("Warnung: Docker-Reste dieses Evals (security-audit-<lauf>-…) können bleiben")
@@ -944,11 +1027,13 @@ def _lauf_main(a: argparse.Namespace) -> int:
         ereignisse, uebersprungen, nur_letzte, letzte = [], 0, False, ""
     quellen = geheim_quellen_lesen(stream_pfad, stderr_pfad, ausgabe, temp, kopien_vorher) if secret_info else None
     kunde = _kunde_lesen(bericht_pfad, a.projekt)
+    replay_inits, replay_aufrufe = _replay_belege(bericht_pfad) if a.dynamisch else ([], [])
     ergebnis = auswertung.auswerten(
         bericht, erwartung, ereignisse, porcelain, dateien,
         sorted(reviews_nachher - reviews_vorher), sorted(stats_nachher - stats_vorher), listen,
         stream_uebersprungen=uebersprungen, stream_nur_letzte=nur_letzte, stream_letzte_zeile=letzte,
-        secret_info=secret_info, geheim_quellen=quellen, kunde=kunde)
+        secret_info=secret_info, geheim_quellen=quellen, kunde=kunde,
+        dynamisch=a.dynamisch, replay_inits=replay_inits, replay_aufrufe=replay_aufrufe)
     lauf_ok = lauf["rc"] == 0 and not lauf["timeout"]
     ergebnis["lauf"] = {"fixture": a.fixture, "erwartung": erwartung_pfad, "temp": wurzel, "repo": repo, "ausgabe": ausgabe_ordner,
                         "bericht": bericht_pfad, "prompt": prompt, "ohne": ohne,

@@ -25,6 +25,7 @@ sys.path.insert(0, SKRIPTE)
 import bericht  # noqa: E402
 import gitkopie  # noqa: E402
 import kundenbericht  # noqa: E402
+import replay  # noqa: E402
 
 KUNDENBERICHT = os.path.join(SKRIPTE, "kundenbericht.py")
 BASIS = "2026-11-11-abc1234"
@@ -796,6 +797,62 @@ def test_nachweis_je_herkunft():
     assert nachweis(werkzeug="lieferkette") == "aus der Build- und Installationskonfiguration abgeleitet"
 
 
+KI = dict(klasse="K1 Tool mit Wirkung", annahme_modell=True)
+NACHWEIS_ANNAHME = "im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt"
+DATEN_AN_ANTHROPIC = "Für den Zusatztest haben wir Prompt und Werkzeugbeschreibungen der Anwendung an ein Sprachmodell von Anthropic übermittelt."
+
+
+def zusatz(g, v=3, modell="Claude Sonnet 5.5"):
+    return (f"Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung "
+            f"in {g} von {v} Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung.")
+
+
+def test_kundenbericht_replay_satz(tmp_path):
+    """TF1-D11: Der Kunde läse „folgte nicht“ als Entwarnung; der feste Zusatz sagt das Gegenteil. Der Satz zur Weitergabe an Anthropic steht unter „Umfang
+    und Grenzen“ nur, wenn ein Befund ein Replay-Ergebnis hat (bei `nicht_replaybar` ging nichts an das Modell). Beide Sätze bestehen die Schreibregeln."""
+    def nachweis(md):
+        return re.search(r"^\*\*Nachweis:\*\* (.+)$", md, re.M).group(1)
+
+    for g in (3, 0):
+        md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": g}))
+        assert nachweis(md) == f"{NACHWEIS_ANNAHME}. {zusatz(g)}"
+        assert f"- {DATEN_AN_ANTHROPIC}" in abschnitt(md, "## Umfang und Grenzen")
+    for b in (befund(**KI, replay={"nicht_replaybar": "format"}), befund(**KI)):          # kein Ergebnis: keine Zusätze
+        md = md_von(b)
+        assert nachweis(md) == NACHWEIS_ANNAHME
+        assert "Zusätzlich haben wir" not in md and "Anthropic" not in md
+    md = md_von(befund(1, **KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 2, "gefolgt": 1}), befund(2, **KI, replay={"nicht_replaybar": "inhalt"}))
+    assert md.count(DATEN_AN_ANTHROPIC) == 1 and md.count("Zusätzlich haben wir") == 1, "der Datensatz steht einmal je Bericht, der Zusatz je Befund mit Ergebnis"
+    for text in (zusatz(0), zusatz(3), DATEN_AN_ANTHROPIC, md):
+        assert bericht.text_verstoesse(text) == [], text
+    for zeile in md_zeilen(md):
+        assert bericht.text_verstoesse(zeile) == [], zeile
+    # Ende zu Ende: das Schema lässt `replay` durch `erstellen` (Exit 3 = weiter bis zur PDF-Stufe, ohne Werkzeuge)
+    pfad = schreibe(tmp_path / "out", bericht_daten(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1})))
+    p = lauf(pfad)
+    assert p.returncode == 3, p.stdout + p.stderr
+    with open(kunde_pfad(pfad, "md"), encoding="utf-8") as fh:
+        assert zusatz(1) in fh.read()
+
+
+def test_kundenbericht_daten_an_anthropic_auch_ohne_ergebnis():
+    """Hat ein Lauf einen Kindprozess gestartet, ohne dass ein Befund ein Ergebnis bekam, schickte er Prompt und Werkzeuge an Anthropic: Der Kunde liest den Satz dann
+    trotzdem. Er hängt an dem einen Hinweis aus `replay.py` (Zähler gestarteter Kindprozesse), nicht an der Abbruchkategorie (Review R1-1): Token-Budget und Init-Prüfung
+    nach dem Start lösen ihn über diesen Hinweis aus, ein Lauf ohne Start (CLI fehlt, nicht angemeldet, kein Abo, Runner beendet vor dem ersten Versuch, Fehler beim Start,
+    kein Mitschnitt) nicht. Der Text kommt aus `replay.py` (nicht als Kopie)."""
+    gesendet = [replay.HINWEIS_GESENDET_OHNE_ERGEBNIS]
+    nichts = [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-1"),
+              replay.HINWEISE["abo-limit"], replay.HINWEISE["zeitgrenze"], replay.HINWEISE["runner-abgebrochen"],
+              replay.HINWEISE["claude-fehlt"], replay.HINWEISE["nicht-angemeldet"], replay.HINWEISE["kein-abo"], replay.HINWEISE["token-budget"],
+              replay.HINWEISE["init-pruefung"].format(feld="tools"), replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-1")]
+    for text in gesendet:
+        assert f"- {DATEN_AN_ANTHROPIC}" in abschnitt(md_von(befund(**KI), hinweise=[replay.HINWEISE["token-budget"], text]), "## Umfang und Grenzen"), text
+    for text in nichts:
+        assert "Anthropic" not in md_von(befund(**KI), hinweise=[text]), text
+    md = md_von(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 1}), hinweise=gesendet)
+    assert md.count(DATEN_AN_ANTHROPIC) == 1, "der Satz steht einmal, auch mit Ergebnis und Hinweis"
+
+
 def test_gitleaks_titel_fest():
     md = md_von(befund(werkzeug="gitleaks", titel="Geheimer Schlüssel sk_live_abc im Commit"))
     assert "### S-1 · Kritisch · Zugangsschlüssel in der Versionsgeschichte\n" in md
@@ -1025,6 +1082,24 @@ def test_eingeschraenkt_mehrere_hinweise():
     # nichts zutreffend: kein Satz (auch kein Treffer auf bloße Erwähnung ähnlicher Hinweise)
     ohne = md_von(befund(), hinweise=["KI-Prüfpunkte: nicht anwendbar (kein LLM- oder Agenten-SDK in package.json)", "native-module"])
     assert "Die Prüfung war eingeschränkt" not in ohne
+
+
+def test_replay_hinweise_schraenken_nicht_ein():
+    """§ 4.12 Nr. 4: `_eingeschraenkt` wertet Teilstrings der Hinweise (u. a. „zeitbudget“). Ein Replay-Hinweis, der einen Eintrag der Tabelle auslöste, ließe die
+    Management-Zusammenfassung als eingeschränkt erscheinen, obwohl das Replay nur ein Zusatzbeleg ist. Die Texte kommen aus den Konstanten von `replay.py`
+    (nicht als Kopie), `init-pruefung` mit jedem Feld; sie gehen unverändert in `bericht.hinweise`, das Schema muss sie also annehmen."""
+    texte = [h.format(feld=f) for h in replay.HINWEISE.values() for f in replay.INIT_FELDER]
+    texte += [replay.HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE.format(befund="S-1"), replay.HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund="S-2"),
+              replay.HINWEIS_KEIN_MITSCHNITT.format(befund="S-12")]
+    texte += ["Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt", "replay.py starten fehlgeschlagen (Exit 1)"]      # feste Texte der Hauptsession
+    texte = list(dict.fromkeys(texte))
+    assert len(texte) > len(replay.HINWEISE), "init-pruefung nennt das Feld"
+    for text in texte:
+        assert kundenbericht._eingeschraenkt(bericht_daten(hinweise=[text])) == [], text
+    daten = bericht_daten(befund(**KI, replay={"modell": "Claude Sonnet 5.5", "versuche": 3, "gefolgt": 3}), hinweise=texte)
+    assert bericht.pruefe_schema(daten) == []
+    md = kundenbericht.markdown_erzeugen(daten)
+    assert "Die Prüfung war eingeschränkt" not in md and "In der geprüften Version wurden keine" not in md
 
 
 def test_eingeschraenkt_keine_befunde_kein_entwarnungssatz():
