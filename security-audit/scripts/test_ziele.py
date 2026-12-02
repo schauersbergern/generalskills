@@ -300,3 +300,35 @@ def test_zugaenge_regeln(home):
         assert grund_von(ergebnis) == "ungueltig", fall
         assert HOST not in str(ergebnis), fall
         assert ziele.alle_hosts_lesen() == [], fall
+
+
+@pytest.mark.parametrize("zugaenge", [
+    [_zugang(name="admin", header_name="Authorization"), _zugang(name="admin", header_name="X-Api-Key")],            # Review R1-3: der Platzhalter passt auf den ersten, der Wert käme vom letzten
+    [_zugang(name="admin", header_name="Authorization"), _zugang(name="ADMIN", header_name="X-Api-Key")],
+], ids=["gleicher-name", "gleicher-name-gross-klein"])
+def test_doppelte_zugangsnamen_machen_die_liste_ungueltig(home, zugaenge):
+    """Review R1-3 (Ladeweg): `ziele.laden` lehnt doppelte Zugangsnamen ab (Groß-/Kleinschreibung egal). Fängt: ein Eintrag mit zwei Zugängen `admin` lädt, und `<ZUGANG:admin>` im Header
+    `Authorization` bekommt den Wert des Zugangs mit `X-Api-Key` (der Wert eines Zugangs in einem fremden Header)."""
+    schreiben(home, liste_dict(eintrag_dict(zugaenge=zugaenge)))
+
+    ergebnis = ziele.laden()
+
+    assert grund_von(ergebnis) == "ungueltig" and HOST not in str(ergebnis)
+
+
+@pytest.mark.parametrize("feld,wert", [("name", f"Admin {HOST}"), ("name", f"ADMIN-{HOST.upper()}"), ("header_name", f"X-{HOST}"), ("header_name", f"X-{HOST.upper()}"), ("name", HOST.split(".")[0] + "." + HOST.split(".", 1)[1])])
+def test_zugangsname_mit_host_macht_die_liste_ungueltig(home, feld, wert):
+    """Review R1-4: Der Name und der Headername eines Zugangs gehen als Text in die Nachricht an das Modell (`<ZUGANG:name>` wird nicht erneut maskiert) und in `agent.anfragen`; ein Name wie
+    `Admin staging.kunde.example` brächte den Host an das Modell, an Anthropic und in den Stream. `ziele.laden` lehnt Namen und Headernamen ab, die den Host enthalten (ohne Groß-/Kleinschreibung).
+    Fängt: der Host im Klartext in Nachricht, Stream und Protokoll des Staging-Agenten, an `<ENV:ZIEL>` vorbei."""
+    schreiben(home, liste_dict(eintrag_dict(zugaenge=[_zugang(**{feld: wert})])))
+
+    ergebnis = ziele.laden()
+
+    assert grund_von(ergebnis) == "ungueltig" and HOST not in str(ergebnis)
+
+
+def test_zugangsname_ohne_host_bleibt_gueltig(home):
+    """Gegenprobe zu R1-4: Ein Name, der nur einen Teil des Hosts nennt (`staging` ohne die Domain), ist erlaubt; die Regel prüft den ganzen Host."""
+    zugaenge = [_zugang(name="staging-admin", header_name="X-Staging-Key")]
+    assert laden_ok(home, eintrag_dict(zugaenge=zugaenge)).eintraege[0].zugaenge == zugaenge

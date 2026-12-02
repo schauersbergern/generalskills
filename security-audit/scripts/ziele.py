@@ -15,7 +15,8 @@ Format (Spec § 4.1, § 4.8 Nr. 9, § 4.9 Nr. 10): `{"version": 1, "ziele": [{"h
 - `schema` `https`|`http`, `port` Ganzzahl 1 bis 65535, `ablauf` `YYYY-MM-DD` (lokales Datum; der Eintrag gilt bis einschließlich diesem Tag), `schreibend` Wahrheitswert (Standard `False`),
   `repo` (optional: nur für Audits dieses Repos, Name wie `bericht._repo_name`, höchstens 100 Zeichen aus `[A-Za-z0-9._-]`, nicht nur Punkte).
 - `zugaenge` (optional, Standard leer): dieselben Regeln wie im Auftrag des Pentest-Agenten (`pentest_eingabe._zugaenge_pruefen`: höchstens 6, `name`, `header_name`, `header_wert`, kein `@`
-  als Dateiverweis, kein Backtick, keine Steuerzeichen). Zu kurze Werte (unter 6 Zeichen) lädt dieses Modul; `pentest.py starten` endet dafür mit der Kategorie `maskierung`.
+  als Dateiverweis, kein Backtick, keine Steuerzeichen, Namen ohne Beachtung der Groß-/Kleinschreibung eindeutig); dazu darf weder `name` noch `header_name` den Host des Eintrags enthalten (beide gehen
+  als Text an das Modell und werden nicht erneut maskiert). Zu kurze Werte (unter 6 Zeichen) lädt dieses Modul; `pentest.py starten` endet dafür mit der Kategorie `maskierung`.
 - Gültig nur: reguläre Datei (kein Symlink), Eigentümer = User, Rechte ohne Gruppe und Welt (`mode & 0o077 == 0`), höchstens 64 KiB, UTF-8, gültiges JSON nach diesem Schema.
 
 API:
@@ -180,6 +181,9 @@ def _eintrag_pruefen(nr: int, z: object) -> Eintrag:
         zugaenge = pentest_eingabe._zugaenge_pruefen(z.get("zugaenge", []))
     except pentest_eingabe.AuftragFehler:
         raise falsch("zugaenge") from None
+    host = z["host"].casefold()
+    if any(host in f"{zg['name']}\n{zg['header_name']}".casefold() for zg in zugaenge):     # Review R1-4: Name und Headername gehen als Text an das Modell, `<ZUGANG:…>` wird nicht erneut maskiert
+        raise falsch("zugaenge")
     return Eintrag(z["host"], z["schema"], port, datum, zugaenge, schreibend, repo)
 
 
