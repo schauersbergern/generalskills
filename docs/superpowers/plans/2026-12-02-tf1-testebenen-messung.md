@@ -154,6 +154,20 @@ Gehen den Tasks vor.
 - **K9:** Verifikation: Basiszeile gegen die Handstichprobe (22 PRs, Median 1,4) und die stderr-Zeile „Nicht gezählt“ prüfen; große Zahlen bei „ohne Herkunft“ oder „ohne Wertzeile“ untersucht die Hauptsession (nur Zählungen in den Bericht).
 - **K10:** Datei ohne Standardkopf: `hebe_an` hebt die Datenzeilen an, es gibt keinen Kopf zum Anheben. Kein eigener Test (Bestand nicht belegt, Lesen zeigt es).
 
+## Nachträge aus Plan-Review R2 (0/1/8), alles angenommen
+
+Gehen allem Vorigen vor.
+
+- **W1 je Repo prüfen:** `format_owner_stichtag` prüft ohne Stichtag zusätzlich `beispiel-a/alpha` n 2, Median 1,25, gepoolt 40/30 = 1,33; `beispiel-b/beta` 1 / 4,00 / 4,00; `beispiel-c/gamma` 1 / 0,50 / 0,50. Mit Stichtag: `beispiel-b/beta` „vor“ n 0 bzw. „–“ und `beispiel-c/gamma` „ab“ n 0 bzw. „–“ (Median und gepoolt „–“, kein Absturz bei `statistics.median([])`).
+- **K1 Anhebung je Tabellenblock (ersetzt Spec N4/P2):** Jeder Block aufeinanderfolgender Tabellenzeilen, der mit einem Standardkopf (genau 16 Zellen = `SPALTEN_ALT`) beginnt, wird ganz angehoben: Kopf, Trennzeile, jede Zeile mit 16 Zellen. In Blöcken ohne Standardkopf nur `ist_datenzeile`-Zeilen mit 16 Zellen. So hat jede Agenten-Tabelle durchgehend 17 Spalten. Die D5-Fixture prüft beide Köpfe auf 17.
+- **K2:** Die 16-Spalten-Zusatzdatei in Task 2 liegt ohne Stand-Stempel (Stand „unbekannt“) und erzeugt eine eigene Gruppe; die Erwartungen für Stand A/B bleiben.
+- **K3:** Der `closed`-PR in `zaehlt_nicht` hat Herkunft und eine Wertzeile mit c > 0. Einstufungsreihenfolge (je PR genau ein Grund): Dublette, geschlossen, ohne Herkunft, ohne Wertzeile, Code +0.
+- **K4:** Timeout-Werte-Matrix: `nan`, `0`, `abc` (je Guard einer).
+- **K5:** `subprocess.run(..., text=True, encoding="utf-8")` für alle `gh`-Aufrufe; der Stub gibt Bodies mit `ensure_ascii=False` aus.
+- **K6:** `Tests:`-Begründung von `test_alte_datei_import_zweimal`: „ohne `SPALTEN_ALT` findet `agenten_ende` den 16er-Kopf vor der Anhebung nicht, neue Zeilen landen in einer zweiten Tabelle; ein zweiter Import trägt doppelt ein; ein Import-Update überschreibt `gekoppelt`.“
+- **K7:** Task 4 ergänzt in `auto-feature/SKILL.md:270` die gewarnten Prüfläufe um `Druckprobe`.
+- **K8:** Task 1 Step 4: Beim Import-Update bleibt Spalte 17 stehen (Kürzung `:882` mit `len(SPALTEN)`). `test_alte_datei_import_zweimal` bekommt den Fall: `bewerte` setzt `gekoppelt` 3 auf die importierte Zeile, das Transkript wächst (Fortsetzung, Muster `Import.test_fortsetzung_nach_dem_import_aktualisiert_die_zeile`), erneuter `import` aktualisiert die Zeile, `gekoppelt` bleibt 3.
+
 ## Offene Review-Punkte
 
 (noch keine)
