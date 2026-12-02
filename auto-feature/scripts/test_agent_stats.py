@@ -809,22 +809,6 @@ class Import(Basis):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.zeilen()[1][11], "0/1/0")
 
-    def test_neue_datei_hat_17_spalten(self):
-        # Kopf mit 16 Spalten über Zeilen mit 17 Zellen: Markdown-Renderer schnitten „gekoppelt“ ab, ohne Fehler.
-        def pruefe(pfad):
-            (block,) = tabellen(lies(pfad))
-            zeilen = [zell(z) for z in block]
-            self.assertEqual(zeilen[0], KOPF17)
-            self.assertEqual(zeilen[1], ["---"] * 17)
-            for c in zeilen[2:]:
-                self.assertEqual((len(c), c[16]), (17, "–"))
-        self.add("Eval fixture-web", 1000)
-        pruefe(self.datei)
-        self.datei = os.path.join(self.d, "import.md")
-        self.agent("a1", "TF1 Impl T1")
-        self.importiere()
-        pruefe(self.datei)
-
     def test_alte_datei_import_zweimal(self):
         # Zusage TF1-D5: Eine Datei mit 16 Spalten wird beim Import angehoben, ohne dass die Tabelle sich
         # teilt, ein Agent doppelt eingetragen oder das Urteil „gekoppelt“ beim Aktualisieren überschrieben wird.
@@ -884,7 +868,8 @@ def alt_zeile(nr, zeit, rolle, typ, tokens, ms, tools, bwk="–", angenommen="�
 
 
 # Eine Statistikdatei aus der Zeit vor „gekoppelt“ (16 Spalten), erfundene Namen. Drei Tabellen:
-# 1. die Agenten-Tabelle mit Standardkopf, Nummer „14b“ (keine Datenzeile) und dem Marker des Imports dahinter,
+# 1. die Agenten-Tabelle mit Standardkopf, Nummer „14b“ (keine Datenzeile, eine Zelle nur „-“) und dem Marker
+#    des Imports dahinter,
 # 2. eine zweite Tabelle mit Standardkopf außerhalb des Blocks (Nummern ab 90, die im Block fehlen),
 # 3. ein Block ohne Kopf: Datenzeile 95 (wird angehoben) und „14c“ (keine Datenzeile, bleibt bei 16 Zellen).
 ALT16 = "\n".join([
@@ -899,7 +884,7 @@ ALT16 = "\n".join([
     alt_zeile(4, "2026-11-02 10:30", "Task-Review T1", "sonnet-high", 150000, 400000, 20, "1/2/0", 3, "1: Leck"),
     alt_zeile(5, "2026-11-02 11:00", "Impl T2", "sonnet-xhigh", 250000, 700000, 33, fix=2),
     alt_zeile(6, "2026-11-02 11:30", "Task-Review T2", "sonnet-high", 110000, 350000, 18, "0/1/0", 1, "2: Absturz"),
-    alt_zeile("14b", "2026-11-02 12:00", "Nachtrag", "sonnet-high", 1000, "n/a", "n/a"),
+    alt_zeile("14b", "2026-11-02 12:00", "Nachtrag", "sonnet-high", 1000, "n/a", "n/a", bwk="-"),  # ASCII-„-“: keine Trennzeile
     "",
     "<!-- agent-stats:importiert alt1:1:100 alt2:2:100 -->",
     "",

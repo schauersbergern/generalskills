@@ -134,10 +134,11 @@ TRENN_ZELLE = re.compile(r":?-+:?")
 
 def hebe_an(zeilen):
     """Hebt Tabellenzeilen mit 16 Zellen (Stand vor „gekoppelt“) auf 17 Spalten an, in place; True, wenn sich
-    etwas geändert hat. Ab einem Standardkopf (genau 16 Zellen = SPALTEN_ALT) wird der Tabellenblock ganz
-    angehoben: Kopf, Trennzeile, jede Zeile mit 16 Zellen, auch „14b“. In Blöcken ohne Standardkopf nur
-    Datenzeilen. Zeilen mit 17 oder mehr Zellen bleiben, wie sie sind (Handformat). Nur im Speicher: die
-    Datei schreibt der Befehl, der ohnehin schreibt."""
+    etwas geändert hat. Ein Standardkopf (genau 16 Zellen = SPALTEN_ALT) gilt an jeder Stelle eines
+    Tabellenblocks, auch mitten darin: ab ihm wird der Rest des Blocks ganz angehoben (Kopf, Trennzeile,
+    jede Zeile mit 16 Zellen, auch „14b“). Davor und in Blöcken ohne Standardkopf nur Datenzeilen. Zeilen
+    mit 17 oder mehr Zellen bleiben, wie sie sind (Handformat). Nur im Speicher: die Datei schreibt der
+    Befehl, der ohnehin schreibt."""
     geaendert, im_block = False, False
     for i, z in enumerate(zeilen):
         if not z.lstrip().startswith("|"):
