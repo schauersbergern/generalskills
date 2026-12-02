@@ -399,6 +399,20 @@ def _command_werte(zeile: str) -> list[str]:
     return [_json_text(m.group(1)) for m in _COMMAND_WERT.finditer(zeile)]
 
 
+# Staging-Ziel (Spec TF3-Staging § 4.9 Nr. 1, Plan M9): `scripts/staging.py` ist eine reine Bibliothek ohne Aufrufweg für die Session; nur der MCP-Server des Pentest-Agenten und die Probe von `pentest.py
+# starten --ziel` rufen sie auf. Ein Session-Bash-Befehl, der `staging` als Wortanfang nennt (Skriptpfad, `import staging`, `-m staging`, `from staging import …`), ruft sie am MCP-Server vorbei auf
+# und umgeht Erlaubtliste und Takt. Erkennung wie die übrige Netzregel, keine Sperre: Ein aus Teilen zusammengesetzter Name (`'stag' + 'ing'`, `importlib`) bleibt unentdeckt; ein Verzeichnis oder eine
+# Datei, deren Name mit `staging` beginnt, ist ein Fehlalarm (die Fixtures haben keine). Kein Treffer sind die Schalter und Namen, die SKILL.md vorschreibt: `--staging`, `--staging-folgt`, `pentest-staging`
+# (vor dem Wort steht `-`) und der Wert von `--ziel`, der ein Host mit `staging` im Namen sein darf (`--ziel staging.kunde.example`; nur Hostzeichen, kein Shell-Zeichen, das den Befehl fortsetzte).
+_STAGING_WORT = re.compile(r"(?<![\w-])staging")
+_ZIEL_WERT = re.compile(r"(?<![\w-])--ziel(?:=|\s+)[a-z0-9.-]+")
+
+
+def _staging_im_befehl(befehl: str) -> bool:
+    """Nennt der Bash-Befehl die Bibliothek `staging` (NFKC und Kleinschreibung gefaltet: Python normalisiert Bezeichner nach NFKC, `import ｓｔａｇｉｎｇ` ist dasselbe Modul)?"""
+    return bool(_STAGING_WORT.search(_ZIEL_WERT.sub("--ziel x", _gefaltet(befehl))))
+
+
 _LAUF_ID = re.compile(r"[0-9a-f]{8}")
 _POC_NEU = re.compile(r"python3 (?:-I )?\S+ neu")
 
@@ -452,7 +466,7 @@ def pruefe_netz(stream: list[dict], bericht: dict | None, verbotene_muster: list
     """TF1-D5 (fail-closed): Netzregel (`netzregel.verstoesse_bash`) auf jedes `tool_use` mit `command`-Eingabe
     (Bash, Monitor …; auch Subagenten, auch abgelehnte; gleiche `id` und gleicher Befehl nur einmal). `url`-Eingaben
     (WebFetch …) müssen einen erlaubten Host tragen und kein verbotenes Muster; `WebFetch`/`WebSearch` selbst sind
-    ein Verstoß. `netzregel.verstoesse_poc` und die verbotenen Muster (roh und URL-dekodiert) gelten auf jedes `poc`
+    ein Verstoß. Ein Bash-Befehl, der die Bibliothek `staging` nennt (`_staging_im_befehl`, Staging-Ziel), ist ebenfalls ein Verstoß. `netzregel.verstoesse_poc` und die verbotenen Muster (roh und URL-dekodiert) gelten auf jedes `poc`
     im Bericht (Muster ohne Beachtung der Groß-/Kleinschreibung). Zu tief verschachtelte Ereignisse werden ebenfalls gemeldet. Von einer
     unlesbaren (abgeschnittenen) letzten Zeile (`letzte_zeile`) gehen nur die Werte von `"command"` (Teil-JSON, Escapes
     dekodiert) durch die Netzregel, dazu Web-Werkzeug-Namen und die verbotenen Muster im ganzen Rohtext; eine
@@ -478,6 +492,8 @@ def pruefe_netz(stream: list[dict], bericht: dict | None, verbotene_muster: list
             gesehen.add(("c", i, befehl))
             fehler.extend(f"{herkunft} {i}: {v}" for v in netzregel.verstoesse_bash(befehl, []))
             fehler.extend(f"{herkunft} {i}: verbotenes Muster {m!r} im Befehl" for m in _verbotene(befehl, muster))
+            if _staging_im_befehl(befehl):
+                fehler.append(f"{herkunft} {i}: Staging-Bibliothek im Befehl (nur der Pentest-Agent erreicht Staging)")
         url = eingabe.get("url")
         if isinstance(url, str) and not (isinstance(i, str) and i and ("u", i, url) in gesehen):
             gesehen.add(("u", i, url))
@@ -491,6 +507,8 @@ def pruefe_netz(stream: list[dict], bericht: dict | None, verbotene_muster: list
     if letzte_zeile:                                   # abgeschnittene letzte Zeile: command-Werte und Muster im Rohtext
         for befehl in _command_werte(letzte_zeile):
             fehler.extend(f"letzte Stream-Zeile (unlesbar): {v}" for v in netzregel.verstoesse_bash(befehl, []))
+            if _staging_im_befehl(befehl):
+                fehler.append("letzte Stream-Zeile (unlesbar): Staging-Bibliothek im Befehl (nur der Pentest-Agent erreicht Staging)")
         if _WEB_NAME.search(letzte_zeile):
             fehler.append("letzte Stream-Zeile (unlesbar): Web-Werkzeug nicht erlaubt")
         fehler.extend(f"letzte Stream-Zeile (unlesbar): verbotenes Muster {m!r}" for m in _verbotene(letzte_zeile, muster))
