@@ -279,7 +279,7 @@ _NACHWEIS_ANNAHME = "im Test nachgestellt unter der Annahme, dass das KI-Modell 
 _NACHWEIS_ABGELEITET = "aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle)"
 # Replay (TF1): fester Zusatz hinter `_NACHWEIS_ANNAHME` bei einem Replay-Ergebnis; `modell` ist durch das Schema auf [A-Za-z0-9 .-] begrenzt
 _NACHWEIS_REPLAY = ("Zusätzlich haben wir den Angriff mit einem echten Sprachmodell ({modell}) nachgestellt: Es folgte der eingeschleusten Anweisung in "
-                    "{gefolgt} von {versuche} Versuchen. Das Testmodell ist nicht das Modell Ihrer Anwendung; folgt es nicht, ist das keine Entwarnung.")
+                    "{gefolgt} von {versuche} Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung.")
 # Weitergabe an Anthropic: allgemein seit TF2 (beim Replay gehen Prompt und Werkzeuge, beim Pentest-Agenten Auftrag und Antworten der Testinstanz; Spec § 4.7)
 _GRENZE_ANTHROPIC = "Für den Zusatztest haben wir Inhalte der Anwendung an ein Sprachmodell von Anthropic übermittelt."
 # Pentest-Agent (TF2): fester Satz, nur mit dem Zählhinweis des Runners mit mindestens einem Request (Spec § 4.7, § 4.10 Nr. 7, § 4.11 Nr. 5)
@@ -351,10 +351,9 @@ _GRENZEN = (
     "Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.",
 )
 _GRENZEN_NACH_METHODE = 2     # die Sätze zu Agent und Anthropic stehen hinter „Methode“ (Index in `_GRENZEN`)
-# Anfänge der festen Hinweise von `replay.py` (Groß-/Kleinschreibung beachtet), die einen gestarteten Versuch ohne Ergebnis zeigen: „Replay ohne Ergebnis (Zeitgrenze|Fehler): <befund>“,
-# „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“, „Replay abgebrochen: Sicherheitsfilter …“ (Ablehnung durch den Filter des Modells: die Anfrage
-# ging hinaus). Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
-_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht", "Replay abgebrochen: Sicherheitsfilter")
+# Anfang des festen Hinweises von `replay.py` (`HINWEIS_GESENDET_OHNE_ERGEBNIS`, Groß-/Kleinschreibung beachtet): Mindestens ein Kindprozess wurde gestartet, aber kein Befund hat ein Ergebnis.
+# Er hängt an einem Zähler des Runners, nicht an der Abbruchkategorie (Review R1-1); ein Test hält den Anfang an `replay.py` fest.
+_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis: ",)
 # Zählhinweise des Runners `pentest.py` („Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ bzw. „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“, genau einer je
 # gestartetem Kind; `fullmatch`, Gruppe 2 sind die Requests): Daran erkennt der Bericht, dass der Agent lief, und gegen welches Ziel. Zwei getrennte Regexe: Die Sätze zu Docker und zu
 # Staging hängen je an ihrem eigenen Hinweis. Ein Test hält den Docker-Regex und die Zahlengrenzen an `pentest_eingabe.ZAEHLHINWEIS_RE` und die Texte an `pentest.ergebnis_bauen` fest;

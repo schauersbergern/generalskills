@@ -44,9 +44,11 @@ Dateien unter `<zustand>/dynamisch/` (der Zustandsordner heißt wie in `poc.py`:
 - `runner.lock`, `runner.pid` (`prozess.pid_datei_schreiben`, Befehl `replay`), `runner.log`, `herzschlag` (mtime: `starten` und `warten` berühren sie; der Runner misst
   die Zeit seit dem letzten beobachteten Wechsel monoton, Frist 900 s), `start.json` (`{"version": 1, "lauf", "auftrag", "repo"}`, gelesen von `start_lesen`; absolute Pfade).
 - `replay-status.json`: der Vertrag zwischen Runner (schreibt ihn nach jedem Versuch atomar, `status_schreiben`) und `warten`. `starten` entfernt ihn vor jedem Start. Schema
-  (alle sieben Schlüssel Pflicht, weitere werden ignoriert; `status_pruefen` ist die einzige Prüfung, ein ungültiger Status gilt wie ein fehlender):
+  (die sieben Schlüssel bis `tokens_replay` Pflicht, `versuche_gesendet` optional (Standard 0), weitere werden ignoriert; `status_pruefen` ist die einzige Prüfung, ein ungültiger Status gilt wie ein fehlender):
   `{"version": 1, "zustand": "laeuft" | "fertig" | "abgebrochen", "kategorie": null | <Abbruchkategorie>, "feld": null | <Init-Feld>, "ergebnisse": [<Ergebnis>…],
-  "statistik": [{"befund", "tokens", "dauer_ms", "versuche"}…], "tokens_replay": n}`. `kategorie` ist nur bei `abgebrochen` gesetzt (`ABBRUCH_KATEGORIEN`, außer
+  "statistik": [{"befund", "tokens", "dauer_ms", "versuche"}…], "tokens_replay": n, "versuche_gesendet": g}`. `versuche_gesendet` zählt die Kindprozesse, die der Runner gestartet hat (die
+  Nachricht geht gleich danach an die CLI), unabhängig vom Ausgang des Versuchs; ist es größer als 0 und hat kein Befund ein `replay` mit `versuche`, hängt `ergebnis_bauen` den Hinweis
+  `HINWEIS_GESENDET_OHNE_ERGEBNIS` an. `kategorie` ist nur bei `abgebrochen` gesetzt (`ABBRUCH_KATEGORIEN`, außer
   `runner-abgebrochen`, das `warten` selbst vergibt, aber der Runner bei Herzschlag-Ende und `stoppen` ebenfalls schreiben darf); `feld` nur bei `init-pruefung`
   (`INIT_FELDER`). `<Ergebnis>` wie im Ergebnis-JSON; `replay.modell` ist optional und wird ignoriert (die Ausgabe nennt immer „Claude Sonnet 5.5“); `versuche` 1 bis 3,
   `gefolgt` 0 bis `versuche`; Gründe aus `NICHT_REPLAYBAR_GRUENDE` und `OHNE_ERGEBNIS_GRUENDE`; Befund-ID `S-[1-9][0-9]*`; höchstens 24 Einträge.
@@ -102,7 +104,10 @@ HINWEISE = {
 HINWEIS_OHNE_ERGEBNIS_ZEITGRENZE = "Replay ohne Ergebnis (Zeitgrenze): {befund}"
 HINWEIS_OHNE_ERGEBNIS_FEHLER = "Replay ohne Ergebnis (Fehler): {befund}"
 HINWEIS_KEIN_MITSCHNITT = "Replay nicht möglich: kein Mitschnitt ({befund})"
-LEERER_STATUS = {"version": 1, "zustand": "laeuft", "kategorie": None, "feld": None, "ergebnisse": [], "statistik": [], "tokens_replay": 0}
+# Kein Befund hat ein Ergebnis, aber mindestens ein Kindprozess wurde gestartet (die Nachricht ging an die CLI): der Kundenbericht nennt dann die Weitergabe an Anthropic
+# (Prüfung dort am Anfang „Replay ohne Ergebnis: “, unabhängig von der Abbruchkategorie).
+HINWEIS_GESENDET_OHNE_ERGEBNIS = "Replay ohne Ergebnis: Nachricht an die claude-CLI übergeben"
+LEERER_STATUS = {"version": 1, "zustand": "laeuft", "kategorie": None, "feld": None, "ergebnisse": [], "statistik": [], "tokens_replay": 0, "versuche_gesendet": 0}
 
 
 # ------------------------------------------------------------------------------------ Meldungen und Abbruch
@@ -234,10 +239,11 @@ def status_pruefen(daten: object) -> dict | None:
         return None
     ergebnisse = [_ergebnis_pruefen(e) for e in eintraege]
     zahlen = [_statistik_pruefen(s) for s in statistik]
-    if None in ergebnisse or None in zahlen or not _ganzzahl(daten["tokens_replay"]):
+    gesendet = daten.get("versuche_gesendet", 0)
+    if None in ergebnisse or None in zahlen or not _ganzzahl(daten["tokens_replay"]) or not _ganzzahl(gesendet):
         return None
     return {"version": 1, "zustand": zustand, "kategorie": kategorie, "feld": feld, "ergebnisse": ergebnisse, "statistik": zahlen,
-            "tokens_replay": daten["tokens_replay"]}
+            "tokens_replay": daten["tokens_replay"], "versuche_gesendet": gesendet}
 
 
 def status_schreiben(dynamisch: str, status: dict) -> None:
@@ -270,6 +276,8 @@ def ergebnis_bauen(status: dict) -> dict:
             hinweise.append(HINWEIS_OHNE_ERGEBNIS_FEHLER.format(befund=e["befund"]))
         elif e.get("ohne_ergebnis") == "kein-mitschnitt":
             hinweise.append(HINWEIS_KEIN_MITSCHNITT.format(befund=e["befund"]))
+    if status.get("versuche_gesendet", 0) > 0 and not any("versuche" in e.get("replay", {}) for e in status["ergebnisse"]):
+        hinweise.append(HINWEIS_GESENDET_OHNE_ERGEBNIS)
     return {"modell": MODELL_ANZEIGE, "ergebnisse": status["ergebnisse"], "hinweise": hinweise, "statistik": status["statistik"],
             "tokens_replay": status["tokens_replay"]}
 

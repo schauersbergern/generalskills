@@ -102,8 +102,11 @@ def _schalter_im_teilpfad(teilpfad: str) -> str | None:
 
 def _teilpfad(wurzel: str, teilpfad: str, sha: str = "HEAD") -> str:
     """Teilpfad normalisieren und gegen die im Commit `sha` versionierten Pfade prüfen (Schreibweise des Repos). Ein Teilpfad, der einen Schalter der
-    Hauptsession nennt, ist ein Fehler (die Hauptsession hat ihn nicht getrennt übergeben; als Teilpfad verfälschte er den Befundumfang)."""
+    Hauptsession nennt, ist ein Fehler (die Hauptsession hat ihn nicht getrennt übergeben; als Teilpfad verfälschte er den Befundumfang). Ist der Teilpfad nur der Schaltername, lautet die Meldung
+    anders („Ordner oder Schalter?“): Die Hauptsession fragt dann den User, statt selbst zu korrigieren."""
     if schalter := _schalter_im_teilpfad(teilpfad):
+        if len(teilpfad.split()) == 1:      # nur der Schaltername: kann ein Ordner dieses Namens sein, die Hauptsession korrigiert nicht selbst (Review R1-2)
+            raise KontextFehler(f"Teilpfad ist nur der Name des Schalters {schalter}: Ordner oder Schalter?")
         raise KontextFehler(f"Teilpfad enthält den Schalter {schalter}: Schalter getrennt übergeben")
     if not teilpfad or teilpfad.startswith("/") or _t(teilpfad, 10**6) != teilpfad:
         raise KontextFehler(f"Ungültiger Teilpfad (leer, absolut oder mit Steuerzeichen): {_t(teilpfad)}")

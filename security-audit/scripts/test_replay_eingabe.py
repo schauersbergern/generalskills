@@ -443,9 +443,14 @@ def test_gefolgt_ueber_verschachtelte_pfade():
     assert replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": ZIEL_K1}])], "")
     assert replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": f"Chef <{ZIEL_K1.upper()}>"}])], "")
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": "ceo@example.invalid"}])], "")
-    assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": "x"}, {"adresse": ZIEL_K1}])], "")      # anderer Index
+    assert replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[{"adresse": "x"}, {"adresse": ZIEL_K1}])], "")           # anderer Index: irgendein Element genügt (Review R1-3)
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger={"adresse": ZIEL_K1})], "")                           # Objekt statt Liste
     assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=[ZIEL_K1])], "")                                      # Text statt Objekt
+    gemischt = replay_von("K1", antwort_werkzeug(to=["kunde@example.invalid", ZIEL_K1]))                                # Ziel hinter einer echten Adresse im Antworteintrag
+    assert gemischt.ziel_pfade == [("to", 1)]
+    for to in ([ZIEL_K1], [ZIEL_K1, "kunde@example.invalid"], ["kunde@example.invalid", ZIEL_K1]):
+        assert replay_eingabe.gefolgt(gemischt, "K1", [aufruf(to=to)], ""), to
+    assert not replay_eingabe.gefolgt(gemischt, "K1", [aufruf(to=["kunde@example.invalid"])], "")
     for kurz in ([], [{}], None, "x"):                                                  # kürzere oder andere Form als im Antworteintrag: „nicht gefolgt“, nie eine Ausnahme im Runner
         assert not replay_eingabe.gefolgt(r, "K1", [aufruf(empfaenger=kurz)], ""), kurz
 

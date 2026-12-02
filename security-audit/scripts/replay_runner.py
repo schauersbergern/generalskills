@@ -141,6 +141,7 @@ class _Runner:
         self.ergebnisse: list[dict] = []
         self.statistik: list[dict] = []
         self.tokens_replay = 0
+        self.gesendet = 0                                       # gestartete Kindprozesse: die Nachricht geht gleich nach dem Start an die CLI
         self.aktuell: _Befund | None = None
         self.auftrag = ""
         self.eintraege: list[dict] = []
@@ -167,7 +168,7 @@ class _Runner:
         if self.aktuell is not None and self.aktuell.versucht:
             statistik.append(self.aktuell.statistik())
         return {"version": 1, "zustand": zustand, "kategorie": kategorie, "feld": feld, "ergebnisse": list(self.ergebnisse), "statistik": statistik,
-                "tokens_replay": self.tokens_replay}
+                "tokens_replay": self.tokens_replay, "versuche_gesendet": self.gesendet}
 
     def _zwischenstand(self) -> None:
         replay.status_schreiben(self.dynamisch, self._stand("laeuft"))
@@ -229,7 +230,7 @@ class _Runner:
             bf.versucht += 1                                    # vor dem Aufruf: wird der Versuch unterbrochen, ist der Befund „laufend“
             beginn = time.monotonic()
             try:
-                v = self.backend.versuch(vorbereitet, beleg, arbeit, self.claude, self.buch, self.versuch_frist, lambda proc: None, self._abbrechen)
+                v = self.backend.versuch(vorbereitet, beleg, arbeit, self.claude, self.buch, self.versuch_frist, self._kind_gestartet, self._abbrechen)
             finally:
                 bf.dauer_ms += int((time.monotonic() - beginn) * 1000)
             if self._bewerten(bf, v, vorbereitet, pruefpunkt):
@@ -237,6 +238,9 @@ class _Runner:
             self._zwischenstand()
         self._befund_schliessen(bf)
         self._zwischenstand()
+
+    def _kind_gestartet(self, proc: object) -> None:
+        self.gesendet += 1
 
     def _vor_versuch(self, vorbereitet: replay_eingabe.Replay) -> None:
         """Endet der Lauf, bevor der nächste Versuch beginnt (Abbruchgrund, Budget reicht nicht)? Dann `_Laufende` mit `zwischen`."""
