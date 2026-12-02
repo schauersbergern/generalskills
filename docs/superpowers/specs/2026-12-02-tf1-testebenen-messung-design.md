@@ -131,6 +131,24 @@ Zusätzlich in der Verifikation (Hauptsession, kein Unit-Test): `summarize-all -
 9. **Literale Erwartungswerte in TF1-D5** sind zulässig: Sie sind die Zusage „dieselben Zahlen wie vor dem Umbau“ aus dem Feature-File.
 10. **Eintragsregel für `gekoppelt`** (welche Rolle wann) kommt mit TF2; TF1 dokumentiert nur Befehl, Feld und Spalte.
 
-## 8. Offene Review-Punkte
+## 8. Nachträge aus Spec-Review R1 (0/3/11), alles angenommen
+
+Diese Nachträge gehen den Abschnitten 3–7 vor.
+
+- **N1 (W1) Timeout-Test.** Zu TF1-D3 kommt der Fall „`gh` hängt“: Stub mit `exec sleep 5`, `AGENT_STATS_GH_TIMEOUT=1`, Befehl endet in < 4 s mit Exit ≠ 0, Owner und Konto in der Meldung, kein Traceback, keine Tabelle (Vorbild `test_agent_stats.py:360-371`). Ungültiger Wert in `AGENT_STATS_GH_TIMEOUT` → Standard 120 s mit Hinweis auf stderr (wie `git()` `:140`).
+- **N2 (W2) Formatfehler-Test.** Zu TF1-D3 kommt ein Stub-Eintrag ohne `repository.nameWithOwner` und einer mit `number` als String: Exit ≠ 0, keine Tabelle. Ein `state` außer `open`, `merged`, `closed` ist ebenfalls Formatfehler.
+- **N3 (W3) Token je Owner.** TF1-D1 bekommt den gemischten Fall `--owner a:ka --owner b:kb --owner c` (c ohne Konto). Der Stub gibt die Daten eines Owners mit Konto nur bei passendem `GH_TOKEN` heraus und die eines Owners ohne Konto nur, wenn `GH_TOKEN` fehlt (bzw. dem Wert aus der Testumgebung entspricht). Die neuen Tests nehmen `GH_TOKEN` und `GITHUB_TOKEN` aus der geerbten Umgebung. In den Fällen zu TF1-D3 steht der Token-String des Stubs weder in stdout noch in stderr. Umsetzung: Umgebung je Aufruf kopieren, nie `os.environ` ändern.
+- **N4 Anhebung vollständig.** `hebe_an` hebt im Agenten-Block (Kopf bis Blockende, `agenten_ende`) **jede** Tabellenzeile mit 16 Zellen an, auch Zeilen mit Nummern wie „14b“, die `ist_datenzeile` nicht als Daten zählt; außerhalb des Blocks nur Zeilen mit `ist_datenzeile`. So hat die Tabelle durchgehend 17 Spalten (Feature-File). Die Zahlen ändert das nicht.
+- **N5 Reihenfolge in `bewerte`.** `hebe_an` läuft vor dem Zugriff `c = zellen(…)[:len(SPALTEN)]` (`:966`). Der Fall `bewerte` in TF1-D5 setzt `gekoppelt` auf einer alten Zeile mit 16 Zellen.
+- **N6 Zählweise.** Die neue Spalte ist die **17. Spalte (Index 16)**; „Spalte 16“ in 3.1 meint den Index.
+- **N7 Dubletten-Auswahl.** `urteile` in `cmd_summarize_all` (`:545`) zählt Zeilen mit `gek` mit (Bestandsdateien unverändert, weil dort `gek` fehlt).
+- **N8 Meldung bei `gh`-Fehler:** alle Zeilen von `gh`-stderr, einzeilig zusammengefügt, gekürzt auf 300 Zeichen (der Grund steht oft erst in Zeile 2).
+- **N9 Ziffern:** 17. Zelle nur per `re.fullmatch(r"[0-9]+", …)` als Zahl (kein `isdigit`, „²“ ließe `int()` abstürzen).
+- **N10 Stichtag:** `--stichtag 2026-12-2` → Abbruch vor `gh` (Fall in TF1-D3). Prüfung per `dt.date.fromisoformat` plus Format `\d{4}-\d{2}-\d{2}`.
+- **N11 TF1-D4** prüft zusätzlich `null`.
+- **N12 Grenze dokumentieren:** `gh search prs --json` gibt `incomplete_results` der Search-API vermutlich nicht weiter; eine serverseitig abgebrochene Suche wäre still unvollständig. Steht im Docstring und in SKILL.md als Grenze (Verdacht, nicht belegt).
+- **N13 (aus TF2-Spec-Review) `Druckprobe` in `PRUEFROLLEN`** (`:298`), damit `summarize` unbewertete Druckproben meldet.
+
+## 9. Offene Review-Punkte
 
 (noch keine)
