@@ -340,9 +340,9 @@ _GRENZEN = (
     "Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.",
 )
 _GRENZEN_VOR_REPLAY = 2       # der Satz zum Replay steht hinter „Methode“ (Index in `_GRENZEN`)
-# Anfänge der festen Hinweise von `replay.py` (Groß-/Kleinschreibung beachtet), die einen gestarteten Versuch ohne Ergebnis zeigen: „Replay ohne Ergebnis (Zeitgrenze|Fehler): <befund>“,
-# „Replay abgebrochen (Zeitgrenze|Runner beendet ohne Ergebnis)“, „Abo-Limit erreicht“. Auch dann gingen Prompt und Werkzeuge an Anthropic; ein Test hält sie an `replay.py` fest.
-_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis (", "Replay abgebrochen (", "Abo-Limit erreicht")
+# Anfang des festen Hinweises von `replay.py` (`HINWEIS_GESENDET_OHNE_ERGEBNIS`, Groß-/Kleinschreibung beachtet): Mindestens ein Kindprozess wurde gestartet, aber kein Befund hat ein Ergebnis.
+# Er hängt an einem Zähler des Runners, nicht an der Abbruchkategorie (Review R1-1); ein Test hält den Anfang an `replay.py` fest.
+_REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis: ",)
 _FUSS = "Manibase · vertraulich"
 
 
@@ -416,7 +416,7 @@ def _nachweis(b: dict) -> str:
 
 
 def _grenzen(gelistet: list[dict], hinweise: object) -> tuple[str, ...]:
-    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten Versuch ohne Ergebnis steht der Satz zur
+    """Sätze unter „Umfang und Grenzen“; mit mindestens einem Replay-Ergebnis oder dem Hinweis auf einen gestarteten Kindprozess ohne Ergebnis steht der Satz zur
     Weitergabe an Anthropic hinter „Methode“."""
     versuch = isinstance(hinweise, list) and any(isinstance(h, str) and h.startswith(_REPLAY_VERSUCH_HINWEISE) for h in hinweise)
     if not versuch and not any(_replay_ergebnis(b) for b in gelistet):
