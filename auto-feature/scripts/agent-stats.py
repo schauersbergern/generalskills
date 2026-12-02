@@ -24,7 +24,7 @@ nicht verfügbar); AGENT_STATS_REPOS (Ordner für summarize-all wie --repos, mit
 0 < t <= 86400, sonst Standard mit Hinweis).
 
 tests-im-diff liest das Testverhältnis aus den Bodies der auto-feature-PRs (`gh search prs "Tests im Diff"` je
-Owner; mit :<konto> läuft die Suche mit dem Token aus `gh auth token --user <konto>`, nur für diesen Aufruf). Es
+Owner; mit :<konto> läuft die Suche mit dem Token aus `gh auth token --user <konto>`, nur für die Suche dieses Owners). Es
 liest erst alle Owner, zählt dann und gibt zuletzt die Tabelle aus: n, Median und gepooltes Verhältnis
 (Σ Test / Σ Code) je Repo und gesamt, mit --stichtag getrennt nach Erstellung vor und ab dem Datum (UTC). Jeder
 Fehler (gh fehlt, hängt, scheitert, Konto nicht angemeldet, Limit, geändertes Format) endet mit Exit 1, Owner und
