@@ -403,9 +403,10 @@ def _command_werte(zeile: str) -> list[str]:
 # starten --ziel` rufen sie auf. Ein Session-Bash-Befehl, der `staging` als Wortanfang nennt (Skriptpfad, `import staging`, `-m staging`, `from staging import …`), ruft sie am MCP-Server vorbei auf
 # und umgeht Erlaubtliste und Takt. Erkennung wie die übrige Netzregel, keine Sperre: Ein aus Teilen zusammengesetzter Name (`'stag' + 'ing'`, `importlib`) bleibt unentdeckt; ein Verzeichnis oder eine
 # Datei, deren Name mit `staging` beginnt, ist ein Fehlalarm (die Fixtures haben keine). Kein Treffer sind die Schalter und Namen, die SKILL.md vorschreibt: `--staging`, `--staging-folgt`, `pentest-staging`
-# (vor dem Wort steht `-`) und der Wert von `--ziel`, der ein Host mit `staging` im Namen sein darf (`--ziel staging.kunde.example`; nur Hostzeichen, kein Shell-Zeichen, das den Befehl fortsetzte).
+# (vor dem Wort steht `-`) und der Wert von `--ziel`, der ein Host mit `staging` im Namen sein darf (`--ziel staging.kunde.example`, auch `--ziel=…` und in einfachen oder doppelten Anführungszeichen, die
+# SKILL.md nicht verbietet; nur Hostzeichen, kein Shell-Zeichen, das den Befehl fortsetzte).
 _STAGING_WORT = re.compile(r"(?<![\w-])staging")
-_ZIEL_WERT = re.compile(r"(?<![\w-])--ziel(?:=|\s+)[a-z0-9.-]+")
+_ZIEL_WERT = re.compile(r"""(?<![\w-])--ziel(?:=|\s+)(?:'[a-z0-9.-]+'|"[a-z0-9.-]+"|[a-z0-9.-]+)""")
 
 
 def _staging_im_befehl(befehl: str) -> bool:

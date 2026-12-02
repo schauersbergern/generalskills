@@ -373,7 +373,9 @@ aendert sie nie; Format, Ablauf des Eintrags, Bindung an ein Repo, `schreibend` 
 Der Agent nutzt dieselben zwei Werkzeuge, aber einen eigenen Client im Wegwerf-Container (`staging.py`, eine Bibliothek ohne Aufruf von Hand): nur der
 freigegebene Host mit Port und Schema, Weiterleitungen nie verfolgt, hoechstens 2 Requests pro Sekunde, kein Netzziel im Request. Staging liefert nur
 Kandidaten, Belege gibt es nur aus Docker (die Pruefer pruefen nur gegen `p1`), und der Host steht in keinem Bericht, Hinweis oder Kundenbericht. Mit dem
-Staging-Durchgang gehen Antworten der Staging-Umgebung (maskiert, Zugangswerte nie) an Anthropic. Ohne `ziel=` bleibt alles wie bisher, die Liste wird nie gelesen.
+Staging-Durchgang gehen Antworten der Staging-Umgebung an Anthropic, den Host maskiert der Skill. Der Agent bekommt nur Platzhalter statt der
+Zugangswerte; spiegelt die Staging-App einen Zugangswert zurueck, wird er in den Formen roh, JSON, URL und Base64 maskiert, andere Kodierungen nicht.
+Ohne `ziel=` bleibt alles wie bisher, die Liste wird nie gelesen.
 Einmalig einzurichten (Ops, nur du):
 
 - Erlaubtliste anlegen und die Rechte setzen: `mkdir -p ~/.claude/security-audit`, Eintrag nach dem Beispiel in `references/dynamisch.md` schreiben, dann
