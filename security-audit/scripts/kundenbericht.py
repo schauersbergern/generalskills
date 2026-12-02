@@ -41,6 +41,7 @@ from html.parser import HTMLParser
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bericht  # noqa: E402
 import gitkopie  # noqa: E402
+import pentest_eingabe  # noqa: E402                # nur `ZAEHLHINWEIS_STAGING_RE` (der Regex des Staging-Zählhinweises)
 import poc  # noqa: E402
 from gitkopie import _t  # noqa: E402
 
@@ -247,11 +248,12 @@ def _pruefen(daten: object) -> None:
                 treffer.append((b["id"], feld, "schema", schema[(b["id"], feld)]))
     treffer += bericht.kunden_verstoesse(daten)
     treffer += [("Kopf", feld, regel, detail) for feld, regel, detail in kopf if detail == bericht.ZU_VIELE_TOKEN]       # nicht prüfbar: wie die Befundfelder
-    if not treffer:
+    host = bericht.staging_host_fehler(daten)       # TF3: der Host einer Staging-Umgebung steht in keinem Feld und keinem Hinweis (ohne Wert und Ort gemeldet)
+    if not treffer and not host:
         return
     treffer.sort(key=lambda t: (reihenfolge.get(t[0], len(reihenfolge)), _FELD_REIHENFOLGE.get(t[1], 9)))
     zeilen = [f"{i} {feld}: Regel {regel}" + (f" ({detail})" if detail else "") for (i, feld, regel, detail) in treffer]
-    raise Abbruch(2, "inhalt", _kappen(zeilen))
+    raise Abbruch(2, "inhalt", _kappen(host + zeilen))      # die Meldung zum Host zuerst: hinter vielen Treffern fiele sie der Kappung zum Opfer
 
 
 # ------------------------------------------------------------------------------------ Markdown
@@ -283,6 +285,10 @@ _GRENZE_ANTHROPIC = "Für den Zusatztest haben wir Inhalte der Anwendung an ein 
 # Pentest-Agent (TF2): fester Satz, nur mit dem Zählhinweis des Runners mit mindestens einem Request (Spec § 4.7, § 4.10 Nr. 7, § 4.11 Nr. 5)
 _GRENZE_AGENT = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) die Anwendung in einer isolierten Testinstanz angegriffen; "
                  "Funde, die sich einer Stelle im Code zuordnen ließen, wurden wie alle anderen geprüft.")
+
+# Pentest-Agent gegen die Staging-Umgebung (TF3): fester Satz, nur mit dem Staging-Zählhinweis mit mindestens einem Request (Spec § 4.6, § 4.9 Nr. 10)
+_GRENZE_STAGING = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) eine freigegebene Staging-Umgebung mit synthetischen Testdaten untersucht; "
+                   "Beobachtungen dort wurden ausschließlich in der isolierten Testinstanz nachgeprüft.")
 
 # Management-Zusammenfassung: je Stufe die Auswirkung (nur bei `bestätigt`, enthält „ausnutzbar“, Singular und Plural) und die Empfehlung
 # für bestätigte und für nur unbestätigte Lagen (R1-K11, K13), je als (Singular, Plural): der Singular steht bei genau einer
@@ -348,8 +354,11 @@ _GRENZEN_NACH_METHODE = 2     # die Sätze zu Agent und Anthropic stehen hinter 
 # Anfang des festen Hinweises von `replay.py` (`HINWEIS_GESENDET_OHNE_ERGEBNIS`, Groß-/Kleinschreibung beachtet): Mindestens ein Kindprozess wurde gestartet, aber kein Befund hat ein Ergebnis.
 # Er hängt an einem Zähler des Runners, nicht an der Abbruchkategorie (Review R1-1); ein Test hält den Anfang an `replay.py` fest.
 _REPLAY_VERSUCH_HINWEISE = ("Replay ohne Ergebnis: ",)
-# Zählhinweis des Runners `pentest.py` („Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“, genau einer je gestartetem Kind; `fullmatch`, Gruppe 2 sind die Requests):
-# Daran erkennt der Bericht, dass der Agent lief. Ein Test hält Regex und Zahlengrenzen an `pentest_eingabe.ZAEHLHINWEIS_RE` und die Texte an `pentest.ergebnis_bauen` fest.
+# Zählhinweise des Runners `pentest.py` („Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ bzw. „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“, genau einer je
+# gestartetem Kind; `fullmatch`, Gruppe 2 sind die Requests): Daran erkennt der Bericht, dass der Agent lief, und gegen welches Ziel. Zwei getrennte Regexe: Die Sätze zu Docker und zu
+# Staging hängen je an ihrem eigenen Hinweis. Ein Test hält den Docker-Regex und die Zahlengrenzen an `pentest_eingabe.ZAEHLHINWEIS_RE` und die Texte an `pentest.ergebnis_bauen` fest;
+# den Staging-Regex gibt `pentest_eingabe.ZAEHLHINWEIS_STAGING_RE` vor (hier nur wiederverwendet).
+_STAGING_ZAEHLHINWEIS = pentest_eingabe.ZAEHLHINWEIS_STAGING_RE
 _AGENT_ZAEHLHINWEIS = re.compile(r"Pentest-Agent: (0|[1-9][0-9]{0,8}) Kandidaten, (0|[1-9][0-9]{0,8}) Requests \(Docker-Instanz\)")
 _FUSS = "Manibase · vertraulich"
 
@@ -424,16 +433,19 @@ def _nachweis(b: dict) -> str:
 
 
 def _grenzen(gelistet: list[dict], hinweise: object) -> tuple[str, ...]:
-    """Sätze unter „Umfang und Grenzen“; hinter „Methode“ steht, wenn der Agent lief (Zählhinweis des Runners mit mindestens einem Request), der Satz zum
-    Angreifer-Agenten und danach, bei jedem Zählhinweis (auch mit 0 Requests), mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten
-    Versuch ohne Ergebnis der Satz zur Weitergabe an Anthropic (je höchstens einmal)."""
+    """Sätze unter „Umfang und Grenzen“; hinter „Methode“ stehen, je höchstens einmal und in dieser Reihenfolge: bei einem Docker-Zählhinweis des Runners mit mindestens einem Request der Satz
+    zum Angreifer-Agenten in der Testinstanz, bei einem Staging-Zählhinweis mit mindestens einem Request der Satz zur Staging-Umgebung und danach, bei jedem Zählhinweis (auch mit 0 Requests,
+    auch nur Staging), mit mindestens einem Replay-Ergebnis oder einem Hinweis auf einen gestarteten Versuch ohne Ergebnis der Satz zur Weitergabe an Anthropic."""
     texte = [h for h in hinweise if isinstance(h, str)] if isinstance(hinweise, list) else []
-    agent = [m for h in texte if (m := _AGENT_ZAEHLHINWEIS.fullmatch(h))]
+    docker = [m for h in texte if (m := _AGENT_ZAEHLHINWEIS.fullmatch(h))]
+    staging = [m for h in texte if (m := _STAGING_ZAEHLHINWEIS.fullmatch(h))]
     versuch = any(h.startswith(_REPLAY_VERSUCH_HINWEISE) for h in texte)
     zusatz = []
-    if any(int(m.group(2)) >= 1 for m in agent):
+    if any(int(m.group(2)) >= 1 for m in docker):
         zusatz.append(_GRENZE_AGENT)
-    if agent or versuch or any(_replay_ergebnis(b) for b in gelistet):
+    if any(int(m.group(2)) >= 1 for m in staging):
+        zusatz.append(_GRENZE_STAGING)
+    if docker or staging or versuch or any(_replay_ergebnis(b) for b in gelistet):
         zusatz.append(_GRENZE_ANTHROPIC)
     if not zusatz:
         return _GRENZEN

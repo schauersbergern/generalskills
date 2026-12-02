@@ -46,6 +46,14 @@ def _ohne_pdf_werkzeuge(monkeypatch):
     monkeypatch.setenv("SECURITY_AUDIT_OHNE", "pandoc,weasyprint")
 
 
+@pytest.fixture(autouse=True)
+def home(tmp_path_factory, monkeypatch):
+    """TF3: Ein Bericht mit Staging-Beleg wird gegen `~/.claude/security-audit/ziele.json` geprüft; `HOME` zeigt immer auf ein leeres Temp-Verzeichnis (die echte Liste wird nie gelesen)."""
+    h = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(h))
+    return h
+
+
 def befund(nr=1, **kw):
     b = {"id": f"S-{nr}", "stufe": "P1", "status": "bestätigt", "datei": "src/api/orders.ts", "zeile": 11,
          "kategorie": "A01", "titel": "Fremde Bestellungen einsehbar", "beschreibung": "Erste Zeile\nZweite Zeile",
@@ -918,6 +926,149 @@ def test_agent_satz_nur_bei_requests():
         assert bericht.text_verstoesse(zeile) == [], zeile
 
 
+STAGING_SATZ = ("Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) eine freigegebene Staging-Umgebung mit synthetischen Testdaten untersucht; "
+                "Beobachtungen dort wurden ausschließlich in der isolierten Testinstanz nachgeprüft.")
+STAGING_ZAEHL = lambda n, r: pentest_eingabe.zaehlhinweis(n, r, staging=True)  # noqa: E731
+
+
+def test_staging_satz_nur_bei_staging_requests():
+    """TF3, Spec § 4.6, § 4.9 Nr. 10: Der feste Satz zur Staging-Umgebung ist eine Zusage nach außen und steht nur, wenn der Staging-Zählhinweis des Runners (ganzer Text,
+    `fullmatch`) mindestens einen Request meldet. Ohne Request (etwa `ziel-abgelaufen` gleich nach dem Start: Zählhinweis mit 0 Requests), bei einem Docker-Zählhinweis, bei
+    einem Text, der dem Staging-Hinweis nur ähnelt, bei `quelle` allein und bei den Vorprüfungshinweisen des Staging-Laufs würde der Bericht sonst behaupten, eine Staging-Umgebung
+    sei untersucht worden. Er steht einmal, hinter „Methode“, nach dem Satz zum Docker-Agenten und vor dem Satz zu Anthropic; der Wortlaut besteht die Schreibregeln."""
+    basis = kundenbericht._GRENZEN
+    for n, r in ((0, 1), (3, 1), (2, 100), (0, 999_999_999)):
+        md = md_von(befund(), hinweise=[STAGING_ZAEHL(n, r)])
+        assert grenzen_saetze(md) == [*basis[:2], STAGING_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]], (n, r)
+    doppelt = md_von(befund(), hinweise=[STAGING_ZAEHL(1, 5), STAGING_ZAEHL(2, 7)])
+    assert doppelt.count(STAGING_SATZ) == 1 and doppelt.count(DATEN_AN_ANTHROPIC) == 1, "je Satz einmal je Bericht"
+    beide = md_von(befund(), hinweise=[pentest_eingabe.zaehlhinweis(1, 5), STAGING_ZAEHL(1, 5)])
+    assert grenzen_saetze(beide) == [*basis[:2], AGENT_SATZ, STAGING_SATZ, DATEN_AN_ANTHROPIC, *basis[2:]]
+
+    # Ziel entzogen: der Runner meldet den Zählhinweis auch ohne Request; ohne Request keine Zusage, mit Requests schon
+    for requests, erwartet in ((0, False), (4, True)):
+        status = agent_status(zustand="abgebrochen", kategorie="ziel-abgelaufen", kind_gestartet=True, requests=requests)
+        md = md_von(befund(), hinweise=pentest.ergebnis_bauen(status, "staging")["hinweise"])
+        assert (STAGING_SATZ in md) is erwartet and DATEN_AN_ANTHROPIC in md, requests
+
+    zaehl = STAGING_ZAEHL(3, 5)
+    ohne = [None, STAGING_ZAEHL(0, 0), STAGING_ZAEHL(4, 0), pentest_eingabe.zaehlhinweis(3, 5)]
+    ohne += list(pentest_eingabe.HINWEISE_STAGING.values()) + [pentest_eingabe.HINWEIS_ZEITGRENZE_STAGING, pentest_eingabe.HINWEIS_REQUEST_BUDGET_STAGING,
+                                                              pentest_eingabe.ungueltig_hinweis(3, staging=True)]
+    ohne += [zaehl + " ", zaehl + "\n", " " + zaehl, f"Außerhalb des Teilpfads: {zaehl}", zaehl.replace("5 Requests", "05 Requests"),
+             zaehl.replace("5 Requests", "1000000000 Requests"), zaehl.replace("5 Requests", "-1 Requests"), zaehl.replace("5 Requests", "\uff15 Requests"),
+             zaehl.replace("(Staging)", "(staging)"), zaehl.replace("(Staging)", ""), zaehl + " (Docker-Instanz)"]
+    for text in ohne:
+        assert STAGING_SATZ not in md_von(befund(), hinweise=[] if text is None else [text]), text
+    nur_quelle = md_von(befund(quelle=["pentest-agent-staging"]))
+    assert STAGING_SATZ not in nur_quelle and "Anthropic" not in nur_quelle, "die Erkennung hängt am Hinweis, nicht an `quelle`"
+    for text in (STAGING_SATZ, md_von(befund(), hinweise=[STAGING_ZAEHL(2, 40)])):
+        assert bericht.text_verstoesse(text) == [], text
+
+
+BERICHT = os.path.join(SKRIPTE, "bericht.py")
+HOST_AKTUELL = "stg-alpha.kunde.invalid"
+HOST_ABGELAUFEN = "alt-beta.kunde.invalid"
+
+
+def ziele_schreiben(home, modus=0o600):
+    """Erlaubtliste mit einem gültigen und einem abgelaufenen Eintrag (Testhosts unter `.invalid`)."""
+    pfad = home / ".claude" / "security-audit" / "ziele.json"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    liste = {"version": 1, "ziele": [{"host": HOST_AKTUELL, "schema": "https", "port": 443, "ablauf": "2999-01-01"},
+                                     {"host": HOST_ABGELAUFEN, "schema": "https", "port": 443, "ablauf": "2000-01-01"}]}
+    pfad.write_text(json.dumps(liste), encoding="utf-8")
+    pfad.chmod(modus)
+
+
+def test_host_in_kundenfeld_abgelehnt(tmp_path, home):
+    """TF3-D5, Spec § 4.8 Nr. 8, § 4.9 Nr. 7: Der Host einer Staging-Umgebung steht nie im Bericht. Hat der Agent oder die Hauptsession ihn in ein Kundenfeld, einen anderen
+    Befundtext oder einen Hinweis geschrieben, lehnen `kundenbericht.py erstellen` (Exit 2, Kategorie `inhalt`) und `bericht.py rendern` (Exit 2) ab, ohne den Wert zu nennen und
+    ohne Datei: sonst ginge der Name der Kundenumgebung in einen Bericht an Dritte. Geprüft wird gegen alle Einträge der Liste (auch abgelaufene, auch bei zu offenen Rechten),
+    ohne Beachtung der Schreibweise, und nur bei einem Staging-Bericht (`quelle` `pentest-agent-staging` oder Staging-Zählhinweis); ohne Liste entfällt die Prüfung."""
+    ziele_schreiben(home)
+    zaehl = STAGING_ZAEHL(2, 5)
+    for modus in (0o600, 0o644):
+        ziele_schreiben(home, modus)
+        faelle = [("kundenfeld", befund(zusammenfassung=ZUSAMMENFASSUNG + f" Betroffen ist {HOST_AKTUELL.upper()}.", quelle=["pentest-agent-staging"]), []),
+                  ("befundtext", befund(beschreibung=f"Erste Zeile\nauf {HOST_AKTUELL}", quelle=["reviewer", "pentest-agent-staging"]), []),
+                  ("hinweis-abgelaufener-host", befund(), [zaehl, f"Notiz zu {HOST_ABGELAUFEN}"]),
+                  ("hinweis-mit-quelle", befund(quelle=["pentest-agent-staging"]), [f"Notiz zu {HOST_AKTUELL.title()}"])]
+        for name, b, hinweise in faelle:
+            ordner = tmp_path / f"e-{modus}-{name}"
+            pfad = schreibe(ordner, bericht_daten(b, hinweise=hinweise))
+            p = lauf(pfad)
+            assert p.returncode == 2 and zeilen(p)[0] == "kategorie: inhalt", (name, p.stdout + p.stderr)
+            assert "Staging-Host im Bericht" in p.stdout, (name, p.stdout)
+            assert "kunde.invalid" not in (p.stdout + p.stderr).lower(), "die Meldung nennt den Host nie"
+            assert inhalt(ordner) == [BASIS + ".json"], "keine Kundendateien"
+            r = subprocess.run([sys.executable, "-I", BERICHT, "rendern", str(pfad)], capture_output=True, text=True)
+            assert r.returncode == 2 and "Staging-Host im Bericht" in r.stderr, (name, r.stderr)
+            assert "kunde.invalid" not in (r.stdout + r.stderr).lower() and inhalt(ordner) == [BASIS + ".json"], name
+
+    # ohne Staging-Beleg keine Prüfung (Docker-Bericht mit Docker-Zählhinweis), ohne Liste ebenfalls
+    ohne_beleg = schreibe(tmp_path / "docker", bericht_daten(befund(), hinweise=[pentest_eingabe.zaehlhinweis(1, 2), f"Notiz zu {HOST_AKTUELL}"]))
+    assert lauf(ohne_beleg).returncode == 3
+    assert subprocess.run([sys.executable, "-I", BERICHT, "rendern", str(ohne_beleg)], capture_output=True, text=True).returncode == 0
+    (home / ".claude" / "security-audit" / "ziele.json").unlink()
+    ohne_liste = schreibe(tmp_path / "ohne-liste", bericht_daten(befund(quelle=["pentest-agent-staging"]), hinweise=[zaehl, f"Notiz zu {HOST_AKTUELL}"]))
+    assert lauf(ohne_liste).returncode == 3
+    assert subprocess.run([sys.executable, "-I", BERICHT, "rendern", str(ohne_liste)], capture_output=True, text=True).returncode == 0
+
+
+def test_host_pruefung_wortgrenze(home):
+    """TF3 Härtung B, Spec § 4.8 Nr. 8: Die Prüfung vergleicht den Host als Namen, nicht als beliebigen Teilstring. Ohne Wortgrenze lehnte sie jeden Staging-Bericht ab, dessen Text einen
+    anderen Namen mit demselben Ende oder Anfang nennt (`webapp.dev` enthält `app.de`; ein kurzer Host-Name trifft so fast jeden Bericht), und die Meldung nennt weder Wert noch Ort: Die
+    Hauptsession fände nichts zu korrigieren, und der Kundenbericht entstünde nie. Umgekehrt muss jede Schreibweise des Hosts treffen, die ihn zeigt: in einer URL, mit Port, in Klammern,
+    in Großbuchstaben, als Teil eines längeren Namens (`api.<host>`), mit angehängtem Bindestrich-Wort (`<host>-Umgebung`), mit Punkt am Ende, mit Wort davor und Bindestrich."""
+    ziele_schreiben(home)
+    host = HOST_AKTUELL
+
+    def fehler(text):
+        return bericht.staging_host_fehler(bericht_daten(befund(quelle=["pentest-agent-staging"], zusammenfassung=text)))
+
+    for text in (f"my{host}", f"1{host}", f"{host}x", f"{host}2", f"Eine andere Seite: web{host}.", f"{host[1:]} und {host[:-1]}", host.replace(".", "-")):        # der Punkt im Namen ist kein Platzhalter
+        assert fehler(text) == [], text
+    for text in (f"https://{host}/x", f"{host.upper()}:8443", f"({host})", f"api.{host}", f"{host}-Umgebung", f"{host}.", f"Test-{host}", f"host={host};", host,
+                 f"zuerst my{host}, dann {host}"):
+        assert fehler(text) == [bericht.STAGING_HOST_MELDUNG], text
+    mit_schluessel = bericht_daten(befund(quelle=["pentest-agent-staging"]))
+    mit_schluessel["befunde"][0][host] = 1               # das Schema lässt unbekannte Felder zu und der Kundenbericht zeigt sie nie, das JSON des Berichts trägt sie
+    assert bericht.staging_host_fehler(mit_schluessel) == [bericht.STAGING_HOST_MELDUNG]
+
+
+def test_host_meldung_steht_vor_den_gekappten_zeilen(tmp_path, home):
+    """TF3 Härtung B: `kundenbericht.py` meldet höchstens `MAX_ZEILEN` Zeilen und kappt den Rest. Stünde die Meldung „Staging-Host im Bericht“ hinter den Treffern der Kundenregeln, ginge sie
+    bei vielen Treffern verloren: Die Hauptsession korrigierte die Treffer, bekäme in der nächsten Runde wieder 30 Zeilen und nie die Meldung, und nach den zwei Korrekturrunden aus SKILL.md
+    endete der Lauf mit „Kundenbericht nicht erstellt (inhalt)“, ohne dass sie je vom Host erfuhr."""
+    ziele_schreiben(home)
+    befunde = [befund(nr=i, massnahme=VORSPANN + "Die Stelle /api/orders/9 wird geändert.", **({"quelle": ["pentest-agent-staging"]} if i == 1 else {})) for i in range(1, 17)]
+    pfad = schreibe(tmp_path / "out", bericht_daten(*befunde, hinweise=[f"Notiz zu {HOST_AKTUELL}"]))
+    p = lauf(pfad)
+    assert p.returncode == 2 and zeilen(p)[0] == "kategorie: inhalt", p.stdout + p.stderr
+    assert "Staging-Host im Bericht" in zeilen(p), zeilen(p)
+    assert any(z.startswith("… und ") and z.endswith(" weitere") for z in zeilen(p)), "die Treffer der Kundenregeln wurden gekappt"
+    assert HOST_AKTUELL not in p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("daten", [
+    pytest.param([], id="bericht-ist-liste"),
+    pytest.param("text", id="bericht-ist-text"),
+    pytest.param({"befunde": [5, None, "S-1"], "hinweise": []}, id="befunde-keine-objekte"),
+    pytest.param({"befunde": [{"quelle": "pentest-agent-staging"}, {"quelle": [["pentest-agent-staging"]]}], "hinweise": []}, id="quelle-keine-textliste"),
+    pytest.param({"befunde": [], "hinweise": [5, None, ["x"], {"a": 1}]}, id="hinweise-keine-texte"),
+    pytest.param({"befunde": "S-1", "hinweise": "x"}, id="befunde-und-hinweise-kein-listentyp"),
+    pytest.param({}, id="ohne-befunde-und-hinweise"),
+    pytest.param({"befunde": None, "hinweise": 5}, id="befunde-none-hinweise-zahl"),
+])
+def test_host_pruefung_wirft_bei_kaputtem_bericht_nie(daten, home):
+    """TF3 Härtung B: `bericht.py rendern` ruft die Host-Prüfung neben `pruefe_schema` auf, auch wenn das Schema den Bericht schon beanstandet (beide Ergebnisse werden zusammengeführt). Ein Wert
+    von falschem Typ (`hinweise: [5]`, ein Befund, der kein Objekt ist) darf dort keinen `TypeError` oder `AttributeError` werfen: `rendern` stürbe mit einem Traceback statt mit Exit 2 und der
+    Schemameldung, und `kundenbericht.py` bräche mit einer Ausnahme statt mit seinem Protokoll ab."""
+    ziele_schreiben(home)
+    assert bericht.staging_host_fehler(daten) == []
+
+
 def test_anthropic_satz_bei_agent_ohne_requests():
     """Plan-Review R1 (W8): Mit dem Zählhinweis steht der Satz zu Anthropic bei jedem gestarteten Agenten, auch bei r = 0 (der Auftrag mit Routen und Zugängen ging
     an das Modell), der Satz zum Angreifer-Agenten nicht (nichts angegriffen). Er steht einmal, auch mit Replay-Ergebnis und Replay-Hinweis. Der Wortlaut ist allgemein
@@ -967,6 +1118,20 @@ def test_agent_hinweise_vertrag():
         daten = bericht_daten(befund(), hinweise=[pentest_eingabe.HINWEISE[kategorie]])
         md = kundenbericht.markdown_erzeugen(daten)
         assert AGENT_SATZ not in md and "Anthropic" not in md and kundenbericht._eingeschraenkt(daten) == [], kategorie
+    # TF3 (N10): auch die Hinweise des Staging-Laufs (Präfix „Pentest-Agent (Staging)“) lassen den Bericht nie als eingeschränkt erscheinen; der Zählhinweis erzeugt den Satz zu Anthropic
+    for kategorie in pentest_eingabe.KATEGORIEN:
+        for felder in (pentest.INIT_FELDER if kategorie == "init-pruefung" else (None,)):
+            for gestartet, requests in ((True, 3), (True, 0), (False, 0)):
+                status = agent_status(zustand="abgebrochen", kategorie=kategorie, feld=felder, kind_gestartet=gestartet, requests=requests)
+                hinweise = pentest.ergebnis_bauen(status, "staging")["hinweise"]
+                daten = bericht_daten(befund(), hinweise=hinweise)
+                md = kundenbericht.markdown_erzeugen(daten)
+                assert bericht.pruefe_schema(daten) == [] and kundenbericht._eingeschraenkt(daten) == [] and "Die Prüfung war eingeschränkt" not in md, hinweise
+                assert md.count(DATEN_AN_ANTHROPIC) == (1 if gestartet else 0) and md.count(STAGING_SATZ) == (1 if gestartet and requests >= 1 else 0) and AGENT_SATZ not in md, hinweise
+    for text in pentest_eingabe.HINWEISE_STAGING.values():          # Exit 3 von `starten --ziel`: der Agent lief nicht
+        daten = bericht_daten(befund(), hinweise=[text])
+        md = kundenbericht.markdown_erzeugen(daten)
+        assert "Anthropic" not in md and STAGING_SATZ not in md and kundenbericht._eingeschraenkt(daten) == [], text
     # derselbe Regex wie `pentest_eingabe.ZAEHLHINWEIS_RE`: gleiche Treffer, gleiche Zahlen, auch an den Grenzen
     zaehl = pentest_eingabe.zaehlhinweis(3, 5)
     proben = [pentest_eingabe.zaehlhinweis(n, r) for n in (0, 9, 999_999_999) for r in (0, 1, 999_999_999)]

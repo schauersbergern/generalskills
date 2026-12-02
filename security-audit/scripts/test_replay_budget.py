@@ -238,6 +238,28 @@ def test_grenze_teil_und_gesamt(tmp_path):
     assert agent.buchen(1) is False
 
 
+def test_reserve_kuerzt_rest_und_buchen(tmp_path, monkeypatch):
+    """TF3 (Spec § 4.9 Nr. 10, Token-Reserve): Der Docker-Agent läuft mit `reserve=500 000`, damit dem Staging-Agenten (gleicher Teil `agent`, ohne Reserve) der Rest bleibt. Fängt: die Reserve
+    kürzt nur `rest()` (die Vorprüfung), nicht die Rückgabe von `buchen()` (der Agent liefe bis zur vollen Teilgrenze und verbrauchte das Budget des Staging-Agenten); sie wird nur von der
+    Teilgrenze abgezogen, nicht von der Gesamtgrenze (bindet die Gesamtgrenze, bliebe die Reserve unberücksichtigt); eine Reserve über dem Rest macht `rest()` negativ; eine negative oder
+    unechte Reserve (`-1`, `True`, `1.5`) erhöht den Rest über die Grenze."""
+    ordner = str(tmp_path / "dynamisch")
+    docker, staging = replay_budget.Budget(ordner, "agent", reserve=500_000), replay_budget.Budget(ordner, "agent")
+    assert docker.rest() == AGENT - 500_000 and staging.rest() == AGENT
+    assert docker.buchen(AGENT - 500_000 - 1) is True
+    assert docker.buchen(1) is False and docker.rest() == 0                       # `buchen` meldet das Ende der Grenze abzüglich Reserve, nicht erst die Teilgrenze
+    assert staging.rest() == 500_000 and staging.buchen(1) is True                # die Reserve bleibt dem Staging-Agenten
+    assert docker.buchen(7) is False and docker.stand() == {"replay": 0, "agent": AGENT - 500_000 + 8}      # gebucht wird immer
+    assert replay_budget.Budget(ordner, "agent", reserve=AGENT).rest() == 0       # nie negativ
+
+    monkeypatch.setenv("SECURITY_AUDIT_TOKEN_BUDGET", "1000000")                  # die Gesamtgrenze bindet (1 Mio. < Teilgrenze 1,5 Mio.): auch sie wird um die Reserve gekürzt
+    assert replay_budget.Budget(str(tmp_path / "zweites-buch"), "agent", reserve=300_000).rest() == 700_000
+
+    for reserve in (-1, True, 1.5):
+        with pytest.raises(replay_budget.BudgetFehler):
+            replay_budget.Budget(ordner, "agent", reserve=reserve)
+
+
 @pytest.mark.parametrize("variable, wert, teil, erwartet", [
     ("SECURITY_AUDIT_TOKEN_BUDGET", "1000", "agent", 1000),
     ("SECURITY_AUDIT_TOKEN_BUDGET", "1000", "replay", 1000),

@@ -7,6 +7,7 @@ Sicherheitsregeln (Vorfall 2026-11-10): Kein Test sendet ein Signal an etwas, da
 `replay.py stoppen`; im Test des Kindes eines toten Runners startet der Test das „Kind“ selbst (eigene Sitzung) und schreibt dessen `kind.pid` selbst: Das Signal des Rahmens trifft nur dieses Popen.
 """
 import fcntl
+import json
 import os
 import signal
 import subprocess
@@ -22,9 +23,9 @@ import prozess  # noqa: E402
 from testhilfe_replay import LAUF, lebt, replay_lauf, replay_umgebung  # noqa: E402,F401
 
 
-def _pentest_rahmen() -> laufrahmen.Rahmen:
-    """Ein Rahmen mit Ordner `pentest` und eigenen (hier beliebigen) Parametern, wie ihn `pentest.py` später baut."""
-    return laufrahmen.Rahmen("pentest", skript=os.path.join(HIER, "pentest.py"), befehl="pentest", status_datei="status.json", status_pruefen=lambda daten: daten,
+def _pentest_rahmen(ordnername: str = "pentest") -> laufrahmen.Rahmen:
+    """Ein Rahmen mit Ordner `pentest` (oder `ordnername`) und eigenen (hier beliebigen) Parametern, wie ihn `pentest.py` später baut."""
+    return laufrahmen.Rahmen(ordnername, skript=os.path.join(HIER, "pentest.py"), befehl="pentest", status_datei="status.json", status_pruefen=lambda daten: daten,
                              ergebnis_bauen=lambda status: status, kategorien=("runner-abgebrochen",), hinweise={"runner-abgebrochen": "Abbruch"},
                              leerer_status={})
 
@@ -99,6 +100,34 @@ def test_warten_beendet_kind_eines_toten_runners(tmp_path):
     finally:
         if lebt(kind):
             os.kill(kind, signal.SIGKILL)                                    # nur der selbst gestartete Prozess (PID aus dem Zwischenprozess, nie aus einer Datei)
+
+
+def test_start_json_reserve_und_ziel_host(tmp_path):
+    """TF3 (R2 M9): `start.json` trägt optional `reserve_agent` (int ≥ 0) und `ziel_host` (Staging, 0600). Ohne beide bleibt die Datei wie in TF1/TF2 (kein Feld, Lesen ergibt 0 und `None`).
+    Fängt: der Runner liest die Reserve nicht zurück (der Docker-Agent läuft ohne Reserve und verbraucht das Budget des Staging-Agenten) oder der Staging-Runner den Host nicht; eine
+    unechte Reserve (`-1`, `true`, `1.5`, `"5"`) oder ein Host mit Leerraum oder Zeilenumbruch gilt als gültig (`Budget` rechnete mit negativer Reserve, ein Host mit Zeilenumbruch ginge
+    in Header oder Protokolle)."""
+    rahmen = _pentest_rahmen()
+    ordner = str(tmp_path)
+    auftrag, repo = str(tmp_path / "pentest-auftrag.json"), str(tmp_path / "repo")
+    start = os.path.join(ordner, "start.json")
+    grund = {"lauf": LAUF, "auftrag": auftrag, "repo": repo}
+
+    rahmen.start_schreiben(ordner, LAUF, auftrag, repo)
+    with open(start, encoding="utf-8") as f:
+        assert json.load(f) == {"version": 1, **grund}
+    assert rahmen.start_lesen(ordner) == {**grund, "reserve_agent": 0, "ziel_host": None}
+
+    rahmen.start_schreiben(ordner, LAUF, auftrag, repo, reserve_agent=500_000, ziel_host="staging.example.invalid")
+    assert rahmen.start_lesen(ordner) == {**grund, "reserve_agent": 500_000, "ziel_host": "staging.example.invalid"}
+    assert os.stat(start).st_mode & 0o777 == 0o600
+
+    for feld, wert in (("reserve_agent", -1), ("reserve_agent", True), ("reserve_agent", 1.5), ("reserve_agent", "5"),
+                       ("ziel_host", ""), ("ziel_host", 7), ("ziel_host", "a b.example.invalid"), ("ziel_host", "a.example.invalid\n")):
+        with open(start, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, **grund, feld: wert}, f)
+        with pytest.raises(ValueError):
+            rahmen.start_lesen(ordner)
 
 
 def test_warten_ohne_signal_bei_symlink_ordner(tmp_path, monkeypatch, capsys):

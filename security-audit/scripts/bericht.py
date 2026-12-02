@@ -28,7 +28,9 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gitkopie  # noqa: E402
 import netzregel  # noqa: E402
+import pentest_eingabe  # noqa: E402            # nur `ZAEHLHINWEIS_STAGING_RE` (Erkennung eines Staging-Berichts)
 import replay  # noqa: E402                # nur die Konstanten für das Feld `replay` (Gründe, Versuchsgrenze); der Import führt nichts aus
+import ziele  # noqa: E402                 # nur `alle_hosts_lesen` (Host-Prüfung bei einem Staging-Bericht)
 from gitkopie import GitFehler, ZeitbudgetFehler, _t, git  # noqa: E402
 
 STUFEN = ("P1", "P2", "P3")
@@ -50,7 +52,9 @@ _OWASP_KI = re.compile(r"(ASI|LLM)(0[1-9]|10)")
 _KLASSE_MODELL_MOCK = re.compile(r"K[124] ")     # `klasse` von K1, K2 und K4: die Wirkung hängt an einer Modellentscheidung (Modell-Mock, TF3)
 MAX_OWASP_KI = 3
 _REPLAY_MODELL = re.compile(r"[A-Za-z0-9 .-]{1,40}")
-QUELLEN = {"reviewer": "Reviewer", "pentest-agent": "Pentest-Agent"}      # Werte von `quelle` (TF3 ergänzt `pentest-agent-staging`) und ihre Anzeige im Markdown
+QUELLEN = {"reviewer": "Reviewer", "pentest-agent": "Pentest-Agent", "pentest-agent-staging": "Pentest-Agent (Staging)"}      # Werte von `quelle` und ihre Anzeige im Markdown
+STAGING_QUELLE = "pentest-agent-staging"
+STAGING_HOST_MELDUNG = "Staging-Host im Bericht"
 SCHALTER = ("dynamisch", "repo-konfig-geprueft")      # Schalter der Hauptsession (SKILL.md): nie ein Teilpfad
 _COMMIT = re.compile(r"[0-9a-f]{7,64}")
 _CODE_PFAD = re.compile(r"(.+):([1-9][0-9]*)", re.DOTALL)
@@ -949,6 +953,41 @@ def _reservierung_abweichungen(marker: str, daten: dict) -> list[str]:
             for feld in ("sha", "repo", "teilpfad") if daten.get(feld) != erwartet.get(feld)]
 
 
+def _alle_texte(wert: object):
+    """Alle Texte eines JSON-Werts, Schlüssel und Werte (iterativ: auch eine sehr tiefe Verschachtelung wirft nicht)."""
+    stapel = [wert]
+    while stapel:
+        w = stapel.pop()
+        if isinstance(w, str):
+            yield w
+        elif isinstance(w, dict):
+            stapel.extend(w.keys())
+            stapel.extend(w.values())
+        elif isinstance(w, list):
+            stapel.extend(w)
+
+
+def staging_host_fehler(daten: object) -> list[str]:
+    """`[STAGING_HOST_MELDUNG]`, wenn ein Staging-Bericht (ein Befund mit `quelle` `pentest-agent-staging` oder ein Staging-Zählhinweis in `hinweise`) den Host eines Eintrags der Erlaubtliste
+    enthält, sonst `[]` (Spec § 4.8 Nr. 8, § 4.9 Nr. 7). Geprüft wird jeder Text des Berichts (jedes Befund- und Kundenfeld, jeder Hinweis) ohne Beachtung der Schreibweise gegen alle Hosts der
+    Liste, auch abgelaufener und bei zu offenen Rechten (`ziele.alle_hosts_lesen`); fehlt oder ist die Liste unbrauchbar, entfällt die Prüfung (still: die Liste zum Zeitpunkt der Prüfung gilt,
+    ein inzwischen entfernter Eintrag fällt nicht mehr auf). Ein Treffer ist der Host als Name: davor und danach steht kein Buchstabe und keine Ziffer (`webapp.dev` enthält `app.de` nicht;
+    `api.<host>`, `<host>:443`, `<host>-Umgebung` treffen); andere Schreibweisen (Zeichen mit Null Breite im Namen, Prozent-Kodierung, Unicode-Varianten) und ein Teil des Namens (die Elterndomain)
+    erkennt die Prüfung nicht. Die Meldung nennt weder Wert noch Ort."""
+    if not isinstance(daten, dict):
+        return []
+    befunde, hinweise = daten.get("befunde"), daten.get("hinweise")
+    staging = (isinstance(befunde, list) and any(isinstance(b, dict) and isinstance(b.get("quelle"), list) and STAGING_QUELLE in b["quelle"] for b in befunde)) \
+        or (isinstance(hinweise, list) and any(isinstance(h, str) and pentest_eingabe.ZAEHLHINWEIS_STAGING_RE.fullmatch(h) for h in hinweise))
+    if not staging:
+        return []
+    hosts = [h.lower() for h in ziele.alle_hosts_lesen() if h]
+    if not hosts:
+        return []
+    name = re.compile("|".join(rf"(?<![a-z0-9]){re.escape(h)}(?![a-z0-9])" for h in hosts))
+    return [STAGING_HOST_MELDUNG] if any(name.search(text.lower()) for text in _alle_texte(daten)) else []
+
+
 def _kundenwarnung(daten: dict) -> None:
     """Treffer von `kunden_verstoesse` nur als Warnung auf stderr (ID, Feld, Regel; nie Wort, Token oder Treffertext): `rendern`
     scheitert nie an Kundenregeln, `kundenbericht.py` entscheidet. Scheitert die Prüfung selbst, steht das ebenfalls auf stderr
@@ -974,7 +1013,7 @@ def _rendern(pfad: str) -> int:
     except (OSError, ValueError, RecursionError) as e:
         print(f"JSON nicht lesbar: {_t(e)}", file=sys.stderr)
         return 2
-    fehler = pruefe_schema(daten)
+    fehler = pruefe_schema(daten) + staging_host_fehler(daten)
     if fehler:
         print(f"Schemafehler ({len(fehler)}):", file=sys.stderr)
         print("\n".join(f"- {x}" for x in fehler), file=sys.stderr)

@@ -10,14 +10,17 @@ für ein Lesen und Ersetzen. Nach `SPERR_FRIST` (30 s) gibt der Wartende auf: `B
 sie nie freigibt, etwa ein angehaltener Prozess, ließe den Runner sonst ohne Frist im Buchen hängen). `tokens.json` wird atomar ersetzt (Temp-Datei im selben Ordner,
 `fsync`, `os.replace`, 0600): Ein Leser sieht nie eine halbe Datei. Fehlt `tokens.json`, steht jeder Teil auf 0.
 
-- `Budget(ordner, teil)`: `teil` ist `replay` oder `agent`. Der Ordner wird bei Bedarf angelegt (eine Ebene, 0700; der Elternordner muss
+- `Budget(ordner, teil, reserve=0)`: `teil` ist `replay` oder `agent`. Der Ordner wird bei Bedarf angelegt (eine Ebene, 0700; der Elternordner muss
   existieren). Die Grenzen werden einmal beim Anlegen gelesen: gesamt 2 000 000 (`SECURITY_AUDIT_TOKEN_BUDGET`), `replay` 500 000
   (`SECURITY_AUDIT_REPLAY_TOKEN_BUDGET`), `agent` 1 500 000 (`SECURITY_AUDIT_AGENT_TOKEN_BUDGET`; ohne eigene Teilgrenze verbrauchte der Agent die
   Reserve des Replays). Eine Umgebungsvariable darf die Grenze nur verkürzen: ungültig, 0, negativ oder größer als der Standard ergibt den Standard.
   Die Teilgrenzen summieren sich auf die Gesamtgrenze; der Rest eines Teils ist nie größer als der Gesamtrest.
+  `reserve` (TF3, ganze Zahl >= 0, sonst `BudgetFehler`): Token, die dieser Zugang nicht verbrauchen darf, weil sie einem anderen Zugang desselben Teils bleiben (der Docker-Agent mit
+  `ziel=` lässt 500 000 für den Staging-Agenten, den `reserve_agent` der `start.json` des Runners vorgibt); sie kürzt `rest()` und damit auch die Rückgabe von `buchen()`. Das Buch kennt die
+  Reserve nicht (kein Eintrag in `tokens.json`): Der Zugang ohne Reserve sieht den ganzen Rest.
 - `buchen(delta)`: addiert `delta` (int >= 0) zum eigenen Teil und schreibt das Buch. Es bucht immer, auch über die Grenze hinaus (der Verbrauch
-  ist schon geschehen). Rückgabe: `False`, sobald die Teilgrenze oder die Gesamtgrenze erreicht ist (`rest() == 0`), sonst `True`.
-- `rest()`: Token, die dem eigenen Teil noch bleiben, `min(Teilgrenze - Teil, Gesamtgrenze - Summe)`, nie negativ.
+  ist schon geschehen). Rückgabe: `False`, sobald die Teilgrenze oder die Gesamtgrenze (abzüglich `reserve`) erreicht ist (`rest() == 0`), sonst `True`.
+- `rest()`: Token, die dem eigenen Teil noch bleiben, `min(Teilgrenze - Teil, Gesamtgrenze - Summe) - reserve`, nie negativ.
 - `stand()`: `{"replay": n, "agent": m}`.
 
 Fehler: `BudgetFehler` bei unbrauchbarem Buch (kein JSON-Objekt, Wert kein int >= 0, größer als 4 KiB, kein reguläres File), bei einer
@@ -62,13 +65,16 @@ def _nur_verkuerzt(umgebungsvariable: str, standard: int) -> int:
 
 
 class Budget:
-    """Zugang eines Teils (`replay` oder `agent`) zum Buch im Ordner `ordner`; hält keinen Zustand außer den Grenzen (jeder Aufruf liest neu)."""
+    """Zugang eines Teils (`replay` oder `agent`) zum Buch im Ordner `ordner`; hält keinen Zustand außer den Grenzen und der Reserve (jeder Aufruf liest neu)."""
 
-    def __init__(self, ordner: str, teil: str):
+    def __init__(self, ordner: str, teil: str, reserve: int = 0):
         if teil not in TEILE:
             raise BudgetFehler("unbekannter Teil")
+        if type(reserve) is not int or reserve < 0:
+            raise BudgetFehler("reserve muss eine ganze Zahl >= 0 sein")
         self.ordner = ordner
         self.teil = teil
+        self.reserve = reserve
         self.gesamt_grenze = _nur_verkuerzt(GESAMT_VARIABLE, GESAMT_STANDARD)
         self.teil_grenze = (_nur_verkuerzt(REPLAY_VARIABLE, REPLAY_STANDARD) if teil == "replay"
                             else _nur_verkuerzt(AGENT_VARIABLE, AGENT_STANDARD))
@@ -95,7 +101,7 @@ class Budget:
             return self._lesen()
 
     def _rest(self, stand: dict) -> int:
-        return max(0, min(self.teil_grenze - stand[self.teil], self.gesamt_grenze - sum(stand.values())))
+        return max(0, min(self.teil_grenze - stand[self.teil], self.gesamt_grenze - sum(stand.values())) - self.reserve)
 
     @contextlib.contextmanager
     def _gesperrt(self):

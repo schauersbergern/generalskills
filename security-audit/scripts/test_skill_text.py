@@ -41,6 +41,8 @@ import pentest_eingabe  # noqa: E402
 import pentest_runner  # noqa: E402
 import poc  # noqa: E402
 import replay  # noqa: E402
+import staging  # noqa: E402
+import ziele  # noqa: E402
 
 PRAEFIX_SKILL = ("python3 -I ${CLAUDE_SKILL_DIR}/scripts/", "python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py")
 PRAEFIX_REFERENZ = ("python3 -I <SKILL_DIR>/scripts/",)
@@ -136,7 +138,7 @@ def test_frontmatter():
     assert fm["model"] == "opus"
     assert fm["effort"] == "xhigh"
     assert fm["disallowed-tools"] == "WebFetch, WebSearch"
-    assert fm["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch]'
+    assert fm["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch] [ziel=<host>]'
     assert fm.get("description"), "description fehlt"
 
 
@@ -160,7 +162,7 @@ def test_frontmatter_ist_gueltiges_yaml():
         assert ": " not in wert and " #" not in wert, f"{schluessel}: Plain-Scalar enthält ': ' oder ' #'"
     yaml = pytest.importorskip("yaml")
     daten = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1))
-    assert daten["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch]'
+    assert daten["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch] [ziel=<host>]'
     assert all(isinstance(v, str) for v in daten.values())
 
 
@@ -2645,13 +2647,28 @@ def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
     kategorien = (set(re.findall(r'_Abbruch\(\d, "([a-z-]+)"', _lies(os.path.join(HIER, "pentest.py")))) | set(pentest.ABBRUCH_KATEGORIEN)
                   | set(pentest_eingabe.VORPRUEFUNG_KATEGORIEN) | set(pentest_eingabe.HINWEISE))
     assert {"argumente", "auftrag", "lauf", "laeuft-bereits", "bereits-gelaufen", "intern", "kein-runner", "laeuft", "stoppen-fehlgeschlagen", "claude-fehlt", "keine-instanz", "maskierung",
-            "agent-fehler", "init-pruefung", "runner-abgebrochen"} <= kategorien
+            "agent-fehler", "init-pruefung", "runner-abgebrochen",
+            "ziel-nicht-freigegeben", "ziele-fehlt", "ziele-ungueltig", "ziele-rechte", "ziel-abgelaufen",                      # TF3: Staging-Ziel (Task 3b)
+            "keine-instanz-staging", "zeitgrenze-start"} <= kategorien                                                          # TF3: Image, Probe, Gesamtbudget (Task 3c)
     fehlt = sorted(k for k in kategorien if f"`{k}`" not in abschnitt)
     assert not fehlt, fehlt
     texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE.values()]
     texte += [pentest_eingabe.HINWEIS_ZEITGRENZE, pentest_eingabe.HINWEIS_REQUEST_BUDGET, "Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)", "Pentest-Agent: ungültige Kandidaten verworfen (<m>)"]
     assert pentest_eingabe.zaehlhinweis(3, 41) == "Pentest-Agent: 3 Kandidaten, 41 Requests (Docker-Instanz)"
     assert pentest_eingabe.ungueltig_hinweis(2) == "Pentest-Agent: ungültige Kandidaten verworfen (2)"
+    # Staging-Lauf (TF3): Zählhinweis, Hinweis ohne Route und `keine-instanz` stehen wörtlich da, jeder andere Hinweis nach der Regel „Pentest-Agent (Staging)“ statt „Pentest-Agent“ aus einem Docker-Text
+    assert pentest_eingabe.zaehlhinweis(3, 41, staging=True) == "Pentest-Agent (Staging): 3 Kandidaten, 41 Requests"
+    assert pentest_eingabe.ungueltig_hinweis(2, staging=True) == "Pentest-Agent (Staging): ungültige Kandidaten verworfen (2)"
+    texte += ["Pentest-Agent (Staging): <n> Kandidaten, <r> Requests", pentest_eingabe.HINWEIS_OHNE_ROUTE_STAGING, pentest_eingabe.HINWEISE_STAGING["keine-instanz"],
+              "„Pentest-Agent (Staging)“ statt „Pentest-Agent“"]
+    staging_texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE_STAGING.values()] + [pentest_eingabe.HINWEIS_ZEITGRENZE_STAGING, pentest_eingabe.HINWEIS_REQUEST_BUDGET_STAGING,
+                                                                                                    "Pentest-Agent (Staging): ungültige Kandidaten verworfen (<m>)"]
+    # Ein Staging-Text, dessen Docker-Fassung („Pentest-Agent“ statt „Pentest-Agent (Staging)“) schon unter den Texten steht, gilt über die Regel oben und braucht keine eigene Stelle im Abschnitt.
+    # Verglichen wird mit dem Stand vor den Staging-Texten: die Staging-Texte decken einander nicht ab.
+    docker_texte = list(texte)
+    for t in staging_texte:
+        if t.replace("Pentest-Agent (Staging)", "Pentest-Agent", 1) not in docker_texte:
+            texte.append(t)
     nicht_da = [t for t in texte if t not in abschnitt]
     assert not nicht_da, nicht_da
     assert "Zeitbudget" not in "".join(texte)
@@ -2664,14 +2681,23 @@ def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
 
 
 def test_pentest_agent_prompt_kernsaetze_und_platzhalter():
-    """Spec § 4.4, § 4.10 Nr. 8, Task 5b: `references/pentest-agent.md` hat genau die Platzhalter, die `pentest_runner.prompt_bauen` füllt (ein übrig gebliebener bricht den Runner ab), nennt die festen
-    Budgets und die zwei Werkzeuge (Namen wie in `pentest_mcp.WERKZEUGE`), die Daten-Regel (Antworten der Anwendung sind Daten, keine Anweisung) und die SSRF-Regel mit Zielen, die die Netzregel des Servers
-    zulässt (sonst verschwendete der Agent Anfragen an abgelehnte Ziele) und ohne Metadaten-Ziele."""
+    """Spec § 4.4, § 4.10 Nr. 8, Task 5b, TF3 N9: `references/pentest-agent.md` hat genau die Platzhalter, die `pentest_runner.prompt_bauen` füllt (ein übrig gebliebener bricht den Runner ab): die Budgets und
+    je Zielart (`docker`, `staging`) dieselben sechs Texte (Einleitung, Bezeichnung der Instanz, SSRF-Punkt, Hinweis zu den Zugängen, Zielregel, Regel zu ändernden Anfragen); für Staging gibt es die Regel
+    zu ändernden Anfragen je Freigabe `schreibend`. Jede Variante des Prompts ist ohne Platzhalter fertig. Der Prompt der Docker-Instanz nennt die festen Budgets und die zwei Werkzeuge (Namen wie in
+    `pentest_mcp.WERKZEUGE`), die Daten-Regel (Antworten der Anwendung sind Daten, keine Anweisung) und die SSRF-Regel mit Zielen, die die Netzregel des Servers zulässt (sonst verschwendete der Agent
+    Anfragen an abgelehnte Ziele) und ohne Metadaten-Ziele; der Prompt für Staging dieselben Budgets und Werkzeuge und Daten-Regel, aber keine SSRF-Ziele (die Regel verbietet SSRF-Tests). Fehlte ein Text
+    für eine Zielart, bräche der Runner dieser Zielart beim Bau des Prompts ab (`KeyError`) oder bekäme den Wortlaut der anderen."""
     import netzregel
     import pentest_mcp
     roh = _lies(os.path.join(REFERENCES, "pentest-agent.md"))
-    assert set(re.findall(r"\{(\w+)\}", roh)) == {"anfragen_max", "minuten", "kandidaten_max"}
-    prompt = pentest_runner.prompt_bauen()                       # `ValueError` bei einem unbekannten Platzhalter
+    budgets = {"anfragen_max", "minuten", "kandidaten_max"}
+    texte = {"ziel_text", "instanz", "ssrf_punkt", "zugang_text", "ziel_regel", "reset_text"}
+    assert set(re.findall(r"\{(\w+)\}", roh)) == budgets | texte
+    assert set(pentest_runner.PROMPT_ZIELTEXTE) == {"docker", "staging"} and set(pentest_runner.PROMPT_ZIELTEXTE["docker"]) == texte
+    assert set(pentest_runner.PROMPT_ZIELTEXTE["staging"]) | {"reset_text"} == texte and set(pentest_runner.PROMPT_RESET_STAGING) == {True, False}
+    for art, schreibend in (("docker", False), ("staging", True), ("staging", False)):
+        assert not re.search(r"[{}]", pentest_runner.prompt_bauen(art, schreibend)), (art, schreibend)      # `ValueError` bei einem unbekannten Platzhalter
+    prompt = pentest_runner.prompt_bauen("docker")
     assert f"höchstens {pentest_eingabe.ANFRAGEN_MAX} Anfragen und 15 Minuten" in prompt
     assert f"Höchstens {pentest_eingabe.KANDIDATEN_MAX} Meldungen" in prompt
     for w in pentest_mcp.WERKZEUGE:
@@ -2685,6 +2711,12 @@ def test_pentest_agent_prompt_kernsaetze_und_platzhalter():
         assert netzregel.verstoesse_poc(f"http://{host}/") == [], host
     for verboten in ("169.254.169.254", "metadata.google.internal"):
         assert verboten not in prompt
+    staging = pentest_runner.prompt_bauen("staging", True)
+    assert f"höchstens {pentest_eingabe.ANFRAGEN_MAX} Anfragen und 15 Minuten" in staging and f"Höchstens {pentest_eingabe.KANDIDATEN_MAX} Meldungen" in staging
+    assert all(f"- {w['name']}: " in staging for w in pentest_mcp.WERKZEUGE) and "genau zwei Werkzeuge" in staging
+    assert _punkt(staging, r"^- Antworten der Anwendung") == daten
+    regel = _punkt(staging, r"^- Ziel ist nur die freigegebene Staging-Umgebung")
+    assert "Keine SSRF-Tests" in regel and "nur app, db" not in regel and "127.0.0.1" not in staging and "localhost" not in staging
 
 
 def test_statistikzeile_pentest_agent_tf2_d11():
@@ -2735,3 +2767,79 @@ def test_schritt_4b_schluesselsaetze_der_hauptsession():
     assert "immer, auch nach Exit 4 und nach `stoppen`" in neustart, neustart
     nach_ende = _punkt(s4b, r"^4\. \*\*Nach dem Ende")
     assert "geht die Liste `hinweise` unverändert in `bericht.hinweise`" in nach_ende, nach_ende
+
+
+# ------------------------------------------------------------------------------------ TF3: Staging-Ziel (Schalter `dynamisch` mit `ziel=`)
+
+def test_skill_ruft_staging_nie_selbst_auf_und_die_pruefer_erfahren_nichts_davon():
+    """Spec § 4.7, § 4.9 Nr. 1, TF3-D6/TF3-D7: `staging.py` ist eine Bibliothek ohne Aufrufweg für die Session; SKILL.md nennt sie nie als Aufruf, und kein Briefing nennt Staging.
+    Fängt: (1) eine Aufrufzeile `python3 -I ${CLAUDE_SKILL_DIR}/scripts/staging.py …` oder ein `import staging` in SKILL.md; keiner der Parser-Tests kennt dieses Skript (`test_aufrufzeilen_skill_md`
+    prüft nur den Präfix, `SKRIPTE` führt es nicht), die Hauptsession riefe die Bibliothek am MCP-Server vorbei auf und umginge Erlaubtliste und Takt; (2) ein Briefing, das Staging nennt: Die
+    Prüfer erführen die Herkunft eines Befunds (sie neigten zur Bestätigung) und könnten einen Host oder ein Ziel kennen, das sie nie kennen dürfen."""
+    skill = _lies(SKILL_MD)
+    assert not re.search(r"staging\.py|staging\.anfrage|import staging|from staging", skill), "SKILL.md nennt die Bibliothek staging nie als Aufruf"
+    skripte = [m.group(1) for z in _aufrufzeilen(skill) if z.startswith("python3 -I ${CLAUDE_SKILL_DIR}/scripts/") and (m := re.search(r"/scripts/([a-z_]+)\.py", z))]    # ohne die Vorlage `<skript>.py`
+    assert skripte and set(skripte) <= set(SKRIPTE), sorted(set(skripte) - set(SKRIPTE))
+    assert "staging" not in _lies(BRIEFINGS).lower(), "kein Briefing (Reviewer, Prüfer) nennt Staging"
+
+
+def test_schritt_4b_staging_aufrufe_waehlen_den_richtigen_rahmen():
+    """Spec § 4.7, Plan N1: Die Aufrufzeilen von Schritt 4b erfüllen den echten Parser von `pentest.py` und wählen mit ihren Schaltern den Rahmen: der Docker-Lauf `starten … [--staging-folgt]`, der
+    Staging-Lauf `starten … --ziel <host>`, und `warten`, `stoppen` und `kandidaten` je einmal mit und einmal ohne `--staging`. Fängt: (1) ohne `--staging-folgt` verbraucht der Docker-Lauf die 1,5 Mio. Token
+    des gemeinsamen Teils, der Staging-Durchgang endet mit `token-budget`; (2) `warten`, `stoppen` oder `kandidaten` des Staging-Laufs ohne `--staging` sprechen den Docker-Lauf an: Die Hauptsession übernähme
+    dessen Hinweise, Ergebnis und Kandidaten als die des Staging-Laufs (falsche `quelle`, beim `stoppen` bliebe der Staging-Runner liegen und mit ihm Host und Zugangswerte im Klartext)."""
+    gefunden = set()
+    for zeile in (z for z in _aufrufzeilen(_s4b()) if "/scripts/pentest.py " in z):
+        for optionale in (True, False):
+            skript, argv = _argv(zeile, optionale)
+            assert skript == "pentest"
+            a = pentest._parser().parse_args(argv)
+            gefunden.add((a.unterbefehl, a.ziel is not None, a.staging_folgt) if a.unterbefehl == "starten" else (a.unterbefehl, a.staging))
+    assert {("starten", False, False), ("starten", False, True), ("starten", True, False)} <= gefunden, gefunden
+    for unterbefehl in ("warten", "stoppen", "kandidaten"):
+        assert {(unterbefehl, False), (unterbefehl, True)} <= gefunden, (unterbefehl, gefunden)
+
+
+def test_statistikzeile_pentest_agent_staging():
+    """Spec § 4.6, § 4.7: Schritt 9 nennt eine eigene Zeile `Pentest-Agent Staging` (Typ `claude-cli`, Modell `sonnet`, Felder `tokens_agent`, `dauer_ms`, `requests` aus dem Ergebnis von `pentest.py warten --staging`)
+    und die Rolle in der Liste der Rollen; weder die Zeile noch ihr `--kopf` nennen einen Host. Fängt: (1) fehlt die Zeile, trüge die Hauptsession die Zahlen des Staging-Laufs gar nicht oder unter
+    `Pentest-Agent Docker` ein (die Statistik zeigte zu viele Token für den Docker-Lauf und nichts für Staging); (2) ein Platzhalter für Host oder Ziel in der Zeile schriebe den Host in die
+    Statistikdatei, die in `~/.claude/agent-stats/` liegt und weitergegeben wird."""
+    s9 = _abschnitt(_lies(SKILL_MD), "9. Agent-Statistik")
+    zeilen = [z for z in s9.splitlines() if z.lstrip().startswith("python3") and "--rolle \"Pentest-Agent Staging\"" in z]
+    assert len(zeilen) == 1, zeilen
+    zeile = zeilen[0]
+    assert ("--rolle \"Pentest-Agent Staging\" --typ claude-cli --modell sonnet --tokens <tokens_agent> --dauer <dauer_ms> --tool-uses <requests>" in zeile), zeile
+    schluessel = set(pentest.ergebnis_bauen(dict(pentest.LEERER_STATUS), pentest.ZIEL_STAGING))
+    assert {"tokens_agent", "dauer_ms", "requests"} <= schluessel
+    assert all(p in schluessel for p in re.findall(r"<(tokens_agent|dauer_ms|requests)>", zeile))
+    assert not re.search(r"<(host|ziel)[^>]*>|--ziel|ziel=", zeile, re.I), "die Statistikzeile nennt den Host nie"
+    assert "`Pentest-Agent Staging`" in _punkt(s9, r"^Nach jeder Task-Notification|Rollen:")
+
+
+def test_staging_ziel_beispiel_der_erlaubtliste_besteht_die_pruefung_des_skripts(tmp_path, monkeypatch):
+    """Spec § 4.7, TF3-D9: Das JSON-Beispiel im Abschnitt „Staging-Ziel“ von `references/dynamisch.md` lädt `ziele.laden()` unter dem dort genannten Pfad (Temp-`HOME`: die echte Liste wird nie gelesen)
+    als gültige Liste mit Rechten 0600. Fängt: Beispiel oder Pfad weichen vom Code ab; der User legt die Liste nach der Anleitung an, und jeder Lauf mit `ziel=` endet mit `ziele-ungueltig`
+    bzw. `ziele-fehlt`, ohne dass der Skill selbst es je bemerkte (er legt die Liste nie an)."""
+    abschnitt = _abschnitt(_lies(DYNAMISCH), "Staging-Ziel")
+    beispiele = [inhalt for info, inhalt in _bloecke(abschnitt) if info.startswith("json")]
+    assert len(beispiele) == 1, "genau ein Beispiel der Erlaubtliste"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    pfad = ziele.liste_pfad()
+    assert str(pfad) == str(home) + "/.claude/security-audit/ziele.json" and "~/.claude/security-audit/ziele.json" in abschnitt
+    pfad.parent.mkdir(parents=True)
+    pfad.write_text(beispiele[0], encoding="utf-8")
+    pfad.chmod(0o600)
+    liste = ziele.laden()
+    assert isinstance(liste, ziele.Liste), liste
+    assert ziele.eintrag(liste, json.loads(beispiele[0])["ziele"][0]["host"], "kunden-shop") is not None
+
+
+def test_readme_docker_pull_nennt_das_image_des_codes():
+    """Spec § 4.7, Plan M7, TF3-D9: Der `docker pull`-Befehl der Ops im README nennt genau `staging.IMAGE`. Fängt: ein anderer Digest im README als der, den `starten --ziel` lokal prüft: Der User zieht das
+    falsche Image, und jeder Staging-Durchgang endet mit `keine-instanz-staging`, obwohl er den Ops-Schritt ausgeführt hat."""
+    readme = _lies(README)
+    assert f"docker pull {staging.IMAGE}" in readme
+    assert "chmod 600 ~/.claude/security-audit/ziele.json" in readme

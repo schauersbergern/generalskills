@@ -24,6 +24,7 @@ import pytest
 HIER = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HIER)
 import gitkopie  # noqa: E402
+import pentest  # noqa: E402
 import poc  # noqa: E402
 import prozess  # noqa: E402
 from testhilfe_pentest import pentest_lauf, pentest_umgebung  # noqa: E402,F401
@@ -2604,6 +2605,25 @@ def test_aufraeumen_beendet_pentest_runner(pentest_lauf, pentest_poc):
     assert not lebt(runner) and not any(lebt(pid) for pid in agent)
     assert not os.path.exists(pentest_lauf.zustand)
     assert ["rm", "-f", "-v", f"security-audit-{LAUF}-p1-app"] in [a["args"] for a in pentest_poc.aufrufe()]
+
+
+def test_aufraeumen_beendet_staging_runner(monkeypatch, tmp_path):
+    """TF3, N10 (Vertragstest statt Ende-zu-Ende): Der Not-Aus von `aufraeumen` (und `auflisten` mit `laeuft=`) sucht Runner nur in den Ordnern von `poc.RUNNER_ORDNER`. Fehlte dort
+    der Ordner eines Rahmens von `pentest.ZIEL_ARTEN` (`pentest-staging`), liefe der Staging-Agent nach `aufraeumen` unauffindbar weiter (Zustandsordner samt `runner.pid` und
+    `kind.pid` weg, Abo-Token und Requests an die Kundenumgebung), und `auflisten` meldete den Lauf als `laeuft=nein`. Erwartet je Rahmen: sein Ordnername steht in `RUNNER_ORDNER`
+    und der Ordner, den der Rahmen anlegt (`Rahmen.ordner`), ist unter denen, die `poc` als Runner-Ordner des Laufs findet (derselbe Pfad, nicht nur derselbe Name). Läuft über
+    alle Zielarten: eine künftige Zielart ohne Eintrag fällt hier auf."""
+    monkeypatch.setattr(tempfile, "tempdir", os.path.realpath(tmp_path / "tmp"))
+    os.makedirs(tempfile.tempdir)
+    for rahmen in pentest.ZIEL_ARTEN.values():
+        os.makedirs(rahmen.ordner(LAUF), mode=0o700)
+
+    gefunden = poc._runner_ordner(LAUF)
+
+    assert "pentest-staging" in {rahmen.ordnername for rahmen in pentest.ZIEL_ARTEN.values()}      # der Vertrag prüft den Staging-Rahmen wirklich mit
+    for ziel_art, rahmen in pentest.ZIEL_ARTEN.items():
+        assert rahmen.ordnername in poc.RUNNER_ORDNER, ziel_art
+        assert gefunden.get(rahmen.ordnername) == rahmen.ordner(LAUF), ziel_art
 
 
 def test_aufraeumen_pentest_nicht_beendbar_bleibt(umg):

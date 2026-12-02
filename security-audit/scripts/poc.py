@@ -29,10 +29,12 @@ und maskiert als Mitschnitt nach `--mitschnitt-datei` (JSON, Rechte 0600, nur ne
 Body. Das Ziel liegt unter `SECURITY_AUDIT_AUSGABE` (sonst `~/.claude/security-reviews/`), nie im Zustandsordner; die Prüfung läuft vor dem Docker-Aufruf (Exit 2).
 Der Marker muss `POCMARKER-<p1|p2>-<8 hex>` lauten (Exit 2 vor dem Docker-Aufruf; `replay.py starten` lehnte sonst den ganzen Auftrag ab). Kein Request mit dem Marker im Ring: Exit 1.
 
-`aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und einen laufenden Pentest-Runner (`pentest.py`) samt ihren `claude`-Kindern: `prozess.stoppen_fuer` auf
-`<zustand>/dynamisch/` und auf `<zustand>/pentest/` (`RUNNER_ORDNER`; beide werden versucht, auch wenn der erste scheitert), nur in echten Ordnern des Users (nie über einen Symlink),
-vor allen Docker-Aufrufen und vor dem Löschen. Scheitert das Beenden, bleibt der betroffene Ordner mit den PID-Dateien stehen (der übrige Zustandsordner wird entfernt), Meldung mit
-dem Wiederholungsbefehl auf stderr, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein Container des Laufs läuft oder einer der Runner nach PID- und Startzeit-Abgleich lebt
+`aufraeumen` beendet zuerst einen laufenden Replay-Runner (`replay.py`) und die laufenden Pentest-Runner (`pentest.py`, gegen die Docker-Instanz und gegen das Staging-Ziel) samt ihren
+`claude`-Kindern: `prozess.stoppen_fuer` auf `<zustand>/dynamisch/`, `<zustand>/pentest/` und `<zustand>/pentest-staging/` (`RUNNER_ORDNER`; alle werden versucht, auch wenn einer scheitert),
+nur in echten Ordnern des Users (nie über einen Symlink), vor allen Docker-Aufrufen und vor dem Löschen. Der Zustandsordner geht ganz weg, auch `pentest-staging/start.json` und
+`mcp-auftrag.json` (Host und Zugangswerte des Staging-Ziels im Klartext, 0600); die Wegwerf-Container des Staging-Clients (`security-audit-<lauf>-staging-<hex6>`) erfasst dasselbe
+Namensmuster `security-audit-<lauf>(-…)?` wie alle anderen. Scheitert das Beenden, bleibt der betroffene Ordner mit den PID-Dateien und allem darin stehen (beim Staging-Ordner auch die Klartext-Dateien; der übrige Zustandsordner wird entfernt), Meldung mit
+dem Wiederholungsbefehl auf stderr, Exit 1. `auflisten` zeigt `laeuft=ja`, wenn ein Container des Laufs läuft oder einer der Runner (auch der Staging-Agent) nach PID- und Startzeit-Abgleich lebt
 (`runner.pid`); ein beendeter, nicht abgeholter Runner (Zombie) zählt noch als lebend: die Hauptsession fragt dann den User. Ist ein Runner nicht prüfbar, steht `laeuft=?`, es
 sei denn, der andere lebt (dann `ja`).
 
@@ -86,7 +88,8 @@ MOCK_BEREIT = 30                 # höchstens so lange wartet starten/neustart a
 MODELL_BUDGET = 60               # Gesamtzeit von `modell` (ein docker exec; nur verkürzbar)
 START_BUDGET = 440               # Gesamtzeit der Arbeitsphase von starten/neustart (Skill-Bash-Limit: 600 s, Aufräumen folgt)
 AUFRAEUMEN_BUDGET = 440          # Gesamtzeit der Docker-Aufrufe von aufraeumen
-RUNNER_ORDNER = {"dynamisch": "Replay-Runner", "pentest": "Pentest-Runner"}   # Arbeitsordner unter `<zustand>/` mit `runner.pid` und `kind.pid`: Injection-Replay (`replay.py`), Pentest-Agent (`pentest.py`)
+RUNNER_ORDNER = {"dynamisch": "Replay-Runner", "pentest": "Pentest-Runner",
+                 "pentest-staging": "Pentest-Runner (Staging)"}   # Arbeitsordner unter `<zustand>/` mit `runner.pid` und `kind.pid`: Injection-Replay (`replay.py`), Pentest-Agent gegen die Docker-Instanz und gegen das Staging-Ziel (`pentest.py`, Rahmen `pentest.ZIEL_ARTEN`)
 VORBEREITEN_BUDGET = 480         # Gesamtzeit von vorbereiten: Entfernen der alten Kopie, git-Aufrufe, Kopieren (Skill-Bash-Limit: 600 s)
 LOCKFILE_MAX = 64 * 1024 * 1024  # größere package-lock.json gelten als unlesbar
 TAIL_ZEILEN = 40
@@ -1616,7 +1619,7 @@ def _eigene_namen(lauf: str, text: str) -> list[str]:
 
 
 def _runner_ordner(lauf: str) -> dict[str, str]:
-    """Name -> Pfad der Runner-Ordner `<zustand>/dynamisch/` und `<zustand>/pentest/` (`RUNNER_ORDNER`), soweit beide Ordner, der Zustandsordner und der Runner-Ordner, echte Ordner
+    """Name -> Pfad der Runner-Ordner `<zustand>/dynamisch/`, `<zustand>/pentest/` und `<zustand>/pentest-staging/` (`RUNNER_ORDNER`), soweit beide Ordner, der Zustandsordner und der Runner-Ordner, echte Ordner
     des Users sind (Symlink, Datei oder fremder Besitzer: der Ordner fehlt in der Antwort). Nur dort gelten PID-Dateien: über einen untergeschobenen Link dürfte eine fremde
     `runner.pid` kein Signal auslösen."""
     zustand = zustand_ordner(lauf)
@@ -1627,7 +1630,7 @@ def _runner_ordner(lauf: str) -> dict[str, str]:
 
 
 def _runner_beenden(lauf: str) -> set[str]:
-    """Replay-Runner und Pentest-Runner samt Kindgruppe beenden (`prozess.stoppen_fuer` je Ordner; jeder wird versucht, auch wenn ein früherer scheiterte: ein Agent, den der
+    """Replay-Runner und Pentest-Runner (Docker und Staging) samt Kindgruppe beenden (`prozess.stoppen_fuer` je Ordner; jeder wird versucht, auch wenn ein früherer scheiterte: ein Agent, den der
     Fehler eines anderen Runners davor bewahrte, liefe unauffindbar weiter). Rückgabe: die Namen der Ordner, in denen das Beenden scheiterte (Meldung auf stderr). Kein Runner: leer."""
     bleiben: set[str] = set()
     for name, pfad in _runner_ordner(lauf).items():
@@ -1759,7 +1762,7 @@ def _laufende_laeufe() -> set[str] | None:
 
 
 def _runner_lebt(lauf: str) -> bool | None:
-    """Lebt der Runner des Laufs (Replay in `dynamisch/`, Pentest-Agent in `pentest/`): `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`,
+    """Lebt der Runner des Laufs (Replay in `dynamisch/`, Pentest-Agent in `pentest/` und `pentest-staging/`): `runner.pid` mit PID und Startzeit stimmt mit einem lebenden Prozess überein (`prozess.startzeit`,
     nur Gleichheit)? `True`, sobald einer lebt (auch wenn der andere nicht prüfbar ist); `None`, wenn keiner lebt, aber eine Datei vorhanden und nicht prüfbar ist (kein JSON, keine
     Startzeit): nicht raten. Ohne Signal und ohne Sperre: Eine Abfrage der Sperre `runner.lock` (flock) könnte das `starten` eines parallelen Audits für Augenblicke blockieren, und
     `auflisten` schaut auch auf Läufe fremder Sessions."""
@@ -1785,7 +1788,7 @@ def _runner_lebt_in(ordner: str) -> bool | None:
 
 
 def _lauf_angaben(lauf: str, laufend: set[str] | None) -> str:
-    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und den Runnern (Replay, Pentest-Agent).
+    """`repo=<name> alter_min=<n> laeuft=ja|nein|?` aus Fertig-Marker (Repo), Zustandsordner (letzte Änderung), `docker ps` und den Runnern (Replay, Pentest-Agent, Staging-Agent).
     Fehlende Angaben heißen `?`, nie geraten (auch eine `runner.pid`, die sich nicht prüfen lässt); ein lebender Runner heißt `ja`, auch wenn Docker nicht lesbar ist."""
     ordner = zustand_ordner(lauf)
     repo = alter = "?"
