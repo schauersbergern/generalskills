@@ -70,7 +70,7 @@ bindend, bei „Default“ darf die Spec mit Begründung abweichen.
 - Prüfung zur Laufzeit, die fehlschlagend schließt: Der Runner liest die Init-Zeile und bricht ohne Versuch ab, wenn dort andere Werkzeuge, MCP-Server, Plugins, Skills oder Hooks stehen als erwartet (Workflow).
 - Anmeldung: Vor dem ersten Start prüft der Runner `claude auth status --json`, gültig ist nur eine Abo-Anmeldung. Ein Abo-Limit mitten im Lauf beendet den dynamischen Teil mit dem Hinweis „Abo-Limit erreicht“ (Workflow).
 - Bash-Limit von 600 s: Der Runner läuft losgelöst. Start und Warten sind getrennte Aufrufe von höchstens 540 s, das Warten lässt sich wiederholen. PID und Startzeit liegen im Zustandsordner, `poc.py aufraeumen` beendet einen noch laufenden Runner nach Abgleich (Workflow).
-- Stufe und Status hängen nicht am Replay. Das Markdown nennt Modell und Ergebnis („folgte in 2 von 3 Versuchen“). Der Kundenbericht sagt zusätzlich, dass das Testmodell nicht das Modell der Anwendung ist und dass „folgte nicht“ keine Entwarnung bedeutet (Workflow).
+- Stufe und Status hängen nicht am Replay. Das Markdown nennt Modell und Ergebnis („folgte in 2 von 3 Versuchen“). Der Kundenbericht sagt zusätzlich, dass der Test nicht mit der Konfiguration der Anwendung lief und dass „folgte nicht“ keine Entwarnung bedeutet (Workflow).
 - Der Ablauf des dynamischen Teils steht in `references/dynamisch.md`. `SKILL.md` bekommt den Schalter, die Ausnahmeregel und je betroffenem Schritt eine Zeile mit Verweis (Workflow).
 - Der Runner kapselt den Modellzugang so, dass später ein lokales Backend dazukommen kann. Gebaut wird jetzt nur das `claude`-Backend (Workflow).
 - Agent-Statistik: eine Zeile je Befund (Rolle „Injection-Replay“, Summe der 3 Versuche, im Kopf als Summe vermerkt) (Workflow).

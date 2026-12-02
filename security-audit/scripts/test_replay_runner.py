@@ -264,6 +264,22 @@ def _budget_grenze(lauf) -> int:
     return replay_eingabe.schaetzung_tokens(replay_eingabe.vorbereiten(mitschnitt, "K1"))
 
 
+def test_kindstart_wird_sofort_im_status_festgehalten(runner_lauf):
+    """Review R2-1: Stirbt der Runner hart im ersten Versuch, nachdem das Kind die Nachricht hat, muss der Status schon `versuche_gesendet: 1` zeigen (sonst fehlte
+    der Hinweis, und der Kundenbericht verschwiege die Weitergabe an Anthropic). Der Stub hängt im ersten Versuch; der Status wird beobachtet, bevor der Versuch endet
+    (kein Signal im Test, der Teardown beendet den Runner über `stoppen`)."""
+    lauf = runner_lauf()
+    u = lauf.u
+    u.szenario(**SCHNELL, schritte=[RUHE])
+    assert lauf.starten().returncode == 0
+    warten_auf(u, "stdin")                                               # das Kind hat die Nachricht
+    ende = time.monotonic() + 10
+    while not os.path.exists(datei(lauf, "replay-status.json")):
+        assert time.monotonic() < ende, "kein Status, obwohl das Kind läuft"
+        time.sleep(0.1)
+    assert (status_roh(lauf)["zustand"], status_roh(lauf)["versuche_gesendet"]) == ("laeuft", 1)
+
+
 @pytest.mark.parametrize("fall", ["vor-dem-start", "nach-der-ersten-antwort"])
 def test_hinweis_gesendet_nur_nach_dem_start_eines_kindes(runner_lauf, fall):
     """Review R1-1: Das Token-Budget endet den Lauf vor dem ersten Start (nichts ging an die CLI: kein Hinweis, `versuche_gesendet` 0) oder erst nach einer Modellantwort
@@ -465,7 +481,8 @@ def test_stoppen_schreibt_endstatus(runner_lauf):
     warten_auf(u, "enkel")                                                  # S-2 hängt
     zwischen = status_roh(lauf)                                             # der Zwischenstand nach Befund 1 liegt vor: ein Absturz verlöre sonst alle Ergebnisse
     assert (zwischen["zustand"], zwischen["kategorie"], zwischen["tokens_replay"]) == ("laeuft", None, 6)
-    assert zwischen["ergebnisse"] == [erg("S-1", 3, 3)] and [s["befund"] for s in zwischen["statistik"]] == ["S-1"]
+    assert zwischen["ergebnisse"] == [erg("S-1", 3, 3)]
+    assert [s["befund"] for s in zwischen["statistik"]] == ["S-1", "S-2"]   # der laufende Befund steht seit dem Kindstart im Status (Review R2-1), ohne Ergebnis
 
     beginn = time.monotonic()
     s = lauf.stoppen()
