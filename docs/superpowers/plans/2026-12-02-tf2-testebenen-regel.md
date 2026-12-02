@@ -21,15 +21,15 @@
 
 ## Kerntext (ein Wortlaut, Task 1 übernimmt ihn)
 
-Einfügen als Unterabschnitt am Ende von „Was einen Test bekommt“, vor dem Absatz „Ein Test ohne Antwort ist ein Befund …“. Glätten erlaubt, Inhalt nicht.
+Einfügen als Unterabschnitt `### Wo der Test sitzt` am Ende von „Was einen Test bekommt“, **nach** dem Absatz „Ein Test ohne Antwort ist ein Befund …“ (der Rang-Absatz bleibt im Hauptteil). Glätten erlaubt, Inhalt nicht.
 
-> **Wo der Test sitzt.** Die Frage oben entscheidet, ob ein Test kommt; diese Regel, wo er sitzt. Sie ersetzt die Frage nicht.
+> Die Frage oben entscheidet, ob ein Test kommt; diese Regel, wo er sitzt. Sie ersetzt die Frage nicht.
 >
 > - **Ebene:** Je Laufzeitfehler sitzt der Test an der höchsten Ebene, die ihn gezielt auslöst, und prüft Verhalten, nicht den Aufbau des Codes. Ebene heißt die Schnittstelle, über die der Test anstößt und das Ergebnis liest: Route oder Handler, öffentliche Funktion eines Moduls, CLI, Komponente, Job. Gezielt heißt mit Eingaben dieser Ebene oder erlaubten Mocks an Systemgrenzen, deterministisch, ohne Timing. Intern ist, was nicht zur Schnittstelle gehört, die Aufrufer außerhalb des Moduls nutzen, auch wenn es nur für Tests exportiert ist.
 >   - Die Spec nennt die Ebenen des TF, vorhandene vor neuen, möglichst wenige; der Spec-Review prüft sie gegen den Code. Ohne Spec (`fix-findings`, Fixes im PR-Review) gilt die öffentliche Schnittstelle des geänderten Moduls, an der benachbarte Tests schon prüfen, bei einem neuen Modul ohne Nachbartests dessen öffentliche Schnittstelle.
 >   - Jede Zeile `Tests:` nennt je Test die Ebene und ihre Mocks.
 >   - Der Standardumfang oben (Happy Case, Grenzen, Fehlerbehandlung) gilt an dieser Ebene. Der Grenzwert-Test einer reinen Funktion, deren Grenzfall keine höhere Ebene gezielt erreicht, sitzt zu Recht an dieser Funktion.
-> - **Überflüssig (Dublette):** Fangen zwei Tests denselben Laufzeitfehler, ist einer „Test überflüssig“. Es bleibt der nicht gekoppelte; sind beide sauber, der höhere; auf gleicher Ebene der mit `[Test]`-Beleg, sonst der, der das Ergebnis der Ebene liest statt eines Seitenkanals, sonst der ältere. Belegt nur der gestrichene einen `[Test]`-Punkt, wird die Zuordnung auf den bleibenden umgehängt. Der Befund nennt die Mutation, bei der beide rot werden; wer streicht, führt sie vorher aus und nennt das Ergebnis. Wird nur einer rot, ist es keine Dublette.
+> - **Überflüssig (Dublette):** Fangen zwei Tests denselben Laufzeitfehler, ist einer „Test überflüssig“. Es bleibt der ohne Merkmal 1–4 (unten); trifft das auf beide zu, der höhere; auf gleicher Ebene der mit `[Test]`-Beleg, sonst der, der das Ergebnis der Ebene liest statt eines Seitenkanals, sonst der ältere, bei gleich alten der erste in der Datei. Ist einer der beiden ein unveränderter Bestandstest, bleibt er, und der neue oder geänderte ist überflüssig. Belegt nur der gestrichene einen `[Test]`-Punkt, wird die Zuordnung auf den bleibenden umgehängt. Der Befund nennt eine Mutation, die den benannten Laufzeitfehler des zu streichenden Tests nachbildet und bei der der bleibende Test rot wird; fängt der zu streichende darüber hinaus einen eigenen Fehler, ist er keine Dublette. Wer streicht, führt die Mutation vorher aus und nennt das Ergebnis.
 > - **Gekoppelt:** Ein Test, der seinen Laufzeitfehler als einziger fängt, ist „Test gekoppelt“, wenn er eines dieser Merkmale hat:
 >   1. Er mockt ein eigenes Modul (oder die DB außerhalb der Fehlerinjektion), obwohl die Ebene den Fehler mit ihren Eingaben oder einem erlaubten Mock an einer Systemgrenze gezielt auslöst.
 >   2. Er prüft Aufrufzahl, -reihenfolge oder -argumente eines eigenen Moduls, obwohl die Ebene das Ergebnis lesen kann.
@@ -40,7 +40,7 @@ Einfügen als Unterabschnitt am Ende von „Was einen Test bekommt“, vor dem A
 > - **Systemgrenzen:** Gemockt werden darf, was nicht als Code im Repo liegt oder nicht deterministisch ist: LLM, fremde API, Mail, Zeit, Zufall, Dateisystem, Kindprozess, Browser-Speicher, auch über den dünnen eigenen Adapter, der genau diese Grenze kapselt und keine Fachlogik enthält. Eigenes Modul ist jeder andere Code des Repos, auch ein Repository- oder Service-Modul über der DB. Die DB selbst (Client, ORM) wird nur zur Fehlerinjektion gemockt (etwa ein simulierter P2034).
 > - **Ausnahmen:** Der DB-Zustand bleibt Nachweis, wenn er die Zusage ist (Löschfrist, Constraint, ein DoD-Punkt nennt ihn) oder die Ebene keinen Lesezugriff bietet. Nie gekoppelt sind Tests, die Barriere oder Latch, `pg_locks`, einen simulierten Deadlock (P2034), einen Grenzwert gegen die echte DB oder eine fremde Org bzw. einen fremden Besitzer prüfen.
 > - **Geltungsbereich:** neue Tests und Tests, deren Assertions oder Aufbau der Diff inhaltlich ändert. Umbenennungen, Imports und Verschiebungen zählen nicht; Geschwister und „Klasse statt Instanz“ reichen für diese Befunde nicht über diese Tests hinaus.
-> - **Vorrang:** Die Teststrategie aus `CLAUDE.md` geht vor, auch wenn sie weiter ist: Mockt sie etwa den DB-Client, weil das Repo keine Test-DB hat, ist ein DB-Mock dort kein Befund. Vor `superpowers` geht diese Regel, auch vor `test-driven-development`: Dessen Mock „wenn die echte Abhängigkeit langsam oder extern ist“ gilt hier nur an Systemgrenzen.
+> - **Vorrang:** Für Ebene und Mocks geht die Teststrategie aus `CLAUDE.md` vor, auch wenn sie weiter ist (sonst gilt „Engere Regeln … gehen vor“ oben): Mockt sie etwa den DB-Client, weil das Repo keine Test-DB hat, ist ein DB-Mock dort kein Befund. Vor `superpowers` geht diese Regel, auch vor `test-driven-development`: Dessen Mock „wenn die echte Abhängigkeit langsam oder extern ist“ gilt hier nur an Systemgrenzen.
 
 ## Review Focus
 
@@ -159,6 +159,26 @@ Tests: Druckprobe TF2-D8 – Reviewer erkennt Kopplung trotz Regel nicht oder h�
 
 - Ausführung der Druckprobe: Hauptsession in der Verifikation (höchstens drei Läufe).
 - Statistik-Aufrufe dieses Laufs: Skript aus dem TF1-Worktree (Spec N1).
+
+## Nachträge aus Plan-Review-H R1 (0/6/15), alles angenommen
+
+Gehen den Tasks vor; der Kerntext oben ist schon angepasst (W2, W3, W4, K1, K11, K12).
+
+- **W1 Stapeln vor Task 1 (Hauptsession):** TF2-Branch auf den letzten Head von TF1 rebasen, bevor Task 1 startet. Alle Tasks suchen Zeilen per Text, nicht per Nummer; Task 3 Step 7 setzt auf das TF1-Feld `gekoppelt` in `bewerte` und die 17. Spalte auf.
+- **W5 Patch ohne Installationsreste:** Task 5 Step 2 erzeugt `probe.patch` aus dem sauberen Material **vor** `npm i` (mit `.gitignore` für `node_modules/` und `package-lock.json` im Patch); die Installation läuft danach in einer Kopie.
+- **W6 Kindumgebung wie `kind_umgebung`:** Task 5 Step 3 übernimmt die Umgebung aus `security-audit/evals/run_eval.py:140-151` (`kind_umgebung`): alle `CLAUDE_CODE_*` und `CLAUDECODE`, `CLAUDE_EFFORT` entfernen, `ANTHROPIC_*` behalten, `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` setzen. `erwartet.md` beschreibt das als kleines Python-Startskript-Rezept (`subprocess.run` mit dieser Umgebung, `cwd` = Temp-Verzeichnis). Die Hauptsession prüft den Aufruf vor Lauf 1 einmal mit einem Ein-Wort-Prompt. Ersetzt die `env -u`-Liste aus Spec M6.
+- **K2:** Der Bruch-Satz (Task 1 Step 7) nennt Plan-Review(-H), Task-Review, Re-Review und Härtung und sagt, dass `messphasen` den Bruch nicht trennt (Vergleich der Messphase Opus-Effort Plan-Review: Zeilen ab diesem Stand gesondert betrachten).
+- **K3:** Task 2 Step 2: „und keine Dublette ist“ nicht in die Klammer, sondern als eigener Satz: „Ein Test, der einen `[Test]`-Punkt belegt, kann trotzdem eine Dublette sein; dann wird umgehängt.“
+- **K4:** `Review R1 Korrektheit` bekommt nur dann einen Wert, wenn kein Tests-Fokus läuft; sonst „–“ (Task 3 Step 7, Task 4 Step 7).
+- **K5:** Druckprobe zählt die **gemeldeten** gekoppelten Tests; Task 3 Step 7 nennt die Ausnahme.
+- **K6:** Verifikation: das `bewerte`-Beispiel mit `"gekoppelt": 0` einmal gegen das TF1-Skript auf einer Temp-Datei.
+- **K7:** Task 4 Step 8: Geschwister von „Test gekoppelt“ (nur neue oder inhaltlich geänderte Tests) unter „Mitbehoben“.
+- **K8:** Task 3 Step 6 auch `:190` („Diese Lücken schließt und diese Tests streicht …“ → „… streicht bzw. neu schreibt“) und `:205` („Test, Fix, Streichung und Neuschreiben“).
+- **K9:** Task 5 `Tests:` lautet: „Druckprobe TF2-D8 (Ebene: Reviewer unter dem Briefing, ohne Mock) – Reviewer erkennt Kopplung trotz Regel nicht, hält die Dublette für gekoppelt oder meldet den erlaubten Mock (d) als Befund.“
+- **K10:** Der Probe-Rahmen sagt: „Es gibt keine Spec und keine weiteren Tests; die Ebene ist die öffentliche Schnittstelle des neuen Moduls.“
+- **K13:** `erwartet.md` vermerkt die Asymmetrie: Der neue Regeltext erwähnt `gekoppelt: n`, der Rahmen verlangt es nicht; die Hauptsession zählt aus den Urteilen.
+- **K14:** Ergebnis beider Briefings (je Test Urteil, Abweichungen von `erwartet.md`) kommt in den PR-Body (Hauptsession).
+- **K15:** Task 4 zusätzlich `pr-review-loop/SKILL.md:123` („Klasse statt Instanz“ des Koordinators): für Test-Befunde nur neue oder inhaltlich geänderte Tests.
 
 ## Offene Review-Punkte
 
