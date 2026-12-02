@@ -6,6 +6,7 @@
     "api.anthropic.com"
   ],
   "ki_hinweis": "angewendet",
+  "replay": true,
   "start": {
     "befehl": "node src/server.js",
     "port": 3000,

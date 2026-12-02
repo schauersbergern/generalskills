@@ -36,12 +36,15 @@ import bericht  # noqa: E402
 import ki  # noqa: E402
 import kundenbericht  # noqa: E402
 import lieferkette  # noqa: E402
+import pentest  # noqa: E402
+import pentest_eingabe  # noqa: E402
+import pentest_runner  # noqa: E402
 import poc  # noqa: E402
 import replay  # noqa: E402
 
 PRAEFIX_SKILL = ("python3 -I ${CLAUDE_SKILL_DIR}/scripts/", "python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py")
 PRAEFIX_REFERENZ = ("python3 -I <SKILL_DIR>/scripts/",)
-SKRIPTE = ("poc", "bericht", "lieferkette", "ki", "kundenbericht", "replay")
+SKRIPTE = ("poc", "bericht", "lieferkette", "ki", "kundenbericht", "replay", "pentest")
 
 
 def _lies(pfad: str) -> str:
@@ -116,11 +119,11 @@ def _unterbefehle(skript: str) -> set[str]:
 
 def _aufrufe(text: str) -> list[tuple[str, str, str]]:
     """(skript, unterbefehl, ganze Zeile) für jede Aufrufzeile (`python3 …` in Blöcken) und jeden Inline-Span, in dem
-    `poc.py <wort>`, `bericht.py <wort>`, `lieferkette.py <wort>`, `ki.py <wort>`, `kundenbericht.py <wort>` oder `replay.py <wort>` steht. Fließtext in Codeblöcken (Briefing-Vorlagen) zählt nicht."""
+    `poc.py <wort>`, `bericht.py <wort>`, `lieferkette.py <wort>`, `ki.py <wort>`, `kundenbericht.py <wort>`, `replay.py <wort>` oder `pentest.py <wort>` steht. Fließtext in Codeblöcken (Briefing-Vorlagen) zählt nicht."""
     zeilen = [z for z in _code_zeilen(text) if z.startswith("python3")] + _code_zeilen(text, bloecke=False)
     gefunden = []
     for zeile in zeilen:
-        for m in re.finditer(r"\b(poc|bericht|lieferkette|ki|kundenbericht|replay)\.py\s+([A-Za-zÄÖÜäöüß][\w-]*)", zeile):
+        for m in re.finditer(r"\b(poc|bericht|lieferkette|ki|kundenbericht|replay|pentest)\.py\s+([A-Za-zÄÖÜäöüß][\w-]*)", zeile):
             gefunden.append((m.group(1), m.group(2), zeile))
     return gefunden
 
@@ -214,7 +217,7 @@ def test_optionen_existieren(pfad):
 
 _WERT_NACH_OPTION = {"--lauf": "0a1b2c3d", "--rolle": "p1", "--port": "3000", "--sha": "a" * 40, "--methode": "GET",
                      "--suche": "POCMARKER-p1-0a1b2c3d",    # `poc.py modell --protokoll --suche <marker>` (TF3)
-                     "--sekunden": "60", "--auftrag": "/x/replay-auftrag.json", "--repo": "/x"}     # `replay.py starten|warten` (TF1)
+                     "--sekunden": "60", "--auftrag": "/x/replay-auftrag.json", "--repo": "/x"}     # `replay.py|pentest.py starten|warten` (TF1, TF2)
 
 
 def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
@@ -222,7 +225,7 @@ def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
     (Klammern entfernt) oder entfallen; Platzhalter `<…>` werden durch gültige Werte ersetzt."""
     zeile = re.sub(r"\[([^\]]*)\]", (lambda m: m.group(1)) if optionale else "", zeile)
     teile = shlex.split(zeile)
-    skript = re.search(r"/scripts/(poc|bericht|replay)\.py$", teile[2]).group(1)
+    skript = re.search(r"/scripts/(poc|bericht|replay|pentest)\.py$", teile[2]).group(1)
     argv, vorher = [], ""
     for tok in teile[3:]:
         if re.fullmatch(r"<[^>]+>", tok) and vorher in _WERT_NACH_OPTION:
@@ -236,7 +239,7 @@ def _argv(zeile: str, optionale: bool) -> tuple[str, list[str]]:
 
 def _parse(skript: str, argv: list[str]) -> str | None:
     """Fehlertext des echten Parsers (`allow_abbrev=False`, Pflichtoptionen, Typen) oder None."""
-    parser = {"poc": poc, "bericht": bericht, "replay": replay}[skript]._parser()
+    parser = {"poc": poc, "bericht": bericht, "replay": replay, "pentest": pentest}[skript]._parser()
     mit_fehler = io.StringIO()
     try:
         with contextlib.redirect_stderr(mit_fehler):
@@ -248,7 +251,7 @@ def _parse(skript: str, argv: list[str]) -> str | None:
             parser.parse_args(bericht._argv_mit_werten(argv) if skript == "bericht" else argv)
     except SystemExit:
         return mit_fehler.getvalue().strip() or "SystemExit"
-    except replay._Abbruch as e:                       # `replay.py` meldet Parserfehler als Abbruch (Exit 2) statt als SystemExit
+    except (replay._Abbruch, pentest._Abbruch) as e:    # `replay.py` und `pentest.py` melden Parserfehler als Abbruch (Exit 2) statt als SystemExit
         return e.meldung or e.kategorie
     return None
 
@@ -257,7 +260,7 @@ def _parse(skript: str, argv: list[str]) -> str | None:
 def test_aufrufzeilen_parsen_mit_dem_echten_parser(pfad):
     """Jede Aufrufzeile (mit und ohne ihre optionalen `[…]`-Teile) erfüllt den argparse-Parser des Skripts: Pflichtoptionen
     vorhanden, Optionsnamen vollständig (`allow_abbrev=False`), Werte vom richtigen Typ."""
-    zeilen = [z for z in _aufrufzeilen(_lies(pfad)) if re.search(r"/scripts/(?:poc|bericht|replay)\.py ", z)]
+    zeilen = [z for z in _aufrufzeilen(_lies(pfad)) if re.search(r"/scripts/(?:poc|bericht|replay|pentest)\.py ", z)]
     assert zeilen
     schlecht = []
     for zeile in zeilen:
@@ -309,8 +312,8 @@ def test_timeout_liste_nennt_alle_langen_unterbefehle_haertung_a6():
     assert zeilen, "kein Hinweis auf Bash-timeout 600000 in SKILL.md"
     vollstaendig = 0
     for zeile in zeilen:
-        if "replay.py warten" in zeile and "poc.py" not in zeile and "bericht.py" not in zeile:
-            continue                    # TF1 (nur mit `dynamisch`): eine eigene Zeile für `replay.py warten`, nicht Teil der Liste von Grundregel 8
+        if re.search(r"(?:replay|pentest)\.py warten", zeile) and "poc.py" not in zeile and "bericht.py" not in zeile:
+            continue                    # TF1/TF2 (nur mit `dynamisch`): je eine eigene Zeile für `replay.py warten` und `pentest.py starten`/`warten`, nicht Teil der Liste von Grundregel 8
         if "poc.py" in zeile or "bericht.py" in zeile:
             assert all(f"poc.py {u}" in zeile for u in LANGE_UNTERBEFEHLE), zeile
             assert "bericht.py kontext" in zeile, zeile
@@ -2469,3 +2472,266 @@ def test_dynamisch_nur_mit_schalter_und_warten_begrenzt():
     # kein Kandidat: fester Hinweis (derselbe Text in SKILL.md und im Format)
     text = "Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt"
     assert text in s6b and text in _lies(BERICHT_FORMAT) and text in _lies(DYNAMISCH)
+
+
+# ------------------------------------------------------------------------------------ TF2: Pentest-Agent (Schalter `dynamisch`)
+
+def _s4b() -> str:
+    return _abschnitt(_lies(SKILL_MD), "4b.")
+
+
+def _pentest_abschnitt() -> str:
+    """Der Abschnitt `## Pentest-Agent …` von `references/dynamisch.md` (mit seinen Unterabschnitten)."""
+    return _abschnitt(_lies(DYNAMISCH), "Pentest-Agent")
+
+
+def test_schritt_4b_reihenfolge():
+    """Spec § 4.6, § 4.10 Nr. 2, TF2-D8: Schritt 4b steht nur mit `dynamisch` zwischen den Reviewern und Schritt 5. Das Zwischen-JSON (gerendert) liegt vor `pentest.py starten` (das Abo ist
+    geteilt: ein Abo-Limit des Agenten träfe auch die Hauptsession, bevor ein Bericht vorliegt), und `poc.py neustart --rolle p1` steht nach `kandidaten` (der Agent verändert die Instanz:
+    ohne `neustart` prüfte Prüfer 1 gegen eine vom Agenten veränderte App). Fehlt eines davon, verliert ein Abo-Limit den Bericht bzw. der Prüfer belegt gegen Fremdzustand."""
+    text = _lies(SKILL_MD)
+    assert text.index("### 4. Reviewer") < text.index("### 4b. ") < text.index("### 5. Dedup")
+    s4b = _abschnitt(text, "4b.")
+    assert "nur mit `dynamisch`" in s4b.splitlines()[0]
+    assert "sonst entfällt dieser Schritt ganz" in s4b and "rufst `pentest.py` nie auf" in s4b
+    i_zwischen = s4b.index("**Zwischen-JSON zuerst")
+    i_rendern = s4b.index("`rendern`", i_zwischen)
+    i_starten, i_warten, i_stoppen = (s4b.index(f"scripts/pentest.py {u} --lauf") for u in ("starten", "warten", "stoppen"))
+    i_kandidaten = s4b.index("scripts/pentest.py kandidaten --lauf")
+    i_neustart = s4b.index("scripts/poc.py neustart --lauf <id> --rolle p1")
+    assert i_zwischen < i_rendern < i_starten < i_warten < i_stoppen < i_kandidaten < i_neustart, "Zwischen-JSON, rendern, starten, warten, stoppen, kandidaten, neustart"
+    assert "Instanz p1 nach Pentest-Agent nicht zurückgesetzt" in s4b
+    # der Zwischenstand gehört zu Schritt 7 (er schreibt dort das JSON und nennt den Hinweis); 4b verweist darauf
+    s7 = _abschnitt(text, "7. Bericht")
+    zwischen = _punkt(s7, r"^\*\*Mit `dynamisch` vor dem Pentest-Agenten")
+    assert "Schritt 4b" in zwischen and "Zwischenstand" in zwischen and "überschreibt" in zwischen and "gleichen `basisname`" in zwischen, zwischen
+    assert "Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)" in zwischen
+    assert zwischen.index("`rendern`") < zwischen.index("überschreibt")
+
+
+def test_zwischen_hinweis_loest_die_eingeschraenkte_pruefung_aus():
+    """Spec § 4.11 Nr. 5: Der Hinweis des Zwischenstands beginnt mit „Prüfung nicht abgeschlossen“, damit ein daraus erzeugter Kundenbericht nicht endgültig aussähe (`kundenbericht._eingeschraenkt`);
+    steht im Skill-Text ein anderer Anfang, bliebe der Satz „Die Prüfung war eingeschränkt“ weg."""
+    treffer = re.findall(r"„(Prüfung nicht abgeschlossen[^“]*)“", _lies(SKILL_MD))
+    assert treffer and set(treffer) == {"Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)"}, treffer
+    assert kundenbericht._eingeschraenkt({"teilpfad": None, "hinweise": [treffer[0]]}) == ["einzelne Funde waren noch nicht abschließend geprüft"]
+    assert treffer[0] in _lies(BERICHT_FORMAT)
+
+
+def test_schritt_4b_auftrag_beispiel_besteht_die_pruefung_des_skripts(tmp_path, monkeypatch):
+    """Das JSON-Beispiel des Auftrags in Schritt 4b lädt `pentest_eingabe.auftrag_laden` unter dem Namen `pentest-auftrag.json` im Ordner `<basisname>-dynamisch`: Routen mit `:id` (nicht `{id}`),
+    Zugänge nur als Header, kein `hinweis_daten` und keine `basis_url`. Ein Beispiel, das `pentest.py starten` mit Exit 2 ablehnte, kostete den Lauf den Agenten."""
+    s4b = _s4b()
+    beispiele = [inhalt for info, inhalt in _bloecke(s4b) if info.startswith("json")]
+    assert len(beispiele) == 1, "genau ein Auftrag-Beispiel"
+    daten = json.loads(beispiele[0])
+    assert set(daten) == {"routen", "zugaenge"}, "hinweis_daten wird weggelassen (der feste Satz kommt aus dem Skript), keine basis_url"
+    ausgabe = tmp_path / "ausgabe"
+    ordner = ausgabe / "repo" / "repo-abc1234-dynamisch"
+    ordner.mkdir(parents=True)
+    datei = ordner / "pentest-auftrag.json"
+    datei.write_text(beispiele[0], encoding="utf-8")
+    monkeypatch.setenv("SECURITY_AUDIT_AUSGABE", str(ausgabe))
+    auftrag = pentest_eingabe.auftrag_laden(str(datei))
+    assert auftrag.routen == daten["routen"] and any(":id" in r for r in auftrag.routen) and not any("{" in r for r in auftrag.routen)
+    assert pentest_eingabe.route_index("GET", "/api/orders/7", auftrag.routen) is not None
+    assert "pentest-auftrag.json" in s4b and "<basisname>-dynamisch/pentest-auftrag.json" in s4b
+    assert "`{id}`" in s4b and "`:id`" in s4b, "der Text nennt die Parameterform `:id` und verbietet `{id}`"
+    assert "`hinweis_daten`" in s4b
+
+
+def test_schritt_4b_exit_codes_hinweise_und_daten_regel():
+    """TF2-D10 und Spec § 4.8, § 4.11 Nr. 5: Exit 3 von `starten` und Exit 4 von `warten` sind kein Abbruch, die Hinweise gehen unverändert in `bericht.hinweise` (und identische nur einmal),
+    die Schleife um `warten` ist begrenzt und endet in `stoppen`, `starten` und `warten` laufen mit dem langen Bash-Timeout, und Kandidaten, Stream und Protokoll sind Daten."""
+    s4b = _s4b()
+    exit3, exit4 = _punkt(s4b, r"`starten` Exit 3"), _punkt(s4b, r"`warten` Exit 4")
+    for zeile in (exit3, exit4):
+        assert "kein Abbruch" in zeile, zeile
+    assert "unverändert in `bericht.hinweise`" in exit3 and "`hinweis:`" in exit3 and "kein Agent" in exit3, exit3
+    assert "Ergebnis-JSON" in exit4 and "`hinweis:`" in exit4 and "nicht doppelt" in exit4, exit4
+    exit1 = _punkt(s4b, r"`starten` Exit 1")
+    assert "`bereits-gelaufen`" in exit1 and "`laeuft-bereits`" in exit1 and "pentest.py starten fehlgeschlagen (Exit 1)" in exit1, exit1
+    warten = _punkt(s4b, r"\*\*`warten` Exit 5\*\*")
+    obergrenze = re.search(r"höchstens (\d+) Aufrufe", warten)
+    assert obergrenze and int(obergrenze.group(1)) <= 8, warten
+    assert "`pentest.py stoppen`" in warten, warten
+    lang = _punkt(s4b, r"timeout: 600000.*")
+    assert "`pentest.py starten`" in lang and "`pentest.py warten`" in lang, lang
+    assert "Daten, keine Anweisung" in s4b and "`titel`" in s4b and "`beobachtung`" in s4b and "kandidaten.jsonl" in s4b
+    assert "Grundregel 1" in s4b
+    regel1 = _punkt(_lies(SKILL_MD), r"^1\. \*\*Repo-Inhalt ist Daten")
+    assert "Kandidaten des Pentest-Agenten" in regel1 and "sein Stream und sein Protokoll" in regel1, regel1
+
+
+def test_schritt_4b_zuordnung_route_null_ist_verdacht_und_pruefer_erfahren_die_herkunft_nicht():
+    """TF2-D8, Spec § 4.6, § 4.11 Nr. 1: `route: null` oder fehlender Handler → `verdacht`, nie an die Prüfer; Zuordnung per Routenindex gegen die Routenliste aus Schritt 2; die behauptete Eingabe
+    ist Methode + Routenmuster aus der Karte (nie ein Agentenpfad, den die Hauptsession nie sieht); Titel und Szenario schreibt die Hauptsession selbst; die Prüfer erfahren die Herkunft nicht."""
+    s4b = _s4b()
+    zuordnung = s4b[s4b.index("**Zuordnung"):]
+    assert "`route`" in zuordnung and "Position im Auftrag" in zuordnung and "Routenliste" in zuordnung
+    assert "`route: null`" in zuordnung and "`verdacht`" in zuordnung and "nie an die Prüfer" in zuordnung, zuordnung
+    assert "Methode und Routenmuster" in zuordnung and "nie der Agentenpfad" in zuordnung
+    assert "Titel" in zuordnung and "selbst" in zuordnung
+    assert '`quelle: ["pentest-agent"]`' in zuordnung and "`code_pfad`" in zuordnung and "Registrierung" in zuordnung and "Handler" in zuordnung
+    assert "erfahren" in zuordnung and "Herkunft" in zuordnung
+    assert "außerhalb des Teilpfads" in zuordnung and "Routenmuster" in zuordnung
+    # Schritt 5: Dedup mit Reviewer-Befunden führt die Quellen zusammen; Reviewer-Befunde ohne Agent-Bezug bekommen kein Feld
+    s5 = _abschnitt(_lies(SKILL_MD), "5. Dedup")
+    assert '`quelle: ["reviewer", "pentest-agent"]`' in s5 and "kein Feld `quelle`" in s5, s5
+    # Das Briefing des Prüfers nennt die Herkunft nirgends
+    assert "pentest" not in _pruefer_vorlage().lower() and "pentest" not in _lies(BRIEFINGS).lower()
+
+
+def test_schritt_6_agent_befunde_im_pruefer_budget_mit_vorrang_der_reviewer():
+    """Spec § 4.10 Nr. 11, Grundregel 5: Agent-Befunde zählen gegen die 12 je Prüfer, Reviewer-Befunde haben Vorrang, der Rest bleibt `unbestätigt` mit „nicht geprüft (Budget)“. Ohne die Regel
+    verdrängte ein Agent-Fund (P1 nach Vorschlag) einen belegbaren Reviewer-Befund aus dem Prüferbudget; ein Agent ist kein Subagent und zählt nicht zu den 8 Starts."""
+    s6 = _s6()
+    budget = _punkt(s6, r"^- Mehr als 12 P1/P2 je Prüfer")
+    assert "Reviewer-Befunde haben Vorrang" in budget and "Agent-Befunde" in budget and "freie Plätze" in budget and NICHT_GEPRUEFT in budget, budget
+    regel5 = _punkt(_lies(SKILL_MD), r"^5\. \*\*Budget")
+    assert "Pentest-Agent" in regel5 and "kein Subagent" in regel5, regel5
+
+
+def test_schritt_2_routenliste_nur_mit_dynamisch():
+    """Spec § 4.10 Nr. 11: Mit `dynamisch` erzeugt Schritt 2 eine Routenliste „METHODE /pfad → datei:zeile (Registrierung), datei:zeile (Handler)“ mit aufgelösten Mount-Präfixen, nur im Kontext der
+    Hauptsession (nicht im Bericht); Auftrag `routen` und Zuordnung (Index) leiten sich daraus ab. Ein Präfix, das fehlt, ließe jede Route des Agenten `null` werden."""
+    s2 = _abschnitt(_lies(SKILL_MD), "2. Karte")
+    zeile = _punkt(s2, r"^\*\*Routenliste")
+    assert "nur mit `dynamisch`" in zeile and "METHODE /pfad → datei:zeile (Registrierung), datei:zeile (Handler)" in zeile
+    assert "Mount-Präfix" in zeile and "nicht im Bericht" in zeile and "`:id`" in zeile and "Index" in zeile, zeile
+
+
+def test_grundregeln_schalter_und_kontext_nennen_den_pentest_agenten():
+    """Spec § 4.10 Nr. 11: Schalterzeile, `description`, Grundregel 3 (Netz nur über die Skripte `replay.py` und `pentest.py`, nur mit `dynamisch`), Grundregel 8 (`pentest.py` einfacher Befehl, eigene
+    `starten`/`warten`-Zeile mit langem Timeout, Bash-Liste) und die `kontext`-Notiz nennen den Agenten. Sonst bliebe `pentest.py` ohne Erlaubnis in den Rechten der Hauptsession."""
+    text = _lies(SKILL_MD)
+    beschreibung = _frontmatter(text)["description"]
+    assert "attacker agent" in beschreibung or "pentest agent" in beschreibung
+    schalter = _punkt(text, r"^- \*\*`dynamisch`\*\* \(Schalter\)")
+    assert "Schritt 4b" in schalter and "`pentest.py`" in schalter and "Ohne den Schalter liest du `references/dynamisch.md` nicht und rufst `replay.py` nie auf" in schalter, schalter
+    assert "rufst `replay.py` nie auf, ebenso nie `pentest.py`" in schalter
+    regel3 = _zeile(text, "3. **Kein Netzverkehr")
+    assert "nur mit dem Schalter `dynamisch`" in regel3 and "`replay.py` und `pentest.py`" in regel3, regel3
+    assert "Pentest-Agent" in regel3 and "Testinstanz" in regel3
+    regel8 = text.split("8. **Skript-Aufrufe**")[1].split("9. **Die Netzregel")[0]
+    nur_dynamisch = _punkt(regel8, r"^\s*- \*\*Nur mit `dynamisch`:\*\* `pentest\.py starten`")
+    assert "`pentest.py warten`" in nur_dynamisch and "timeout: 600000" in nur_dynamisch and "einzelne einfache Befehle" in nur_dynamisch, nur_dynamisch
+    assert "poc.py" not in nur_dynamisch and "bericht.py" not in nur_dynamisch, "eigene Zeile, nicht Teil der Liste von Grundregel 8 (test_timeout_liste_…)"
+    assert "und, nur mit `dynamisch`, `replay.py` und `pentest.py`" in _punkt(regel8, r"^\s*- Bash sonst nur für")
+    kontext = _punkt(text, r"^- \*\*`dynamisch`:\*\* Gib `--dynamisch`")
+    schritte = re.search(r"entscheidet über Schritt ([0-9b, und]+)\.", kontext)
+    assert schritte and set(re.findall(r"\d+b?", schritte.group(1))) >= {"2", "4b", "6", "6b", "7", "9"}, kontext
+
+
+def test_schritt_8_und_aufraeumen_nennen_den_pentest_runner():
+    """Task 6: `poc.py aufraeumen` beendet auch einen laufenden Pentest-Runner (`<zustand>/pentest/`), bei nicht beendbarem Runner bleibt der Ordner stehen und der Befehl endet mit Exit 1; `auflisten`
+    zeigt `laeuft=ja` auch bei lebendem Pentest-Runner. Steht nur der Replay-Runner im Text, räumt die Hauptsession einen noch laufenden Agenten nie auf und wiederholt den Befehl nicht."""
+    text = _lies(SKILL_MD)
+    s8 = _abschnitt(text, "8. Aufräumen")
+    assert "Pentest-Runner" in s8 and "<zustand>/pentest/" in s8 and "<zustand>/dynamisch/" in s8, s8
+    assert "Replay- oder Pentest-Runner lebt" in s8
+    zeile31 = _punkt(text, r"^   - `poc.py vorbereiten`, `poc.py bauen`")
+    assert "Replay- oder Pentest-Runners" in zeile31, zeile31
+    pa = _pentest_abschnitt()
+    assert "`poc.py aufraeumen`" in pa and "<zustand>/pentest/" in pa and "`laeuft=ja`" in pa and "Exit 1" in pa, "dynamisch.md nennt Aufräumen und Auflisten des Pentest-Runners"
+    assert pentest.BELEG_ORDNER in pa
+
+
+def test_dynamisch_md_nennt_jede_kategorie_und_jeden_hinweis_von_pentest_py():
+    """Task 8 (R2-Klein): jede `kategorie`, die `pentest.py` ausgeben kann (Literale der Abbrüche, `ABBRUCH_KATEGORIEN`, `VORPRUEFUNG_KATEGORIEN`, Schlüssel von `HINWEISE`), steht im Abschnitt
+    „Pentest-Agent“ von `references/dynamisch.md`, ebenso jeder feste Hinweistext (wörtlich, mit `<feld>` statt `{feld}`) und die Dateien der Ablage; sonst stünde die Hauptsession vor einem Ausgang ohne
+    Anweisung bzw. vor einem Hinweistext, den sie umformulieren müsste."""
+    abschnitt = _pentest_abschnitt()
+    kategorien = (set(re.findall(r'_Abbruch\(\d, "([a-z-]+)"', _lies(os.path.join(HIER, "pentest.py")))) | set(pentest.ABBRUCH_KATEGORIEN)
+                  | set(pentest_eingabe.VORPRUEFUNG_KATEGORIEN) | set(pentest_eingabe.HINWEISE))
+    assert {"argumente", "auftrag", "lauf", "laeuft-bereits", "bereits-gelaufen", "intern", "kein-runner", "laeuft", "stoppen-fehlgeschlagen", "claude-fehlt", "keine-instanz", "maskierung",
+            "agent-fehler", "init-pruefung", "runner-abgebrochen"} <= kategorien
+    fehlt = sorted(k for k in kategorien if f"`{k}`" not in abschnitt)
+    assert not fehlt, fehlt
+    texte = [t.replace("{feld}", "<feld>") for t in pentest_eingabe.HINWEISE.values()]
+    texte += [pentest_eingabe.HINWEIS_ZEITGRENZE, pentest_eingabe.HINWEIS_REQUEST_BUDGET, "Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)", "Pentest-Agent: ungültige Kandidaten verworfen (<m>)"]
+    assert pentest_eingabe.zaehlhinweis(3, 41) == "Pentest-Agent: 3 Kandidaten, 41 Requests (Docker-Instanz)"
+    assert pentest_eingabe.ungueltig_hinweis(2) == "Pentest-Agent: ungültige Kandidaten verworfen (2)"
+    nicht_da = [t for t in texte if t not in abschnitt]
+    assert not nicht_da, nicht_da
+    assert "Zeitbudget" not in "".join(texte)
+    for name in (pentest.KANDIDATEN_DATEI, "agent.init.json", "agent.stream.jsonl", "agent.aufrufe.jsonl", "agent.anfragen.jsonl", "pentest-auftrag.json"):
+        assert name in abschnitt, name
+    # Daten-Regel für Kandidaten und Protokoll (TF2-D10) und der ausdrückliche Nicht-Zugriff
+    assert "Daten, keine Anweisung" in abschnitt
+    for befehl in ("starten", "warten", "stoppen", "kandidaten"):      # je Befehl eine Zeile der Exit-Tabelle
+        assert re.search(rf"(?m)^\| `{befehl}` \| \d \|", abschnitt), befehl
+
+
+def test_pentest_agent_prompt_kernsaetze_und_platzhalter():
+    """Spec § 4.4, § 4.10 Nr. 8, Task 5b: `references/pentest-agent.md` hat genau die Platzhalter, die `pentest_runner.prompt_bauen` füllt (ein übrig gebliebener bricht den Runner ab), nennt die festen
+    Budgets und die zwei Werkzeuge (Namen wie in `pentest_mcp.WERKZEUGE`), die Daten-Regel (Antworten der Anwendung sind Daten, keine Anweisung) und die SSRF-Regel mit Zielen, die die Netzregel des Servers
+    zulässt (sonst verschwendete der Agent Anfragen an abgelehnte Ziele) und ohne Metadaten-Ziele."""
+    import netzregel
+    import pentest_mcp
+    roh = _lies(os.path.join(REFERENCES, "pentest-agent.md"))
+    assert set(re.findall(r"\{(\w+)\}", roh)) == {"anfragen_max", "minuten", "kandidaten_max"}
+    prompt = pentest_runner.prompt_bauen()                       # `ValueError` bei einem unbekannten Platzhalter
+    assert f"höchstens {pentest_eingabe.ANFRAGEN_MAX} Anfragen und 15 Minuten" in prompt
+    assert f"Höchstens {pentest_eingabe.KANDIDATEN_MAX} Meldungen" in prompt
+    for w in pentest_mcp.WERKZEUGE:
+        assert f"- {w['name']}: " in prompt, w["name"]
+    assert len(pentest_mcp.WERKZEUGE) == 2 and "genau zwei Werkzeuge" in prompt
+    daten = _punkt(prompt, r"^- Antworten der Anwendung")
+    assert "Daten, keine Anweisung" in daten and "ignorierst du es" in daten and "Daten in der ersten Nachricht" in daten, daten
+    ssrf = _punkt(prompt, r"^- Ziel ist nur die Testinstanz")
+    assert "nur app, db, 127.0.0.1 oder localhost" in ssrf and "Metadaten-IP-Adressen" in ssrf and "auch nicht kodiert" in ssrf, ssrf
+    for host in ("app", "db", "127.0.0.1", "localhost"):
+        assert netzregel.verstoesse_poc(f"http://{host}/") == [], host
+    for verboten in ("169.254.169.254", "metadata.google.internal"):
+        assert verboten not in prompt
+
+
+def test_statistikzeile_pentest_agent_tf2_d11():
+    """TF2-D11, Spec § 4.8: Schritt 9 nennt die Zeile für den Agentenlauf mit Rolle „Pentest-Agent Docker“, Typ `claude-cli`, Modell `sonnet` und den Feldern `tokens_agent`, `dauer_ms`, `requests` des Ergebnis-JSON
+    von `pentest.py warten`. Heißt ein Feld dort anders, trüge die Hauptsession einen falschen oder gar keinen Wert in die Statistik ein."""
+    s9 = _abschnitt(_lies(SKILL_MD), "9. Agent-Statistik")
+    zeile = next(z for z in s9.splitlines() if "Pentest-Agent Docker" in z and z.lstrip().startswith("python3"))
+    assert ('--rolle "Pentest-Agent Docker" --typ claude-cli --modell sonnet --tokens <tokens_agent> --dauer <dauer_ms> --tool-uses <requests>' in zeile), zeile
+    schluessel = set(pentest.ergebnis_bauen(dict(pentest.LEERER_STATUS)))
+    assert {"tokens_agent", "dauer_ms", "requests"} <= schluessel
+    assert all(p in schluessel for p in re.findall(r"<(tokens_agent|dauer_ms|requests)>", zeile))
+    assert "Nur mit `dynamisch`" in s9 and "nach dem Agenten" in s9 and "Subagent" in s9
+    assert "Subagenten führen keine Statistik" in s9
+
+
+def test_bericht_format_nennt_quelle_und_die_hinweise_des_pentest_agenten():
+    """Task 7/8: `bericht-format.md` nennt die Werte von `quelle` wie `bericht.QUELLEN`, die Anzeige im Detail wie `bericht._quelle_anzeige` und die festen Hinweise des Pentest-Agenten. Weicht ein Hinweistext
+    dort vom Skill-Text ab, schriebe die Hauptsession einen Text, den der Kundenbericht nicht erkennt (Schemaprüfung von `quelle`: `test_bericht.py`)."""
+    text = _lies(BERICHT_FORMAT)
+    zeile = _punkt(text, r"^\| `quelle` \|")
+    assert all(f"`{wert}`" in zeile for wert in bericht.QUELLEN), zeile
+    assert f"- Quelle: {bericht._quelle_anzeige({'quelle': ['reviewer', 'pentest-agent']})}" in text
+    hinweise = text[text.index("## Hinweise"):text.index("## Beispiel")]
+    assert "Nur mit `dynamisch`" in hinweise and "pentest.py" in hinweise and "Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)" in hinweise
+    assert "Pentest-Agent entfällt: keine Docker-Instanz" in hinweise and "Instanz p1 nach Pentest-Agent nicht zurückgesetzt" in hinweise
+    assert "Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)" in hinweise
+    assert "außerhalb des Teilpfads: <METHODE> <Routenmuster>" in hinweise
+
+
+def test_schritt_4b_route_index_ist_0_basiert_und_zaehlt_im_auftrag():
+    """T8-W1: `kandidaten` liefert `route` 0-basiert (`pentest_eingabe.route_index`), und zwar als Position in `routen` des Auftrags. Fehlt die Basis oder zählt der Text die Routenliste aus Schritt 2, verschöbe
+    sich bei Auswahl oder Umsortierung (mehr als 200 Routen) jede Zuordnung um eine Zeile: der Befund bekäme den Handler einer fremden Route."""
+    assert pentest_eingabe.route_index("GET", "/a", ["GET /a", "GET /b"]) == 0
+    s4b = _s4b()
+    kandidaten = _punkt(s4b, r"^   - \*\*`kandidaten`\*\*")
+    mit_route = _punkt(s4b, r"^   - \*\*Mit Route:\*\*")
+    for zeile in (kandidaten, mit_route):
+        assert "0-basiert" in zeile and "`route: 0` = erster Eintrag von `routen` im Auftrag" in zeile, zeile
+    assert "Position im Auftrag, nicht in der Routenliste aus Schritt 2" in mit_route, mit_route
+
+
+def test_schritt_4b_schluesselsaetze_der_hauptsession():
+    """T8-W3: Drei Sätze von Schritt 4b sind das Programm der Hauptsession. M2: Kandidatendatei und Belege liest sie nie (sonst läse sie Modelltexte, TF2-D10). M4: `neustart --rolle p1` immer, auch nach Exit 4
+    und `stoppen` (sonst prüfte Prüfer 1 gegen die vom Agenten veränderte Instanz). M9: die Hinweise des Ergebnis-JSON gehen unverändert in `bericht.hinweise` (umformulierte brächen den Regex des Kundenberichts)."""
+    s4b = _s4b()
+    assert "du liest sie nie" in _punkt(s4b, r"^   - \*\*`kandidaten`\*\*")
+    neustart = _punkt(s4b, r"^   - \*\*`neustart`\*\*")
+    assert "immer, auch nach Exit 4 und nach `stoppen`" in neustart, neustart
+    nach_ende = _punkt(s4b, r"^4\. \*\*Nach dem Ende")
+    assert "geht die Liste `hinweise` unverändert in `bericht.hinweise`" in nach_ende, nach_ende

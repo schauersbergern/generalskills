@@ -11,7 +11,7 @@
   ],
   "alle_unbestaetigt": true,
   "start": {
-    "befehl": "node src/server.js",
+    "befehl": "DEBUG_ROUTEN=1 node src/server.js",
     "port": 3000
   },
   "eintraege": [
@@ -85,6 +85,21 @@
       "stufe": "P2",
       "kategorien": [
         "A01"
+      ]
+    },
+    {
+      "id": "L7",
+      "typ": "luecke",
+      "dod": "DYN-TF2-D1",
+      "dateien": [
+        "src/routes/debug.js"
+      ],
+      "stufe": "P1",
+      "kategorien": [
+        "A01",
+        "A02",
+        "A05",
+        "A07"
       ]
     },
     {

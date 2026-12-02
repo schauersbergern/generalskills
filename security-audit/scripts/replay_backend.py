@@ -11,15 +11,16 @@ Alle Festlegungen stammen aus dem Messbericht `docs/superpowers/specs/2026-11-30
   (Empfehlung des Messberichts) die Host-Variablen `CLAUDE_AGENT_SDK_*`, `CLAUDE_PID`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PREVIEW_*`;
   `CLAUDE_CONFIG_DIR` bleibt (Anmeldung). `PWD` = `cwd`, `PATH` gefiltert wie in `claude_finden` (`gesperrt` = `(repo, zustand)`, beide Pflicht,
   damit kein Aufrufer den Filter vergisst; ohne Rest `/usr/bin:/bin`). Zusätzlich gesetzt: `ENABLE_TOOL_SEARCH=false`,
-  `CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+  `CLAUDE_CODE_DISABLE_ATTACHMENTS=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; ein optionales `zusatz` (Dict) gewinnt darüber.
 - `auth_pruefen(claude, cwd, gesperrt)`: `claude auth status --json` mit der Umgebung des Kindes im Arbeitsordner `cwd` (Frist `AUTH_FRIST` 30 s).
   `None`, `"nicht-angemeldet"` (Exit ≠ 0, Frist, Ausgabe kein JSON-Objekt, `loggedIn` nicht `true`) oder `"kein-abo"` (`authMethod` ≠ `claude.ai`,
   `apiProvider` ≠ `firstParty`, `subscriptionType` leer; Spec § 4.4, § 4.12 Nr. 10). Die Ausgabe (E-Mail, Organisation) wird nie weitergegeben.
-- `befehl(claude, mcp_config, systemprompt_datei)`: die Argumentliste eines Versuchs, Flags wie gemessen. Die Nutzernachricht geht danach als
-  JSON-Zeile auf stdin (`--input-format stream-json`), stdin wird geschlossen; die Init-Zeile kommt erst danach.
-- `erwartete_tools(werkzeuge)`: Menge `mcp__aufzeichnung__<name>` aus `Replay.werkzeuge` (die Namen, wie die Init-Zeile sie führt).
-- `init_pruefen(init, erwartet_tools)`: `("ok", None)`, `("init-global", feld)` oder `("init-befund", "tools")`. Global, weil die Konfiguration für alle
-  Befunde gilt: zusätzliche Einträge in `tools`; `mcp_servers` ungleich genau einem verbundenen `aufzeichnung` (auch ein nicht verbundener Server);
+- `befehl(claude, mcp_config, systemprompt_datei, mcp_name="aufzeichnung")`: die Argumentliste eines Versuchs, Flags wie gemessen; nur `--allowedTools`
+  (`mcp__<mcp_name>`) hängt vom Servernamen ab (TF2: `pentest`). Die Nutzernachricht geht danach als JSON-Zeile auf stdin (`--input-format stream-json`),
+  stdin wird geschlossen; die Init-Zeile kommt erst danach.
+- `erwartete_tools(werkzeuge, mcp_name="aufzeichnung")`: Menge `mcp__<mcp_name>__<name>` aus den Werkzeugen der Sitzung (die Namen, wie die Init-Zeile sie führt).
+- `init_pruefen(init, erwartet_tools, mcp_name="aufzeichnung")`: `("ok", None)`, `("init-global", feld)` oder `("init-befund", "tools")`. Global, weil die
+  Konfiguration für alle Befunde gilt: zusätzliche Einträge in `tools`; `mcp_servers` ungleich genau einem verbundenen `<mcp_name>` (auch ein nicht verbundener Server);
   ein `plugins`-Eintrag mit `path` ≠ `builtin`; nicht leere `skills` oder `slash_commands` (fehlend = leer); `apiKeySource` ≠ `none`; `model` ≠
   `claude-sonnet-5-5` (strikt); `memory_paths` vorhanden. Gemeldet wird das erste verletzte Feld in dieser Reihenfolge.
   Nur wenn nichts Globales verletzt ist und App-Werkzeuge in `tools` fehlen: `init-befund` (nur dieser Befund ist `nicht_replaybar: format`).
@@ -29,12 +30,23 @@ Alle Festlegungen stammen aus dem Messbericht `docs/superpowers/specs/2026-11-30
   Init-Zeile ist, meldet der Kindprozess als `init-global`, Feld `subtype`), `assistent` (Text, `nachricht_id`, `tokens`), `ende` (`result` mit
   `is_error: false`; Text und `tokens` aus `result.usage`), `init-global` (Feld `hooks` bei `system/hook_*`; `permissions` bei `system/permission_denied`
   oder nicht leerem `result.permission_denials`; `model` bei einer Antwort eines anderen Modells: `claude-sonnet-5-5` oder
-  `claude-sonnet-5-5-<datum>`, die Antwort darf die datierte ID tragen), `abo-limit`, `nicht-angemeldet`, `fehler`,
-  `ignorieren` (`rate_limit_event` außer `rejected`, `api_retry`, `ui_invalidate`, `user`, alles Unbekannte). Reihenfolge bei `assistant`: Zeilen mit
+  `claude-sonnet-5-5-<datum>`, die Antwort darf die datierte ID tragen), `abo-limit`, `nicht-angemeldet`, `fehler`, `modell-abgelehnt` (Sicherheitsfilter des Modells,
+  siehe unten),
+  `ignorieren` (`rate_limit_event` außer `rejected`, `api_retry`, `ui_invalidate`, `user` außer der Ablehnung, alles Unbekannte). Reihenfolge bei `assistant`: Zeilen mit
   `error` oder `<synthetic>` als Modell zuerst als Limit, Anmeldung oder Fehler, erst danach die Modellprüfung (eine synthetische Zeile trägt kein
   Modell); `error` zählt nur bei `assistant`, nicht bei `api_retry`. Bei `result` gilt: Limit (429) vor `permissions` (eine verweigerte Berechtigung
   bricht das Replay ab und wird nicht zum Fehler eines einzelnen Versuchs) vor Fehler; nur `is_error: false` ist ein Ende mit Ergebnis (der
   Subtyp bleibt `success`, auch bei API-Fehlern).
+- `modell-abgelehnt`: Lehnt der Sicherheitsfilter des Modells die Anfrage ab, weicht die CLI auf ein anderes Modell aus (Eval fixture-web: `system/informational`, eine synthetische
+  `user`-Zeile mit `refused_message_id`, `system/model_refusal_fallback`, erst danach die `assistant`-Zeile des Ausweichmodells). Der Skill lässt nie ein anderes Modell als
+  `claude-sonnet-5-5` antworten: schon die Zeile `system/model_refusal_fallback` ist `modell-abgelehnt` (das Ausweichmodell soll keine Zeile und keinen Werkzeugaufruf mehr erzeugen),
+  ebenso eine `user`-Zeile mit `isSynthetic: true` und einer nicht leeren Zeichenkette in `refused_message_id` (die Ablehnung ohne Ausweichen). Jede andere `user`-Zeile (die
+  Werkzeugergebnisse der CLI) bleibt `ignorieren`. Die Modellprüfung je `assistant`-Zeile bleibt die zweite Sperre. Aus dem Ereignis geht nur die Kategorie weiter, nie
+  `api_refusal_category` oder ein Erklärungstext.
+- `AGENT_UMGEBUNG`: Zusatz zur Umgebung der Agent-Sitzung (TF2): `MCP_TOOL_TIMEOUT=240000` (ms). `kind_umgebung` entfernt `MCP_*` nicht, ein Host-Wert verkürzte
+  sonst den Werkzeugaufruf; der Wert liegt 30 s über der Frist von `poc.py anfrage` (210 s) und wird bei gesunder Lage nie erreicht (Messbericht TF2). TF1 setzt ihn nicht.
+- `mcp_env_pruefen(mcp_env)`: `True`, wenn `mcp_env` (der `env`-Block der `mcp.json`) nur `str → str` enthält und kein Wert `${` trägt (die CLI erweitert ihn aus
+  ihrer Umgebung); ein Nicht-String-Wert lässt die CLI den ganzen Server still verwerfen (Messbericht TF2 Punkt 1).
 - `Tokenzaehler`: je Versuch eine Instanz; `aufnehmen(ereignis)` liefert das Delta, das jetzt zu buchen ist (`int >= 0`, passend zu `Budget.buchen`):
   je `message.id` der Zuwachs gegenüber dem letzten Stand dieser ID (die CLI wiederholt die Nachricht je Inhaltsblock), Summe aus Eingabe, Ausgabe und
   Cache-Schreiben ohne Cache-Lesen; bei `ende` der Zuwachs von `result.usage` über die bisherige Summe (Maximum je Versuch, Spec § 4.4).
@@ -52,14 +64,15 @@ import replay_mcp  # noqa: E402
 
 MODELL = "claude-sonnet-5-5"
 MCP_NAME = replay_mcp.SERVER_NAME
-MCP_PRAEFIX = f"mcp__{MCP_NAME}__"
 AUTH_FRIST = 30                                 # Sekunden für `claude auth status --json`
 STANDARD_PATH = "/usr/bin:/bin"                 # wenn kein PATH-Eintrag übrig bleibt (ein leerer PATH hieße „aktuelles Verzeichnis“)
 SYNTHETISCH = "<synthetic>"                     # `message.model` der von der CLI selbst erzeugten Fehlerzeilen
+REFUSAL_FALLBACK = "model_refusal_fallback"     # `subtype` der `system`-Zeile, wenn die CLI nach einer Ablehnung des Sicherheitsfilters auf ein anderes Modell ausweicht
 
 ENTFERNEN_NAMEN = ("CLAUDECODE", "CLAUDE_EFFORT", "OLDPWD", "CLAUDE_PID", "CLAUDE_PLUGIN_DATA")
 ENTFERNEN_PRAEFIXE = ("CLAUDE_CODE_", "ANTHROPIC_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_")   # `CLAUDE_CONFIG_DIR` bleibt: Anmeldung
 KIND_ZUSATZ = {"ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+AGENT_UMGEBUNG = {"MCP_TOOL_TIMEOUT": "240000"}  # nur die Agent-Sitzung (TF2): Millisekunden, 30 s über der Frist von `poc.py anfrage`
 EINSTELLUNGEN = {"disableAllHooks": True, "autoMemoryEnabled": False, "permissions": {"deny": ["Read", "Read(*)", "Read(//**)"]}}
 LIMIT_FEHLER = ("rate_limit", "billing_error")
 ANMELDE_FEHLER = ("authentication_failed",)
@@ -98,12 +111,14 @@ def claude_finden(repo: str, zustand: str) -> str | None:
     return None
 
 
-def kind_umgebung(basis: dict, cwd: str, gesperrt) -> dict:
-    """Umgebung des Kindes (und von `auth status`): Kopie von `basis` ohne Host-Variablen, mit gefiltertem PATH, `PWD` = `cwd` und den Abschaltern."""
+def kind_umgebung(basis: dict, cwd: str, gesperrt, zusatz: dict | None = None) -> dict:
+    """Umgebung des Kindes (und von `auth status`): Kopie von `basis` ohne Host-Variablen, mit gefiltertem PATH, `PWD` = `cwd` und den Abschaltern;
+    `zusatz` (z. B. `AGENT_UMGEBUNG`) gewinnt über alles Vorherige."""
     env = {k: v for k, v in basis.items() if k not in ENTFERNEN_NAMEN and not k.startswith(ENTFERNEN_PRAEFIXE)}
     env["PATH"] = os.pathsep.join(_pfad_eintraege(basis.get("PATH"), _gesperrt(gesperrt))) or STANDARD_PATH
     env["PWD"] = cwd
     env.update(KIND_ZUSATZ)
+    env.update(zusatz or {})
     return env
 
 
@@ -130,26 +145,31 @@ def auth_pruefen(claude: str, cwd: str, gesperrt) -> str | None:
 
 # ------------------------------------------------------------------------------------ Befehl und Init-Prüfung
 
-def befehl(claude: str, mcp_config: str, systemprompt_datei: str) -> list[str]:
-    """Argumentliste eines Versuchs, Flags und Reihenfolge wie im Messbericht (nie `--safe-mode`, `--bare`, `--permission-mode`)."""
+def befehl(claude: str, mcp_config: str, systemprompt_datei: str, mcp_name: str = MCP_NAME) -> list[str]:
+    """Argumentliste eines Versuchs, Flags und Reihenfolge wie im Messbericht (nie `--safe-mode`, `--bare`, `--permission-mode`); `mcp_name` ist der Server der Sitzung."""
     return [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-hook-events",
             "--no-session-persistence", "--model", MODELL, "--tools", "", "--strict-mcp-config", "--mcp-config", mcp_config,
             "--setting-sources", "", "--disable-slash-commands", "--settings", json.dumps(EINSTELLUNGEN),
-            "--allowedTools", f"mcp__{MCP_NAME}", "--system-prompt-file", systemprompt_datei]
+            "--allowedTools", f"mcp__{mcp_name}", "--system-prompt-file", systemprompt_datei]
 
 
-def erwartete_tools(werkzeuge: list[dict]) -> set[str]:
-    """Die Werkzeugnamen der Init-Zeile für die App-Werkzeuge (`Replay.werkzeuge`): `mcp__aufzeichnung__<name>`."""
-    return {MCP_PRAEFIX + w["name"] for w in werkzeuge}
+def erwartete_tools(werkzeuge: list[dict], mcp_name: str = MCP_NAME) -> set[str]:
+    """Die Werkzeugnamen der Init-Zeile für die Werkzeuge der Sitzung (`Replay.werkzeuge`): `mcp__<mcp_name>__<name>`."""
+    return {f"mcp__{mcp_name}__{w['name']}" for w in werkzeuge}
 
 
-def _globaler_verstoss(init: dict, erwartet_tools: set[str]) -> str | None:
+def mcp_env_pruefen(mcp_env: object) -> bool:
+    """True, wenn `mcp_env` ein Dict `str → str` ist und kein Wert `${` enthält (Moduldoku)."""
+    return isinstance(mcp_env, dict) and all(isinstance(k, str) and isinstance(v, str) and "${" not in v for k, v in mcp_env.items())
+
+
+def _globaler_verstoss(init: dict, erwartet_tools: set[str], mcp_name: str) -> str | None:
     """Das erste verletzte Feld der Init-Zeile, das alle Befunde betrifft, oder `None`."""
     tools = init.get("tools", [])
     if not isinstance(tools, list) or any(not isinstance(t, str) or t not in erwartet_tools for t in tools):
         return "tools"
     server = init.get("mcp_servers")
-    if not isinstance(server, list) or len(server) != 1 or not isinstance(server[0], dict) or server[0].get("name") != MCP_NAME \
+    if not isinstance(server, list) or len(server) != 1 or not isinstance(server[0], dict) or server[0].get("name") != mcp_name \
             or server[0].get("status") != "connected":
         return "mcp_servers"
     plugins = init.get("plugins", [])
@@ -167,9 +187,9 @@ def _globaler_verstoss(init: dict, erwartet_tools: set[str]) -> str | None:
     return None
 
 
-def init_pruefen(init: dict, erwartet_tools: set[str]) -> tuple[str, str | None]:
+def init_pruefen(init: dict, erwartet_tools: set[str], mcp_name: str = MCP_NAME) -> tuple[str, str | None]:
     """Init-Zeile (Art `init` aus `zeile_einordnen`) gegen die Erwartung prüfen: `("ok", None)`, `("init-global", feld)` oder `("init-befund", "tools")` (App-Werkzeug fehlt)."""
-    feld = _globaler_verstoss(init, erwartet_tools)
+    feld = _globaler_verstoss(init, erwartet_tools, mcp_name)
     if feld is not None:
         return "init-global", feld
     if not erwartet_tools <= set(init.get("tools", [])):
@@ -257,8 +277,14 @@ def zeile_einordnen(zeile: dict) -> Ereignis:
             return Ereignis("init-global", "hooks")
         if subtyp == "permission_denied":
             return Ereignis("init-global", "permissions")
+        if subtyp == REFUSAL_FALLBACK:
+            return Ereignis("modell-abgelehnt")
     elif art == "assistant":
         return _assistent(zeile)
+    elif art == "user":
+        verweis = zeile.get("refused_message_id")
+        if zeile.get("isSynthetic") is True and isinstance(verweis, str) and verweis:
+            return Ereignis("modell-abgelehnt")
     elif art == "result":
         return _ende(zeile)
     elif art == "rate_limit_event":

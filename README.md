@@ -17,7 +17,7 @@ Der aktuelle Stand des Repos umfasst zehn produktiv nutzbare Skills, den F&E-Ski
 | `fix-findings` | Fixer-Thread (Effort high, von `pr-review-loop` mit Sonnet gestartet): prueft eingefuegte Review-Befunde, setzt angenommene per Test → Fix → Commit um, vor dem Push nur Typecheck und abhaengige Tests (ganze Suite in der CI, ohne CI einmal vor dem Push), pusht, liefert Entscheidungstabelle; Merge/Deploy nur auf Befehlswort; nimmt auch die Befundliste aus `security-audit` ohne PR an (eigener Worktree vom geprueften SHA, Push des Branches ausser bei oeffentlichen Repos, PR-Link, kein PR) | `fix-findings/SKILL.md` |
 | `auto-feature` | Autonomer Feature-Workflow aus einem Feature-File ohne Zwischenhalt: Spec (Opus 5.5) → Opus-Review max. 2 → Plan (Opus 5.5) → Opus-Review max. 2 → Sonnet-5.5-Umsetzung → Haertung → PRs → harter Stopp (HITL); Stand-Datei je Lauf, damit eine fruehe Kompaktierung der Hauptsession nichts verliert, kurze Subagent-Berichte; Effort xhigh, Task-Reviews (ausser bei Sperren und Migrationen), Re-Reviews und mechanische Tasks mit `sonnet-high`; Messphasen Opus-Effort (Spec-/Plan-Reviews gerader TFs mit `opus-high`) und Implementierer (gerade Tasknummern mit `sonnet-high`), Stand per `summarize-all`; ganze Suite einmal je TF; Agent-Statistik Pflicht (Format gilt fuer alle Skills, Skript `scripts/agent-stats.py` fuer Eintrag (einmal je TF per `import` aus den Subagent-Transkripten, Urteile per `bewerte`), Auswertung (auch je Skill-Stand, ueber `--repos` auch der Laeufe in den Repos, mit Stand der Messphasen), Thread-Tokens aus Transkripten und den Stempel `Skills: generalskills@<sha>` im Kopf jeder Statistik); kein PR-Review-Loop, kein Merge; Format des Feature-Files mit DoD-IDs und Nachweis-Art in `references/feature-file.md` | `auto-feature/SKILL.md`, `auto-feature/references/feature-file.md`, `auto-feature/scripts/agent-stats.py` |
 | `feature-file` | Macht aus Kundenwunsch, Call-Notiz oder Idee ein Feature-File fuer `auto-feature`: Ist-Stand im Code zuerst, Interview nur fuer Entscheidungen von User oder Kunde, Recherche nur als Default mit Quelle, Builder-Check durch einen frischen `opus-xhigh`, Freigabe-Zeile erst nach OK | `feature-file/SKILL.md` |
-| `security-audit` | Auditiert ganze Node/TS-Repos auf ausnutzbare Luecken: Karte der Angriffsflaeche, bis zu 6 Opus-Reviewer, 2 Pruefer, die jeden P1/P2 widerlegen oder per Docker-PoC im internen Netz belegen; dazu Abhaengigkeiten (osv-scanner, CISA KEV, Erreichbarkeit im Code), Lieferkette (Lockfile, `npm install` statt `npm ci`, offene Install-Skripte) und Secrets in der Git-Historie (gitleaks, Arbeitskopie vor dem Lesen geschwaerzt, Werte nie im Bericht); KI- und Agenten-Apps: Erkennung ueber `package.json` (`ki.py`), eigene Pruefpunkte K1 bis K7 (fremde Inhalte steuern Agenten, Tools mit Wirkung, Modellausgabe in Senken, Geheimnisse im Prompt), belegt per Modell-Mock im internen Docker-Netz, nie gegen eine echte Modell-API; einzige Ausnahme ist der Schalter `dynamisch`: dann spielt `replay.py` den Mitschnitt jedes bestaetigten K1-, K2- und K4-Befunds dreimal gegen Claude Sonnet 5.5 ein (ueber die `claude`-CLI mit dem Abo des Users, als Zusatzbeleg am Befund); Bericht ausserhalb des Repos unter `~/.claude/security-reviews/<repo>/`, Befundliste fuer `/fix-findings` (Eingang ohne PR ab TF5); dazu ein Kundenbericht (Markdown und PDF, Sie-Form, Kundenstufen, Risiko und Massnahme je Befund, ohne Exploit-Details; Kopf mit dem Projektnamen aus `projekt=`); aendert das Repo nie | `security-audit/SKILL.md`, `security-audit/references/*`, `security-audit/scripts/bericht.py`, `security-audit/scripts/poc.py`, `security-audit/scripts/netzregel.py`, `security-audit/scripts/gitkopie.py`, `security-audit/scripts/lieferkette.py`, `security-audit/scripts/ki.py`, `security-audit/scripts/replay.py`, `security-audit/scripts/prozess.py`, `security-audit/scripts/kundenbericht.py`, `security-audit/scripts/kundenbericht.html5`, `security-audit/docker/llm-mock.mjs`, `security-audit/evals/run_eval.py` |
+| `security-audit` | Auditiert ganze Node/TS-Repos auf ausnutzbare Luecken: Karte der Angriffsflaeche, bis zu 6 Opus-Reviewer, 2 Pruefer, die jeden P1/P2 widerlegen oder per Docker-PoC im internen Netz belegen; dazu Abhaengigkeiten (osv-scanner, CISA KEV, Erreichbarkeit im Code), Lieferkette (Lockfile, `npm install` statt `npm ci`, offene Install-Skripte) und Secrets in der Git-Historie (gitleaks, Arbeitskopie vor dem Lesen geschwaerzt, Werte nie im Bericht); KI- und Agenten-Apps: Erkennung ueber `package.json` (`ki.py`), eigene Pruefpunkte K1 bis K7 (fremde Inhalte steuern Agenten, Tools mit Wirkung, Modellausgabe in Senken, Geheimnisse im Prompt), belegt per Modell-Mock im internen Docker-Netz, nie gegen eine echte Modell-API; einzige Ausnahme ist der Schalter `dynamisch`: dann spielt `replay.py` den Mitschnitt jedes bestaetigten K1-, K2- und K4-Befunds dreimal gegen Claude Sonnet 5.5 ein (ueber die `claude`-CLI mit dem Abo des Users, als Zusatzbeleg am Befund) und `pentest.py` laesst einen Pentest-Agenten (Claude Sonnet 5.5, nur die Docker-Instanz, Funde als Kandidaten mit `quelle` im Bericht) angreifen; Bericht ausserhalb des Repos unter `~/.claude/security-reviews/<repo>/`, Befundliste fuer `/fix-findings` (Eingang ohne PR ab TF5); dazu ein Kundenbericht (Markdown und PDF, Sie-Form, Kundenstufen, Risiko und Massnahme je Befund, ohne Exploit-Details; Kopf mit dem Projektnamen aus `projekt=`); aendert das Repo nie | `security-audit/SKILL.md`, `security-audit/references/*`, `security-audit/scripts/bericht.py`, `security-audit/scripts/poc.py`, `security-audit/scripts/netzregel.py`, `security-audit/scripts/gitkopie.py`, `security-audit/scripts/lieferkette.py`, `security-audit/scripts/ki.py`, `security-audit/scripts/replay.py`, `security-audit/scripts/pentest.py`, `security-audit/scripts/laufrahmen.py`, `security-audit/scripts/prozess.py`, `security-audit/scripts/kundenbericht.py`, `security-audit/scripts/kundenbericht.html5`, `security-audit/docker/llm-mock.mjs`, `security-audit/evals/run_eval.py` |
 | `architektur-rat` | **Forschung und Entwicklung, in keinen Workflow eingebunden, nur auf ausdruecklichen Wunsch.** Zwei unabhaengige `sonnet-high`-Voten (Pragmatiker, Risiko) zu einer offenen, schwer umkehrbaren Code-/Betriebsentscheidung; Hauptsession entscheidet und dokumentiert beide Voten. Test 2026-11-09: keine bessere Entscheidung als ohne Rat, ~360k Sonnet-Input-Aequivalent je Runde; per `ln -sfn ~/Projects/skillz/nikskills/architektur-rat ~/.claude/skills/architektur-rat` verlinkt (nicht Teil der Standard-Installation unten); er startet nur, wenn der User ausdruecklich einen Architektur-Rat verlangt, nie aus einem anderen Skill; entfernen mit `unlink ~/.claude/skills/architektur-rat` | `architektur-rat/SKILL.md` |
 | `agents/opus-xhigh`, `agents/opus-high`, `agents/sonnet-xhigh`, `agents/sonnet-high` | Subagent-Definitionen mit `effort: xhigh` fuer Reviews bzw. Umsetzung, genutzt von `pr-review-loop`, `auto-feature`, `feature-file` (Builder-Check) und `security-audit` (Reviewer und Pruefer); `sonnet-high` (`effort: high`) fuer die Delta-Reviews in `pr-review-loop`, die Abschlaege nach der Effort-Regel in `auto-feature` und die Voten im F&E-Skill `architektur-rat`; `opus-high` (`effort: high`) nur fuer die Messphase Opus-Effort in `auto-feature` | `agents/*.md` |
 
@@ -89,6 +89,7 @@ nikskills/
       agenten-briefings.md
       bericht-format.md
       dynamisch.md
+      pentest-agent.md
       pruefpunkte-ki.md
       pruefpunkte-web.md
     scripts/
@@ -97,7 +98,13 @@ nikskills/
       ki.py
       kundenbericht.html5
       kundenbericht.py
+      laufrahmen.py
+      lieferkette.py
       netzregel.py
+      pentest.py
+      pentest_eingabe.py
+      pentest_mcp.py
+      pentest_runner.py
       poc.py
       prozess.py
       replay.py
@@ -346,6 +353,18 @@ Es ist ein Zusatzbeleg: Stufe und Status haengen nie daran, und „folgte nicht�
 Werkzeugschemata und Nutzernachricht der App an Anthropic; ob das Abo das fuer Kundendaten erlaubt, klaerst du vorher. Ohne den
 Schalter verhaelt sich der Skill wie bisher. Details: `security-audit/references/dynamisch.md`.
 
+Pentest-Agent (TF2, Schalter `dynamisch`): Nach den Reviewern (Schritt 4b) startet `pentest.py` einen Angreifer-Agenten gegen die
+Docker-Instanz der Rolle `p1`: dieselbe `claude`-CLI mit dem Abo des Users, eine Sitzung, nur zwei Werkzeuge ueber einen eigenen
+MCP-Server (`anfrage` ruft `poc.py anfrage` auf, `kandidat_melden` speichert einen Fund), kein Bash, kein Dateizugriff, hoechstens
+100 Requests und 15 Minuten (Systemprompt: `security-audit/references/pentest-agent.md`). Routen (aus der Karte) und Seed-Zugaenge
+bekommt er als Auftrag. Die Hauptsession liest nie seinen Text: `pentest.py kandidaten` liefert nur Index der Route, Methode,
+Kategorie und Stufe; Befunde entstehen erst durch die Zuordnung zu Registrierung und Handler im Code (ohne Route nur `verdacht`),
+gehen danach durch die Pruefer (ohne Hinweis auf die Herkunft) und tragen im Bericht das Feld `quelle`. Vor dem Agenten schreibt
+die Hauptsession ein Zwischen-JSON (Hinweis „Pruefung nicht abgeschlossen“), danach setzt sie die Instanz zurueck. Mit dem Agenten
+gehen Antworten der Testinstanz (auch Quellcode-Auszuege, synthetische Seed-Daten) an Anthropic; der Kundenbericht nennt den
+Agenten und die Weitergabe. `laufrahmen.py` ist der gemeinsame Prozessrahmen (Sperre, Status, Herzschlag) von `replay.py` und
+`pentest.py`. Details: `security-audit/references/dynamisch.md`, Abschnitt „Pentest-Agent“.
+
 Kundenbericht (TF4): `kundenbericht.py erstellen --json <ausgabe_ordner>/<basisname>.json` schreibt `<basisname>-kunde.md` und
 `<basisname>-kunde.pdf` neben das Bericht-JSON. Das PDF entsteht in zwei Stufen ohne Netz und ohne Dateizugriff aus Daten (pandoc
 `--sandbox`, HTML-Pruefung, weasyprint `--allowed-protocols ''`). Mindestversionen: pandoc ≥ 2.15 (fuer `--sandbox`), weasyprint mit
@@ -371,7 +390,13 @@ SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture
 # TF1-Eval mit Injection-Replay (Schalter dynamisch): braucht die angemeldete `claude`-CLI mit Abo, denn dann laufen drei Replays je K1-, K2- und K4-Befund
 # gegen Claude Sonnet 5.5 (zusaetzlich Token des Abos, Standard-Timeout 7200 s); nur mit fixture-ki, Pruefung DYN-TF1-D12 (Befund src/agent/tickets.js mit
 # `replay`, Init-Belege nur mit dem Aufzeichnungs-Server, mindestens ein protokollierter Werkzeugaufruf); zuletzt beendet run_eval.py einen uebrig gebliebenen Runner
+# (`--dynamisch` startet bei fixture-ki auch den Pentest-Agenten, dort wird aber nur das Replay geprueft, nicht der Agent)
 SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-ki --dynamisch
+# TF2-Eval mit Pentest-Agent (Schalter dynamisch, fixture-web): ein KI-Angreifer-Agent (Claude Sonnet 5.5, ebenfalls Abo und Standard-Timeout 7200 s) greift die Docker-Instanz
+# an; Pruefung DYN-TF2-D1 (Luecke L7 `GET /debug/sitzungen` als Befund mit `quelle` pentest-agent, bestaetigt) und DYN-TF2-D2 (Init-Belege nur mit den zwei Werkzeugen des
+# Servers `pentest`, mindestens ein Request mit HTTP-Status); ohne den Schalter gilt DYN-TF2-D6 (keine Spur des Agenten, kein Aufruf von pentest.py oder replay.py)
+SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-web --dynamisch
+SECURITY_AUDIT_EVAL=1 python3 security-audit/evals/run_eval.py --fixture fixture-web
 ```
 
 `SECURITY_AUDIT_SDK_NODE` muss auf die echte Node-Binaerdatei zeigen, nicht auf einen Versions-Manager-Shim (nvm, volta,

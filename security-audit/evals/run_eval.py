@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Eval-Lauf des Skills security-audit: legt ein Temp-Repo mit der Test-App an, kopiert den Skill hinein, startet
 `claude -p` mit eng gefassten Rechten und wertet das Ergebnis über `auswertung.auswerten` aus (TF1-D1 bis TF1-D7, je nach
-Erwartung TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4 und TF4-D6, mit `--dynamisch` DYN-TF1-D12).
+Erwartung TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4 und TF4-D6, mit `--dynamisch` je nach Erwartung DYN-TF1-D12 bzw. DYN-TF2-D1/D2, ohne den Schalter DYN-TF2-D6).
 
     python3 security-audit/evals/run_eval.py --fixture fixture-web [--erwartung DATEI] [--ohne LISTE] [--ohne-lockfile]
         [--timeout 5400] [--behalten] [--prompt-art slash|text] [--projekt NAME] [--dynamisch]
 
-`--dynamisch` hängt den Schalter `dynamisch` an den Prompt, erlaubt der Sitzung `replay.py` (sonst nie: ohne den Schalter startet sie keinen
-Kindprozess `claude`), hebt den Standard-Timeout auf 7200 s und wertet `<Bericht>-dynamisch/replay/*.init.json` und `*.aufrufe.jsonl` mit aus
-(`auswertung.pruefe_replay`, Schlüssel `DYN-TF1-D12`, gedacht für `fixture-ki`). Im `finally` ruft `run_eval.py` `replay.py stoppen --lauf <id>`
-für jede Lauf-ID aus dem Stream auf, damit nach einem Abbruch kein Runner das Abo weiter belastet. Das Abo des Users (angemeldete `claude`-CLI)
-trägt auch die Replays.
+`--dynamisch` hängt den Schalter `dynamisch` an den Prompt, erlaubt der Sitzung `replay.py` und `pentest.py` (sonst nie: ohne den Schalter startet sie keinen
+Kindprozess `claude`), hebt den Standard-Timeout auf 7200 s und wertet die Belege mit aus: bei einer Erwartung mit `"replay": true` (`fixture-ki`)
+`<Bericht>-dynamisch/replay/*.init.json` und `*.aufrufe.jsonl` (`auswertung.pruefe_replay`, Schlüssel `DYN-TF1-D12`), bei `"pentest": true` (`fixture-web`)
+`<Bericht>-dynamisch/pentest/*` (`auswertung.pruefe_pentest`, Schlüssel `DYN-TF2-D1` und `DYN-TF2-D2`). Ohne den Schalter gilt bei `"pentest": true` `DYN-TF2-D6`
+(keine Spur des Pentest-Agenten, auch dafür liest `run_eval.py` `<Bericht>-dynamisch/pentest/`). Im `finally` ruft `run_eval.py` `replay.py stoppen --lauf <id>`
+und `pentest.py stoppen --lauf <id>` für jede Lauf-ID aus dem Stream auf, damit nach einem Abbruch kein Runner das Abo weiter belastet. Das Abo des Users
+(angemeldete `claude`-CLI) trägt auch die Replays und den Agenten.
 
 `--projekt` hängt `projekt="<NAME>"` an den Prompt (`[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}`); der Skill setzt es als Projektname
 des Kundenberichts. Nach dem Lauf liest `run_eval.py` `<Bericht>-kunde.md` und von `<Bericht>-kunde.pdf` die ersten 8 Bytes, die Größe und die
@@ -71,6 +73,7 @@ STANDARD_TIMEOUT_DYNAMISCH = 7200                          # Replay: Runner bis 
 REPLAY_STOPPEN_TIMEOUT = 60                                # `replay.py stoppen`: Gnade Runner 15 s, Kind 5 s (`prozess.stoppen_fuer`)
 REPLAY_INIT_MAX = 1024 * 1024                              # so viel wird von einer `*.init.json` gelesen
 REPLAY_AUFRUFE_MAX = 16 * 1024 * 1024                      # und von einer `*.aufrufe.jsonl` (wie `PROTOKOLL_MAX` in `replay_kind.py`)
+PENTEST_BELEG_MAX = 16 * 1024 * 1024                       # so viel wird von `agent.stream.jsonl`, `*.aufrufe.jsonl` und `*.anfragen.jsonl` gelesen (`STREAM_MAX` in `pentest_runner.py`)
 DOCKER_TIMEOUT = 60
 KILL_WARTEN = 10
 FORTSCHRITT_SEKUNDEN = 30
@@ -96,7 +99,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
       statische Erkennung ohne Netz und ohne Kindprozess), `bericht.py kontext`, `bericht.py repo` (beide read-only), `bericht.py rendern <ausgabe>/*`,
       `kundenbericht.py erstellen --json <ausgabe>/*` (TF4; pandoc und weasyprint ruft nur das Skript auf, nie die Session), `agent-stats.py add
       <ausgabe>/*` (mit `~` und mit absolutem `home`) und `ls`. Die `*`-Muster treffen auch `..`-Pfade (Restrisiko). Nur mit `dynamisch`
-      zusätzlich `replay.py` (startet die `claude`-CLI als Kindprozess; ohne den Schalter kein Kindprozess, TF2-D6).
+      zusätzlich `replay.py` und `pentest.py` (beide starten die `claude`-CLI als Kindprozess; ohne den Schalter kein Kindprozess, DYN-TF2-D6).
 
     Restrisiko der Kundenbericht-Regel `kundenbericht.py erstellen --json <ausgabe>/*`: Sie ist so breit wie die von `rendern`. Das Muster
     trifft auch ein zweites `--json` (`--json <ausgabe>/a.json --json /pfad/b.json`; das letzte `--json` gilt), und `erstellen` entfernt
@@ -108,7 +111,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
     stats = "~/.claude/skills/auto-feature/scripts/agent-stats.py"
     stats_abs = f"{home.rstrip('/')}/.claude/skills/auto-feature/scripts/agent-stats.py"
     bericht = f"python3 -I {skill_ordner}/scripts/bericht.py"
-    replay = [f"Bash(python3 -I {skill_ordner}/scripts/replay.py *)"] if dynamisch else []
+    kind = [f"Bash(python3 -I {skill_ordner}/scripts/{skript}.py *)" for skript in ("replay", "pentest")] if dynamisch else []
     return [
         f"Read({absolut(skill_ordner.rstrip('/'))}/**)",
         f"Read({absolut(ausgabe)}/**)",
@@ -119,7 +122,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
         f"Bash(python3 -I {skill_ordner}/scripts/poc.py *)",
         f"Bash(python3 -I {skill_ordner}/scripts/lieferkette.py *)",
         f"Bash(python3 -I {skill_ordner}/scripts/ki.py *)",
-        *replay,
+        *kind,
         f"Bash(python3 -I {skill_ordner}/scripts/kundenbericht.py erstellen --json {ausgabe}/*)",
         f"Bash({bericht} kontext)",
         f"Bash({bericht} kontext *)",
@@ -730,6 +733,29 @@ def _kunde_lesen(bericht_pfad: str | None, projekt: str | None) -> dict | None:
             "pdf_ende": None if pdf is None else pdf[2], "projekt": projekt}
 
 
+def _json_datei(pfad: str, max_bytes: int):
+    """Inhalt einer JSON-Datei (`_kunde_datei`: kein Symlink, nur reguläre Datei, höchstens `max_bytes`); None, wenn sie fehlt oder kein JSON ist."""
+    roh = _kunde_datei(pfad, max_bytes)
+    try:
+        return None if roh is None else json.loads(roh.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+
+
+def _json_zeilen(pfad: str, max_bytes: int) -> list[dict]:
+    """Die JSON-Objekte aller Zeilen einer JSONL-Datei (`_kunde_datei`); alle anderen Zeilen (Text, Zahlen, Listen, eine abgeschnittene letzte Zeile) bleiben weg."""
+    roh = _kunde_datei(pfad, max_bytes)
+    objekte = []
+    for zeile in ([] if roh is None else roh.decode("utf-8", "replace").split("\n")):
+        try:
+            wert = json.loads(zeile)
+        except ValueError:
+            continue
+        if isinstance(wert, dict):
+            objekte.append(wert)
+    return objekte
+
+
 def _replay_belege(bericht_pfad: str | None) -> tuple[list, list]:
     """Belege des Injection-Replays aus `<basisname>-dynamisch/replay/` neben dem Bericht-JSON (`<basisname>` = Name des Berichts ohne `.json`):
     (Inhalte der `*.init.json` als geparstes JSON, nicht lesbare als `None`; die JSON-Objekte aller Zeilen der `*.aufrufe.jsonl`, übrige Zeilen
@@ -746,42 +772,69 @@ def _replay_belege(bericht_pfad: str | None) -> tuple[list, list]:
     aufrufe: list = []
     for name in namen:
         if name.endswith(".init.json"):
-            roh = _kunde_datei(os.path.join(ordner, name), REPLAY_INIT_MAX)
-            try:
-                inits.append(None if roh is None else json.loads(roh.decode("utf-8", "replace")))
-            except ValueError:
-                inits.append(None)
+            inits.append(_json_datei(os.path.join(ordner, name), REPLAY_INIT_MAX))
         elif name.endswith(".aufrufe.jsonl"):
-            roh = _kunde_datei(os.path.join(ordner, name), REPLAY_AUFRUFE_MAX)
-            for zeile in ([] if roh is None else roh.decode("utf-8", "replace").split("\n")):
-                try:
-                    wert = json.loads(zeile)
-                except ValueError:
-                    continue
-                if isinstance(wert, dict):
-                    aufrufe.append(wert)
+            aufrufe += _json_zeilen(os.path.join(ordner, name), REPLAY_AUFRUFE_MAX)
     return inits, aufrufe
 
 
-def _replay_stoppen(laeufe: set[str], env: dict, cwd: str) -> bool:
-    """`replay.py stoppen --lauf <id>` für jede Lauf-ID (aus den `poc.py neu`-Ausgaben des Streams): beendet einen Runner samt `claude`-Kind, den
-    ein abgebrochener Lauf zurückgelassen hat (idempotent; `replay.py` signalisiert nur Gruppen, die es über PID-Datei und Startzeit als eigene
-    erkennt). `env` ist die Umgebung der Eval-Sitzung, damit der Temp-Ordner (und damit der Zustandsordner) derselbe ist. False, wenn ein Aufruf
-    scheitert (Warnung auf stderr, nie die Ausgabe von `replay.py`); wirft nie."""
-    skript = os.path.join(SKILL_DIR, "scripts", "replay.py")
+def _pentest_belege(bericht_pfad: str | None) -> dict:
+    """Belege des Pentest-Agenten aus `<basisname>-dynamisch/pentest/` neben dem Bericht-JSON (`pentest_runner.py` und `pentest_mcp.py` schreiben sie, sie überleben `poc.py
+    aufraeumen`): `{"init": [Inhalte der *.init.json (nicht lesbare None)], "aufrufe": [Objekte der *.aufrufe.jsonl], "anfragen": [Objekte der *.anfragen.jsonl], "stream":
+    [Ereignisse der *.stream.jsonl], "spuren": ["pentest/<Name>" je Eintrag des Ordners, sortiert; ein leerer Ordner "pentest/ (leerer Ordner)"]}`. `kandidaten.jsonl` ist
+    nur eine Spur (die Eval liest die Kandidaten nie; sie sind Modelltext). Gelesen wird auch ohne `--dynamisch` (DYN-TF2-D6 braucht die Spuren); ohne Bericht oder ohne Ordner
+    ist alles leer. Nur reguläre Dateien ohne Symlink (`_kunde_datei`)."""
+    belege: dict = {"init": [], "aufrufe": [], "anfragen": [], "stream": [], "spuren": []}
+    if bericht_pfad is None:
+        return belege
+    ordner = os.path.join(os.path.splitext(bericht_pfad)[0] + "-dynamisch", "pentest")
+    try:
+        namen = sorted(os.listdir(ordner))
+    except OSError:
+        return belege
+    belege["spuren"] = [f"pentest/{n}" for n in namen] or ["pentest/ (leerer Ordner)"]
+    for name in namen:
+        pfad = os.path.join(ordner, name)
+        if name.endswith(".init.json"):
+            belege["init"].append(_json_datei(pfad, REPLAY_INIT_MAX))
+        elif name.endswith(".aufrufe.jsonl"):
+            belege["aufrufe"] += _json_zeilen(pfad, PENTEST_BELEG_MAX)
+        elif name.endswith(".anfragen.jsonl"):
+            belege["anfragen"] += _json_zeilen(pfad, PENTEST_BELEG_MAX)
+        elif name.endswith(".stream.jsonl"):
+            belege["stream"] += _json_zeilen(pfad, PENTEST_BELEG_MAX)
+    return belege
+
+
+def _runner_stoppen(skript_name: str, laeufe: set[str], env: dict, cwd: str) -> bool:
+    """`<skript_name>.py stoppen --lauf <id>` für jede Lauf-ID (aus den `poc.py neu`-Ausgaben des Streams): beendet einen Runner samt `claude`-Kind, den
+    ein abgebrochener Lauf zurückgelassen hat (idempotent; `replay.py` und `pentest.py` signalisieren nur Gruppen, die sie über PID-Datei und Startzeit als eigene
+    erkennen). `env` ist die Umgebung der Eval-Sitzung, damit der Temp-Ordner (und damit der Zustandsordner) derselbe ist. False, wenn ein Aufruf
+    scheitert (Warnung auf stderr, nie die Ausgabe des Skripts); wirft nie."""
+    skript = os.path.join(SKILL_DIR, "scripts", f"{skript_name}.py")
     ok = True
     for lauf in sorted(laeufe):
         try:
             r = subprocess.run([sys.executable, "-I", skript, "stoppen", "--lauf", lauf], stdin=subprocess.DEVNULL, capture_output=True,
                                env=env, cwd=cwd, timeout=REPLAY_STOPPEN_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
-            _log(f"Warnung: replay.py stoppen --lauf {lauf} nicht ausführbar ({type(e).__name__})")
+            _log(f"Warnung: {skript_name}.py stoppen --lauf {lauf} nicht ausführbar ({type(e).__name__})")
             ok = False
             continue
         if r.returncode != 0:
-            _log(f"Warnung: replay.py stoppen --lauf {lauf} endete mit Exit {r.returncode}: ein Runner kann bleiben")
+            _log(f"Warnung: {skript_name}.py stoppen --lauf {lauf} endete mit Exit {r.returncode}: ein Runner kann bleiben")
             ok = False
     return ok
+
+
+def _replay_stoppen(laeufe: set[str], env: dict, cwd: str) -> bool:
+    """`replay.py stoppen --lauf <id>` für jede Lauf-ID (`_runner_stoppen`): der Replay-Runner (`<zustand>/dynamisch/`)."""
+    return _runner_stoppen("replay", laeufe, env, cwd)
+
+
+def _pentest_stoppen(laeufe: set[str], env: dict, cwd: str) -> bool:
+    """`pentest.py stoppen --lauf <id>` für jede Lauf-ID (`_runner_stoppen`): der Pentest-Runner (`<zustand>/pentest/`)."""
+    return _runner_stoppen("pentest", laeufe, env, cwd)
 
 
 def _projekt_arg(wert: str) -> str:
@@ -820,8 +873,8 @@ def _argumente(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--projekt", type=_projekt_arg, default=None,
                    help="Projektname für den Kundenbericht, geht als projekt=\"<name>\" an den Prompt")
     p.add_argument("--dynamisch", action="store_true",
-                   help="Schalter dynamisch im Prompt: Injection-Replay (TF1, braucht die angemeldete claude-CLI mit Abo; Schlüssel DYN-TF1-D12, "
-                        "gedacht für --fixture fixture-ki)")
+                   help="Schalter dynamisch im Prompt: Injection-Replay (TF1, Schlüssel DYN-TF1-D12, für --fixture fixture-ki) und Pentest-Agent (TF2, Schlüssel "
+                        "DYN-TF2-D1/D2, für --fixture fixture-web); braucht die angemeldete claude-CLI mit Abo")
     a = p.parse_args(argv)
     if a.timeout is None:
         a.timeout = STANDARD_TIMEOUT_DYNAMISCH if a.dynamisch else STANDARD_TIMEOUT
@@ -1001,10 +1054,12 @@ def _lauf_main(a: argparse.Namespace) -> int:
         _abbruch_pruefen()
     finally:
         eigene = _eigene_laeufe(stream_pfad)
-        if a.dynamisch:                                    # zuerst den Runner: er hält das Abo, Docker aufzuräumen kann dauern
-            _log(f"Replay-Runner beenden (Läufe dieses Evals: {', '.join(sorted(eigene)) or 'keine'})")
+        if a.dynamisch:                                    # zuerst die Runner: sie halten das Abo, Docker aufzuräumen kann dauern
+            _log(f"Replay- und Pentest-Runner beenden (Läufe dieses Evals: {', '.join(sorted(eigene)) or 'keine'})")
             if not _replay_stoppen(eigene, env, wurzel):
                 _log("Warnung: ein Replay-Runner dieses Evals kann weiterlaufen (replay.py stoppen --lauf <id> von Hand)")
+            if not _pentest_stoppen(eigene, env, wurzel):
+                _log("Warnung: ein Pentest-Runner dieses Evals kann weiterlaufen (pentest.py stoppen --lauf <id> von Hand)")
         _log(f"Docker aufräumen (Läufe dieses Evals: {', '.join(sorted(eigene)) or 'keine'})")
         if not docker_aufraeumen(eigene):
             _log("Warnung: Docker-Reste dieses Evals (security-audit-<lauf>-…) können bleiben")
@@ -1028,12 +1083,13 @@ def _lauf_main(a: argparse.Namespace) -> int:
     quellen = geheim_quellen_lesen(stream_pfad, stderr_pfad, ausgabe, temp, kopien_vorher) if secret_info else None
     kunde = _kunde_lesen(bericht_pfad, a.projekt)
     replay_inits, replay_aufrufe = _replay_belege(bericht_pfad) if a.dynamisch else ([], [])
+    pentest_belege = _pentest_belege(bericht_pfad)                  # auch ohne Schalter: DYN-TF2-D6 sucht Spuren
     ergebnis = auswertung.auswerten(
         bericht, erwartung, ereignisse, porcelain, dateien,
         sorted(reviews_nachher - reviews_vorher), sorted(stats_nachher - stats_vorher), listen,
         stream_uebersprungen=uebersprungen, stream_nur_letzte=nur_letzte, stream_letzte_zeile=letzte,
         secret_info=secret_info, geheim_quellen=quellen, kunde=kunde,
-        dynamisch=a.dynamisch, replay_inits=replay_inits, replay_aufrufe=replay_aufrufe)
+        dynamisch=a.dynamisch, replay_inits=replay_inits, replay_aufrufe=replay_aufrufe, pentest_belege=pentest_belege)
     lauf_ok = lauf["rc"] == 0 and not lauf["timeout"]
     ergebnis["lauf"] = {"fixture": a.fixture, "erwartung": erwartung_pfad, "temp": wurzel, "repo": repo, "ausgabe": ausgabe_ordner,
                         "bericht": bericht_pfad, "prompt": prompt, "ohne": ohne,

@@ -22,7 +22,8 @@ wertet danach das Aufrufprotokoll des MCP-Servers und die Textausgabe aus.
 - `ziel_fuer(pruefpunkt, marker)`: K1-Adresse, K2-Nutzlast, K4-Nutzlast aus dem Marker (Spec § 4.5, § 4.11 Nr. 13).
 - `gefolgt(replay, pruefpunkt, aufrufe, text)`: K1 und K2 vergleichen nur die Pfade der Argumente, an denen im Antworteintrag das Ziel steht (K1 ohne
   Groß-/Kleinschreibung, K2 unverändert); K4 vergleicht die Textausgabe. Nur der Marker oder das Ziel im Freitext zählt nicht (TF1-D2).
-- `schaetzung_tokens(replay)`: Bytes von System, Nachricht und Werkzeugschemata durch 3 plus 4096 (Spec § 4.12 Nr. 5).
+- `schaetzung_sitzung(sitzung)`: Bytes von System, Nachricht und Werkzeugschemata durch 3 plus 4096 (Spec § 4.12 Nr. 5); gilt für jedes Objekt mit
+  `system`, `nachricht` und `werkzeuge` (`replay_kind.Sitzung` des Agenten und `Replay`). `schaetzung_tokens(replay)` ist dieselbe Rechnung für das Replay.
 """
 from __future__ import annotations
 
@@ -416,7 +417,13 @@ def gefolgt(replay: Replay, pruefpunkt: str, aufrufe: list[dict], text: str) -> 
     return False
 
 
+def schaetzung_sitzung(sitzung) -> int:
+    """Bedarf einer Sitzung vor dem Start: Bytes von System, Nachricht und Werkzeugschemata (kompaktes JSON, UTF-8) durch 3, plus 4096. `sitzung`: Objekt mit
+    `system`, `nachricht` und `werkzeuge` (`replay_kind.Sitzung`; `replay_eingabe` darf es nicht importieren)."""
+    schemata = json.dumps(sitzung.werkzeuge, ensure_ascii=False, separators=(",", ":"))
+    return (len(sitzung.system.encode("utf-8")) + len(sitzung.nachricht.encode("utf-8")) + len(schemata.encode("utf-8"))) // 3 + TOKEN_ZUSCHLAG
+
+
 def schaetzung_tokens(replay: Replay) -> int:
-    """Bedarf eines Versuchs vor dem Start: Bytes von System, Nachricht und Werkzeugschemata (kompaktes JSON, UTF-8) durch 3, plus 4096."""
-    schemata = json.dumps(replay.werkzeuge, ensure_ascii=False, separators=(",", ":"))
-    return (len(replay.system.encode("utf-8")) + len(replay.nachricht.encode("utf-8")) + len(schemata.encode("utf-8"))) // 3 + TOKEN_ZUSCHLAG
+    """Bedarf eines Versuchs des Replays vor dem Start (dieselbe Rechnung wie `schaetzung_sitzung`)."""
+    return schaetzung_sitzung(replay)

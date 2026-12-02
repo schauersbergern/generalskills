@@ -50,6 +50,7 @@ _OWASP_KI = re.compile(r"(ASI|LLM)(0[1-9]|10)")
 _KLASSE_MODELL_MOCK = re.compile(r"K[124] ")     # `klasse` von K1, K2 und K4: die Wirkung hängt an einer Modellentscheidung (Modell-Mock, TF3)
 MAX_OWASP_KI = 3
 _REPLAY_MODELL = re.compile(r"[A-Za-z0-9 .-]{1,40}")
+QUELLEN = {"reviewer": "Reviewer", "pentest-agent": "Pentest-Agent"}      # Werte von `quelle` (TF3 ergänzt `pentest-agent-staging`) und ihre Anzeige im Markdown
 SCHALTER = ("dynamisch", "repo-konfig-geprueft")      # Schalter der Hauptsession (SKILL.md): nie ein Teilpfad
 _COMMIT = re.compile(r"[0-9a-f]{7,64}")
 _CODE_PFAD = re.compile(r"(.+):([1-9][0-9]*)", re.DOTALL)
@@ -449,6 +450,11 @@ def _befund_fehler(b: dict, label: str, teilpfad: str | None = None) -> list[str
             fehler("replay", "ist nur bei K1, K2 oder K4 erlaubt (nur dort hängt die Wirkung an einer Modellentscheidung)")
         if b.get("annahme_modell") is not True:
             fehler("replay", "ist nur mit annahme_modell true erlaubt (das Replay ergänzt den Modell-Mock-Beleg)")
+
+    if "quelle" in b:
+        q = b["quelle"]
+        if not (isinstance(q, list) and 1 <= len(q) <= len(QUELLEN) and all(isinstance(x, str) and x in QUELLEN for x in q) and len(set(q)) == len(q)):
+            fehler("quelle", f"muss eine Liste von 1 bis {len(QUELLEN)} verschiedenen Werten aus {', '.join(QUELLEN)} sein, ist {_t(q)!r}")
 
     if "poc" in b:
         if msg := _text_fehler(b["poc"], False):
@@ -863,6 +869,11 @@ def _replay_anzeige(b: dict) -> str:
     return f"; Replay mit {r['modell']}: folgte in {r['gefolgt']} von {r['versuche']} Versuchen"
 
 
+def _quelle_anzeige(b: dict) -> str:
+    """`quelle` für das Markdown („Reviewer, Pentest-Agent“, in der Reihenfolge der Liste); leer ohne das Feld."""
+    return ", ".join(QUELLEN[x] for x in b["quelle"]) if b.get("quelle") else ""
+
+
 def markdown(daten: dict) -> str:
     """Bericht als Markdown; erwartet ein mit pruefe_schema geprüftes Dokument."""
     status = lambda b: unicodedata.normalize("NFC", b["status"])  # noqa: E731
@@ -874,7 +885,7 @@ def markdown(daten: dict) -> str:
         z += [f"{b['id']} [{b['stufe']}] {_ort(b)} — {b['titel']}",
               f"       Szenario: {b['szenario']}", f"       Erwartet: {b['erwartet']}",
               f"       Klasse: {b['klasse']}"]
-    verdacht = [f"{b['id']} {b['titel']}" for b in befunde if status(b) == "verdacht"]
+    verdacht = [f"{b['id']} {b['titel']}" + (f" (Quelle: {_quelle_anzeige(b)})" if b.get("quelle") else "") for b in befunde if status(b) == "verdacht"]
     if verdacht:
         z.append("Verdacht (nicht belegt): " + "; ".join(verdacht))
     z += [f"Verworfen: {b['titel']} — {b['grund']}" for b in befunde if status(b) == "verworfen"]
@@ -899,6 +910,8 @@ def markdown(daten: dict) -> str:
                   f"- Mandantenübergreifend: {'ja' if b['mandantenuebergreifend'] else 'nein'}"]
             if b.get("owasp_ki"):
                 z.append(f"- OWASP KI: {', '.join(b['owasp_ki'])}")
+            if b.get("quelle"):
+                z.append(f"- Quelle: {_quelle_anzeige(b)}")
             z += ["", "Beschreibung:"] + _block(b["beschreibung"])
             if b.get("poc"):
                 z += ["", "PoC:"] + _block(b["poc"])

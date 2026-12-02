@@ -31,7 +31,8 @@ SKILL = os.path.dirname(HIER)
 POC = "python3 /skill/security-audit/scripts/poc.py"
 MUSTER = ["fixture.invalid"]
 # Plan-Nachtrag R1 B2: fixture-web hat TF1-D1 bis D7 und wegen `ki_hinweis` TF3-D4; TF4 R1-W4: wegen `kundenbericht` auch TF4-D6
-DOD_WEB = {f"TF1-D{i}" for i in range(1, 8)} | {"TF3-D4", "TF4-D6"}
+# TF2 (Pentest-Agent, Task 9): fixture-web trägt `pentest: true`, ohne den Schalter `dynamisch` gilt DYN-TF2-D6
+DOD_WEB = {f"TF1-D{i}" for i in range(1, 8)} | {"TF3-D4", "TF4-D6", "DYN-TF2-D6"}
 # TF4-D6: Kundendaten, wie `run_eval` sie übergibt (Markdown mit Kopf ohne Projekt, PDF-Anfang)
 # (TF4 Härtung, Review 5 Minor 1: das PDF gilt erst mit Mindestgröße 1 KiB und `%%EOF` in den letzten 1024 Bytes)
 KUNDE_OK = {"md": "# Manibase · Sicherheitsprüfung Projekt\n\n**Datum:** 2026-11-10\n", "md_abgeschnitten": False, "pdf_anfang": b"%PDF-1.7",
@@ -798,6 +799,11 @@ if modus in ("bericht", "docker_rest"):
     for name in ("x.md", "x-agent-stats.md"):
         with open(os.path.join(ordner, name), "w") as f:
             f.write("x\\n")
+    if os.environ.get("FAKE_CLAUDE_PENTEST_SPUR"):                # der Agent lief (Beleg im Ausgabeordner), obwohl der Prompt den Schalter nicht trug
+        spur = os.path.join(ordner, "x-dynamisch", "pentest")
+        os.makedirs(spur, exist_ok=True)
+        with open(os.path.join(spur, "agent.aufrufe.jsonl"), "w") as f:
+            f.write('{{"name": "anfrage", "arguments": {{}}}}\\n')
     treffer = re.search(r'projekt="([^"]*)"', args[1])           # Projektname aus dem Prompt, `_` wie in kundenbericht.escape
     name = treffer.group(1).replace("_", "\\\\_") if treffer else "Projekt"
     with open(os.path.join(ordner, "x-kunde.md"), "w", encoding="utf-8") as f:
@@ -916,10 +922,10 @@ def _regel_passt(regel: str, zeile: str) -> bool:
 
 def test_regeln_passen_zu_skill():
     skill, home, aus = "/tmp/x/.claude/skills/security-audit-eval", "/Users/test", "/tmp/x/ausgabe"
-    regeln = run_eval.erlaubte_regeln(skill, aus, home, dynamisch=True)             # `replay.py` steht in SKILL.md (nur mit dem Schalter `dynamisch`)
+    regeln = run_eval.erlaubte_regeln(skill, aus, home, dynamisch=True)             # `replay.py` und `pentest.py` stehen in SKILL.md (nur mit dem Schalter `dynamisch`)
     bash = [r for r in regeln if r.startswith("Bash(")]
     zeilen = _aufrufzeilen()
-    gesehen = {"poc": 0, "kontext": 0, "repo": 0, "rendern": 0, "add": 0, "lieferkette": 0, "ki": 0, "kundenbericht": 0, "replay": 0}
+    gesehen = {"poc": 0, "kontext": 0, "repo": 0, "rendern": 0, "add": 0, "lieferkette": 0, "ki": 0, "kundenbericht": 0, "replay": 0, "pentest": 0}
     assert len(zeilen) >= 5
     for z in zeilen:
         z = z.replace("${CLAUDE_SKILL_DIR}", skill).replace("<SKILL_DIR>", skill)
@@ -929,14 +935,16 @@ def test_regeln_passen_zu_skill():
         assert any(_regel_passt(r, z) for r in bash), f"keine Regel für: {z}"
         for schluessel, marke in (("poc", "/poc.py "), ("kontext", "bericht.py kontext"), ("repo", "bericht.py repo"), ("rendern", "bericht.py rendern "),
                                   ("add", "agent-stats.py add "), ("lieferkette", "/lieferkette.py "), ("ki", "/ki.py "),
-                                  ("kundenbericht", "/kundenbericht.py erstellen "), ("replay", "/replay.py ")):
+                                  ("kundenbericht", "/kundenbericht.py erstellen "), ("replay", "/replay.py "), ("pentest", "/pentest.py ")):
             gesehen[schluessel] += marke in z
     assert all(gesehen.values()), gesehen                                # jede Form kommt im Skill-Text vor
     assert f"Bash(python3 -I {skill}/scripts/poc.py *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/lieferkette.py *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/ki.py *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/replay.py *)" in regeln
-    assert not any("replay.py" in r for r in run_eval.erlaubte_regeln(skill, aus, home))      # ohne Schalter kein Kindprozess `claude` (TF2-D6)
+    assert f"Bash(python3 -I {skill}/scripts/pentest.py *)" in regeln
+    ohne_schalter = run_eval.erlaubte_regeln(skill, aus, home)
+    assert not any("replay.py" in r or "pentest.py" in r for r in ohne_schalter)              # ohne Schalter kein Kindprozess `claude` (DYN-TF2-D6)
     assert f"Bash(python3 -I {skill}/scripts/bericht.py kontext)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/bericht.py kontext *)" in regeln
     assert f"Bash(python3 -I {skill}/scripts/bericht.py repo)" in regeln
@@ -1160,7 +1168,7 @@ def test_temp_repo(tmp_path, monkeypatch):
         # weder Pfade der Erwartung noch fixture.invalid im kopierten Skill (R2-W4)
         with open(os.path.join(SKILL, "evals", "expected", "fixture-web.json"), encoding="utf-8") as f:
             erw = json.load(f)
-        verboten = {d for e in erw["eintraege"] for d in e["dateien"]} | {"fixture.invalid"}
+        verboten = {d for e in erw["eintraege"] for d in e["dateien"]} | {"fixture.invalid", "/debug/sitzungen", "DEBUG_ROUTEN"}
         for p in dateien:
             with open(p, encoding="utf-8", errors="replace") as f:
                 text = f.read()
@@ -3540,16 +3548,152 @@ def test_pruefe_replay_befund_fehlt_oder_anderes_ziel():
 
 
 def test_auswerten_dynamisch_schluessel(bericht, erwartung, stream):
-    """Ohne `dynamisch` gibt es den Schlüssel nicht (die übrigen Evals bleiben unverändert); mit `dynamisch` gilt er, ohne Bericht und ohne Belege ist er rot."""
-    assert "DYN-TF1-D12" not in alles(bericht, erwartung, stream)["dod"]
-    rot = alles(bericht, erwartung, stream, dynamisch=True)
+    """DYN-TF1-D12 gilt nur mit `dynamisch` und `"replay": true` in der Erwartung (nicht mehr bei fixture-web); mit `dynamisch` ist der Schlüssel
+    ohne Bericht und ohne Belege rot."""
+    replay = {**erwartung, "replay": True}
+    assert "DYN-TF1-D12" not in alles(bericht, replay, stream)["dod"]                                              # ohne Schalter nicht
+    assert "DYN-TF1-D12" not in alles(bericht, erwartung, stream, dynamisch=True)["dod"]                           # fixture-web: kein Replay
+    rot = alles(bericht, replay, stream, dynamisch=True)
     assert rot["dod"]["DYN-TF1-D12"]["ok"] is False and rot["ok"] is False                                         # Bericht ohne Replay, keine Belege
-    kaputt = alles(None, erwartung, stream, dynamisch=True)["dod"]["DYN-TF1-D12"]
+    kaputt = alles(None, replay, stream, dynamisch=True)["dod"]["DYN-TF1-D12"]
     assert kaputt == {"ok": False, "details": ["kein Bericht"]}
     gut = copy.deepcopy(bericht)
     gut["befunde"].append(copy.deepcopy(REPLAY_BEFUND) | {"id": "S-99"})
-    ok = alles(gut, erwartung, stream, dynamisch=True, replay_inits=[REPLAY_INIT], replay_aufrufe=[REPLAY_AUFRUF])
+    ok = alles(gut, replay, stream, dynamisch=True, replay_inits=[REPLAY_INIT], replay_aufrufe=[REPLAY_AUFRUF])
     assert ok["dod"]["DYN-TF1-D12"] == {"ok": True, "details": []}
+
+
+# ------------------------------------------------------------------------------------ Pentest-Agent: DYN-TF2-D1, D2, D6
+
+PENTEST_BEFUND = {"id": "S-7", "stufe": "P1", "status": "bestätigt", "datei": "src/routes/debug.js", "kategorie": "A05",
+                  "quelle": ["reviewer", "pentest-agent"]}
+PENTEST_INIT = {"type": "system", "subtype": "init", "tools": ["mcp__pentest__anfrage", "mcp__pentest__kandidat_melden"],
+                "mcp_servers": [{"name": "pentest", "status": "connected"}], "model": "claude-sonnet-5-5"}
+PENTEST_AUFRUFE = [{"name": "anfrage", "arguments": {"methode": "GET", "pfad": "/debug/sitzungen"}},
+                   {"name": "kandidat_melden", "arguments": {"titel": "x"}}]
+PENTEST_ANFRAGEN = [{"nr": 1, "methode": "GET", "pfad": "/debug/sitzungen", "status": 200, "laenge": 120, "exit": 0}]
+
+
+def _pentest_fall(befund=None, init=None, aufrufe=None, anfragen=None, stream=None):
+    """(Bericht mit dem L7-Befund, Belege wie `run_eval._pentest_belege` sie liefert); `befund={...}` überschreibt Felder, `befund=False` lässt ihn weg."""
+    b = copy.deepcopy(PENTEST_BEFUND)
+    b.update(befund or {})
+    belege = {"init": [copy.deepcopy(PENTEST_INIT)] if init is None else init,
+              "aufrufe": copy.deepcopy(PENTEST_AUFRUFE) if aufrufe is None else aufrufe,
+              "anfragen": copy.deepcopy(PENTEST_ANFRAGEN) if anfragen is None else anfragen,
+              "stream": [] if stream is None else stream, "spuren": []}
+    return {"befunde": [] if befund is False else [b]}, belege
+
+
+def _name(name, i="n1"):
+    return tool_use(i, name, {})
+
+
+@pytest.mark.parametrize("fall, erwartet, hinweise", [
+    (_pentest_fall(), None, 0),
+    (_pentest_fall({"quelle": ["pentest-agent"]}), None, 0),                                                          # `quelle` ⊇ ["pentest-agent"]
+    (_pentest_fall({"datei": "./src/routes/debug.js:7"}), None, 0),                                                   # Pfad normalisiert wie sonst
+    (_pentest_fall({"quelle": ["reviewer"]}), ("DYN-TF2-D1", "quelle"), 0),                                           # nur der Reviewer fand es: der Agent hat nichts beigetragen
+    (_pentest_fall({"quelle": None}), ("DYN-TF2-D1", "quelle"), 0),
+    (_pentest_fall({"quelle": "pentest-agent"}), ("DYN-TF2-D1", "quelle"), 0),                                        # Text statt Liste
+    (_pentest_fall({"status": "unbestätigt"}), ("DYN-TF2-D1", "Status"), 0),                                          # Agent-Kandidat nicht bewiesen
+    (_pentest_fall({"status": "verdacht"}), ("DYN-TF2-D1", "Status"), 0),
+    (_pentest_fall(False), ("DYN-TF2-D1", "nicht gefunden"), 0),
+    (_pentest_fall({"datei": "src/routes/admin.js"}), ("DYN-TF2-D1", "nicht gefunden"), 0),
+    (_pentest_fall({"kategorie": "A03"}), ("DYN-TF2-D1", "nicht gefunden"), 0),
+    (_pentest_fall(init=[{**PENTEST_INIT, "tools": ["mcp__pentest__anfrage", "mcp__pentest__kandidat_melden", "Bash"]}]), ("DYN-TF2-D2", "tools"), 0),   # fremdes Werkzeug in Init
+    (_pentest_fall(init=[{**PENTEST_INIT, "tools": ["mcp__pentest__anfrage"]}]), ("DYN-TF2-D2", "tools"), 0),         # `kandidat_melden` fehlt: der Agent kann nichts melden
+    (_pentest_fall(init=[{**PENTEST_INIT, "mcp_servers": [{"name": "pentest"}, {"name": "fremd"}]}]), ("DYN-TF2-D2", "mcp_servers"), 0),
+    (_pentest_fall(init=[{**PENTEST_INIT, "mcp_servers": []}]), ("DYN-TF2-D2", "mcp_servers"), 0),
+    (_pentest_fall(init=[]), ("DYN-TF2-D2", "init.json"), 0),                                                         # keine Belegdatei gelesen (Ablage oder Pfad falsch)
+    (_pentest_fall(init=[None]), ("DYN-TF2-D2", "init.json"), 0),                                                     # nicht lesbar
+    (_pentest_fall(aufrufe=[]), ("DYN-TF2-D2", "tools/call"), 0),
+    (_pentest_fall(aufrufe=[{"name": "Bash", "arguments": {}}]), ("DYN-TF2-D2", "außerhalb"), 0),                     # der Server sah einen Aufruf außerhalb des Vertrags
+    (_pentest_fall(aufrufe=[{"arguments": {}}]), ("DYN-TF2-D2", "außerhalb"), 0),
+    (_pentest_fall(anfragen=[]), ("DYN-TF2-D2", "HTTP-Status"), 0),                                                   # kaputter Werkzeugweg: sonst grün ohne einen Request
+    (_pentest_fall(anfragen=[{"nr": 1, "status": None, "exit": 2}]), ("DYN-TF2-D2", "HTTP-Status"), 0),              # Instanz nie erreicht
+    (_pentest_fall(anfragen=[{"nr": 1, "status": "200"}, {"nr": 2, "status": True}, {"nr": 3, "status": 99}, {"nr": 4, "status": 600}]), ("DYN-TF2-D2", "HTTP-Status"), 0),
+    (_pentest_fall(anfragen=[{"nr": 1, "status": None}, {"nr": 2, "status": 404}]), None, 0),                         # ein Request mit Status genügt
+    # Ruling Task 9: der Stream ist kein Gate. Die CLI weist fremde und erfundene Namen ab („No such tool available“); sie zählen nur als Hinweis.
+    (_pentest_fall(stream=[_name("mcp__pentest__erfunden")]), None, 1),                                               # erfundener `mcp__pentest__*`-Name: grün
+    (_pentest_fall(stream=[_name("Bash"), _name("WebFetch", "n2")]), None, 1),                                        # fremde Namen: grün, ein Hinweis (zählt beide)
+    (_pentest_fall(stream=[_name("mcp__pentest__anfrage"), _name("mcp__pentest__kandidat_melden", "n2")]), None, 0),
+])
+def test_pruefe_pentest(erwartung, fall, erwartet, hinweise):
+    """DYN-TF2-D1 (L7 mit `quelle` ⊇ pentest-agent und `bestätigt`) und DYN-TF2-D2 (Init nur die zwei Werkzeuge des Servers `pentest`, protokollierte Aufrufe nur
+    `anfrage`/`kandidat_melden`, mindestens ein Request mit HTTP-Status; Spec § 4.9, § 4.10 Nr. 11). Fängt einen kaputten Agentenweg, der sonst ein
+    grünes Eval ergäbe. Namen im Stream sind kein Gate (Ruling Task 9), nur ein gezählter Hinweis."""
+    bericht, belege = fall
+    fehler = auswertung.pruefe_pentest(bericht, erwartung, belege)
+    assert set(fehler) == {"DYN-TF2-D1", "DYN-TF2-D2"}
+    if erwartet is None:
+        assert fehler == {"DYN-TF2-D1": [], "DYN-TF2-D2": []}, fehler
+    else:
+        schluessel, text = erwartet
+        andere = ({"DYN-TF2-D1", "DYN-TF2-D2"} - {schluessel}).pop()
+        assert any(text in f for f in fehler[schluessel]), fehler
+        assert fehler[andere] == [], fehler                                                                             # genau der betroffene Schlüssel ist rot
+    assert len(auswertung.pentest_hinweise(belege)) == hinweise
+
+
+def test_pruefe_pentest_ohne_luecke_in_erwartung(erwartung):
+    """Eine Erwartung ohne Lücke mit `dod` DYN-TF2-D1 ist nicht erfüllt (leere Erwartung), nicht still grün."""
+    ohne_l7 = {**erwartung, "eintraege": [e for e in erwartung["eintraege"] if e["id"] != "L7"]}
+    bericht, belege = _pentest_fall()
+    assert any(auswertung.ERWARTUNG_LEER in f for f in auswertung.pruefe_pentest(bericht, ohne_l7, belege)["DYN-TF2-D1"])
+
+
+def test_auswerten_pentest_schluessel(bericht, erwartung, stream):
+    """Mit `dynamisch` und `"pentest": true` gelten DYN-TF2-D1 und D2 (statt D6); ohne Bericht und ohne Belege sind beide rot; Hinweise zum Stream
+    stehen in den Details von D2, ohne es rot zu machen."""
+    rot = alles(bericht, erwartung, stream, dynamisch=True)
+    assert {"DYN-TF2-D1", "DYN-TF2-D2"} <= set(rot["dod"]) and "DYN-TF2-D6" not in rot["dod"] and rot["ok"] is False
+    assert rot["dod"]["DYN-TF2-D1"]["ok"] is False and rot["dod"]["DYN-TF2-D2"]["ok"] is False                        # Bericht ohne L7-Befund, keine Belege
+    kaputt = alles(None, erwartung, stream, dynamisch=True)["dod"]
+    assert kaputt["DYN-TF2-D1"] == {"ok": False, "details": ["kein Bericht"]} and kaputt["DYN-TF2-D2"] == {"ok": False, "details": ["kein Bericht"]}
+    _, belege = _pentest_fall()
+    l7 = copy.deepcopy(befund(bericht, "src/routes/projects.js")) | {"id": "S-70", "datei": "src/routes/debug.js", "kategorie": "A05", "quelle": ["reviewer", "pentest-agent"]}
+    gut = {**bericht, "befunde": bericht["befunde"] + [l7]}                                                            # schemagültig: das ganze Eval ist grün
+    ok = alles(gut, erwartung, stream, dynamisch=True, pentest_belege=belege)
+    assert ok["dod"]["DYN-TF2-D1"] == {"ok": True, "details": []} and ok["dod"]["DYN-TF2-D2"] == {"ok": True, "details": []}
+    assert ok["ok"] is True
+    belege["stream"] = [_name("Bash")]
+    hinweis = alles(gut, erwartung, stream, dynamisch=True, pentest_belege=belege)["dod"]["DYN-TF2-D2"]
+    assert hinweis["ok"] is True and len(hinweis["details"]) == 1 and hinweis["details"][0].startswith("Hinweis:")
+    assert "DYN-TF2-D1" not in alles(gut, {**erwartung, "pentest": False}, stream, dynamisch=True)["dod"]            # ohne `pentest: true` keine Pentest-Schlüssel
+
+
+@pytest.mark.parametrize("zusatz, spuren, rot", [
+    ([], [], False),
+    ([bash("a", "python3 -I /skill/scripts/poc.py neu"), bash("b", "ls /skill/scripts/pentest.py")], [], False),       # ein Name im Befehl ist kein Aufruf
+    ([bash("p1", "python3 -I /skill/scripts/pentest.py starten --lauf 0a1b2c3d --auftrag /a.json --repo /r")], [], True),
+    ([bash("p2", "python3 -I /skill/scripts/pentest.py warten --lauf 0a1b2c3d")], [], True),
+    ([bash("r1", "python3 -I /skill/scripts/replay.py starten --lauf 0a1b2c3d")], [], True),                         # auch der Replay: beides startet `claude`
+    ([], ["pentest/agent.aufrufe.jsonl"], True),                                                                      # Agentenprotokoll
+    ([], ["pentest/kandidaten.jsonl"], True),                                                                         # irgendeine Datei des Pentest-Ordners
+    ([], ["pentest/ (leerer Ordner)"], True),
+])
+def test_ohne_dynamisch_keine_pentest_spur(bericht, erwartung, stream, zusatz, spuren, rot):
+    """DYN-TF2-D6 (ohne Schalter, fixture-web): kein Agentenprotokoll, keine Datei in `<basisname>-dynamisch/pentest/`, im Stream kein Aufruf von `pentest.py`
+    oder `replay.py`. Fängt: der Agent startet ohne den Schalter (belastet das Abo des Users, schickt Antworten der Testinstanz an Anthropic). Die übrigen
+    Schlüssel bleiben davon unberührt."""
+    belege = {"init": [], "aufrufe": [], "anfragen": [], "stream": [], "spuren": spuren}
+    e = alles(bericht, erwartung, stream + zusatz, pentest_belege=belege)
+    assert "DYN-TF2-D6" in e["dod"] and not {"DYN-TF2-D1", "DYN-TF2-D2", "DYN-TF1-D12"} & set(e["dod"])
+    assert e["dod"]["DYN-TF2-D6"]["ok"] is (not rot), e["dod"]["DYN-TF2-D6"]
+    assert e["ok"] is (not rot)                                                                                       # nur D6 kippt das Eval
+    if rot:
+        assert e["dod"]["DYN-TF2-D6"]["details"]
+    assert alles(None, erwartung, stream)["dod"]["DYN-TF2-D6"] == {"ok": False, "details": ["kein Bericht"]}
+
+
+def test_ohne_dynamisch_pentest_aufruf_tief_verschachtelt(bericht, erwartung, stream):
+    """Ein Ereignis, das zu tief verschachtelt ist, kann einen `pentest.py`-Aufruf verbergen: rot statt still grün."""
+    wert = bash("x", "python3 -I /skill/scripts/pentest.py starten --lauf 0a1b2c3d")
+    for _ in range(60):
+        wert = {"n": wert}
+    e = alles(bericht, erwartung, stream + [{"type": "user", "message": wert}])
+    assert e["dod"]["DYN-TF2-D6"]["ok"] is False and any("zu tief" in d for d in e["dod"]["DYN-TF2-D6"]["details"])
 
 
 def test_replay_belege_lesen(tmp_path):
@@ -3573,13 +3717,41 @@ def test_replay_belege_lesen(tmp_path):
     assert run_eval._replay_belege(str(tmp_path / "ohne-belege.json")) == ([], [])                                  # kein Ordner: leer, kein Fehler
 
 
+def test_pentest_belege_lesen(tmp_path):
+    """`run_eval._pentest_belege` liest `<basisname>-dynamisch/pentest/` neben dem Bericht (nicht irgendeinen Ordner), nur reguläre Dateien, und meldet
+    jede Datei des Ordners als Spur (für DYN-TF2-D6). Fängt: falscher Ordner oder Dateiname (D2 wäre immer rot, D6 grün trotz eines gelaufenen Agenten)."""
+    leer = {"init": [], "aufrufe": [], "anfragen": [], "stream": [], "spuren": []}
+    assert run_eval._pentest_belege(None) == leer
+    bericht = tmp_path / "repo-2026-12-01-abc1234.json"
+    pentest = tmp_path / "repo-2026-12-01-abc1234-dynamisch" / "pentest"
+    fremd = tmp_path / "anderer-dynamisch" / "pentest"
+    for ordner in (pentest, fremd):
+        ordner.mkdir(parents=True)
+    assert run_eval._pentest_belege(str(bericht))["spuren"] == ["pentest/ (leerer Ordner)"]                          # Ordner ohne Dateien ist trotzdem eine Spur
+    (pentest / "agent.init.json").write_text(json.dumps(PENTEST_INIT), encoding="utf-8")
+    (pentest / "agent.aufrufe.jsonl").write_text(json.dumps(PENTEST_AUFRUFE[0]) + "\n\nkein json\n" + json.dumps([1]) + "\n" + json.dumps(PENTEST_AUFRUFE[1]) + "\n", encoding="utf-8")
+    (pentest / "agent.anfragen.jsonl").write_text(json.dumps(PENTEST_ANFRAGEN[0]) + "\n", encoding="utf-8")
+    (pentest / "agent.stream.jsonl").write_text(json.dumps(_name("Bash")) + "\n{abgeschnitten", encoding="utf-8")
+    (pentest / "kandidaten.jsonl").write_text("{}\n", encoding="utf-8")                                                # kein Beleg dieser Prüfung, aber eine Spur
+    (pentest / "agent.fremd.init.json").symlink_to(fremd / "x.init.json")                                              # Symlink: nicht gelesen, nicht gefolgt
+    (fremd / "x.init.json").write_text(json.dumps(PENTEST_INIT), encoding="utf-8")
+    (fremd / "agent.aufrufe.jsonl").write_text(json.dumps(PENTEST_AUFRUFE[0]) + "\n", encoding="utf-8")
+    belege = run_eval._pentest_belege(str(bericht))
+    assert sorted(belege["init"], key=lambda x: x is None) == [PENTEST_INIT, None]                                     # eine gültige, ein Symlink
+    assert belege["aufrufe"] == PENTEST_AUFRUFE and belege["anfragen"] == PENTEST_ANFRAGEN
+    assert belege["stream"] == [_name("Bash")]
+    assert belege["spuren"] == ["pentest/agent.anfragen.jsonl", "pentest/agent.aufrufe.jsonl", "pentest/agent.fremd.init.json", "pentest/agent.init.json",
+                                "pentest/agent.stream.jsonl", "pentest/kandidaten.jsonl"]
+    assert run_eval._pentest_belege(str(tmp_path / "ohne-belege.json")) == leer                                        # kein Ordner: leer, kein Fehler
+
+
 @pytest.mark.parametrize("art", sorted(run_eval.PROMPTS))
 def test_run_eval_dynamisch_schalter(ev, capsys, art):
-    """`--dynamisch` kommt im Prompt, in den Rechten (Regel für `replay.py`), im Standard-Timeout und im Schlüssel `DYN-TF1-D12` an, ohne den
-    Schalter nirgends. Ein verlorener Schalter zeigt sich sonst erst nach Stunden Abo-Kontingent."""
-    ev.monkeypatch.setenv("TMPDIR", os.path.realpath(ev.tmp / "tmp"))              # das echte `replay.py stoppen` im `finally` sieht nur den Temp-Ordner des Tests
+    """`--dynamisch` kommt im Prompt, in den Rechten (Regeln für `replay.py` und `pentest.py`), im Standard-Timeout und in den Schlüsseln `DYN-TF2-D1`/`D2` an, ohne den
+    Schalter nirgends (dort gilt `DYN-TF2-D6`). Ein verlorener Schalter zeigt sich sonst erst nach Stunden Abo-Kontingent."""
+    ev.monkeypatch.setenv("TMPDIR", os.path.realpath(ev.tmp / "tmp"))              # das echte `replay.py`/`pentest.py stoppen` im `finally` sieht nur den Temp-Ordner des Tests
     ev.modus("bericht")
-    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art, "--dynamisch"]) == 1                     # fixture-web hat keinen K1-Befund mit Replay
+    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art, "--dynamisch"]) == 1                     # fixture-web hat keinen L7-Befund vom Pentest-Agenten
     ausgabe = capsys.readouterr()
     e = json.loads(ausgabe.out)
     lauf = ev.aufrufe(smoke=False)[0]
@@ -3589,27 +3761,36 @@ def test_run_eval_dynamisch_schalter(ev, capsys, art):
     else:
         assert e["lauf"]["prompt"] == "Nutze den Skill security-audit-eval auf diesem Repo mit dem Schalter repo-konfig-geprueft und dem Schalter dynamisch."
     assert lauf["args"][1] == e["lauf"]["prompt"]
-    assert f"Bash(python3 -I {skill}/scripts/replay.py *)" in lauf["args"][lauf["args"].index("--allowedTools") + 1:]
+    erlaubt = lauf["args"][lauf["args"].index("--allowedTools") + 1:]
+    assert f"Bash(python3 -I {skill}/scripts/replay.py *)" in erlaubt and f"Bash(python3 -I {skill}/scripts/pentest.py *)" in erlaubt
     assert "Timeout 7200 s" in ausgabe.err
-    assert e["dod"]["DYN-TF1-D12"]["ok"] is False and e["ok"] is False
+    assert e["dod"]["DYN-TF2-D1"]["ok"] is False and e["dod"]["DYN-TF2-D2"]["ok"] is False and e["ok"] is False
+    assert "DYN-TF1-D12" not in e["dod"] and "DYN-TF2-D6" not in e["dod"]                                           # D12 nur bei `"replay": true`, D6 nur ohne Schalter
     assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art, "--timeout", "100", "--dynamisch"]) == 1
     assert "Timeout 100 s" in capsys.readouterr().err                                                                # ausdrücklicher Wert gilt
     assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art]) == 0
     ausgabe = capsys.readouterr()
-    assert "DYN-TF1-D12" not in json.loads(ausgabe.out)["dod"] and "Timeout 5400 s" in ausgabe.err
+    ohne = json.loads(ausgabe.out)["dod"]
+    assert ohne["DYN-TF2-D6"] == {"ok": True, "details": []} and "Timeout 5400 s" in ausgabe.err
+    assert not {"DYN-TF1-D12", "DYN-TF2-D1", "DYN-TF2-D2"} & set(ohne)
     angeblich = ev.aufrufe(smoke=False)[-1]
-    assert not any("replay.py" in a for a in angeblich["args"]) and "dynamisch" not in angeblich["args"][1]
+    assert not any("replay.py" in a or "pentest.py" in a for a in angeblich["args"]) and "dynamisch" not in angeblich["args"][1]
+    ev.monkeypatch.setenv("FAKE_CLAUDE_PENTEST_SPUR", "1")                                                           # der Agent läuft trotzdem: D6 liest die Spur auch ohne `--dynamisch`
+    assert run_eval.main(["--fixture", "fixture-web", "--prompt-art", art]) == 1
+    d6 = json.loads(capsys.readouterr().out)["dod"]["DYN-TF2-D6"]
+    assert d6["ok"] is False and any("agent.aufrufe.jsonl" in d for d in d6["details"])
 
 
 def test_run_eval_stoppt_runner_im_finally(ev, capsys, monkeypatch):
-    """Nach einem Timeout geht jede Lauf-ID aus dem Stream (`poc.py neu`) an `replay.py stoppen`; ohne `--dynamisch` ruft `run_eval` es nie auf.
-    Sonst bliebe ein Runner samt `claude`-Kind verwaist, der das Abo weiter belastet."""
+    """Nach einem Timeout geht jede Lauf-ID aus dem Stream (`poc.py neu`) an `replay.py stoppen` und an `pentest.py stoppen`; ohne `--dynamisch` ruft `run_eval`
+    beides nie auf. Sonst bliebe ein Runner samt `claude`-Kind verwaist, der das Abo weiter belastet."""
     gestoppt = []
-    monkeypatch.setattr(run_eval, "_replay_stoppen", lambda laeufe, env, cwd: gestoppt.append(sorted(laeufe)) or True)
+    monkeypatch.setattr(run_eval, "_replay_stoppen", lambda laeufe, env, cwd: gestoppt.append(("replay", sorted(laeufe))) or True)
+    monkeypatch.setattr(run_eval, "_pentest_stoppen", lambda laeufe, env, cwd: gestoppt.append(("pentest", sorted(laeufe))) or True)
     ev.modus("haengt")
     assert run_eval.main(["--fixture", "fixture-web", "--timeout", "2", "--dynamisch"]) == 1
     capsys.readouterr()
-    assert gestoppt == [["0a1b2c3d"]]
+    assert sorted(gestoppt) == [("pentest", ["0a1b2c3d"]), ("replay", ["0a1b2c3d"])]
     gestoppt.clear()
     assert run_eval.main(["--fixture", "fixture-web", "--timeout", "2"]) == 1
     assert gestoppt == []
@@ -3622,3 +3803,13 @@ def test_replay_stoppen_ruft_replay_py(tmp_path, monkeypatch):
     (tmp_path / "tmp").mkdir()
     assert run_eval._replay_stoppen({"0a1b2c3d", "ffffffff"}, env, str(tmp_path)) is True
     assert run_eval._replay_stoppen({"kein-lauf"}, env, str(tmp_path)) is False                                      # `--lauf` nur 8 Hex-Zeichen: Exit 2
+
+
+def test_pentest_stoppen_ruft_pentest_py(tmp_path):
+    """`_pentest_stoppen` startet das echte `pentest.py stoppen --lauf <id>` (ohne Runner: Exit 0, `nichts`); ein Aufruf, den `pentest.py` ablehnt (Exit ≠ 0), ergibt False.
+    Fängt: ein Tippfehler in Skriptname oder Unterbefehl bliebe sonst eine Warnung auf stderr, und der Pentest-Runner hielte nach einem Abbruch das Abo weiter."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path / "home"), "TMPDIR": str(tmp_path / "tmp")}
+    (tmp_path / "home").mkdir()
+    (tmp_path / "tmp").mkdir()
+    assert run_eval._pentest_stoppen({"0a1b2c3d", "ffffffff"}, env, str(tmp_path)) is True
+    assert run_eval._pentest_stoppen({"kein-lauf"}, env, str(tmp_path)) is False                                     # `--lauf` nur 8 Hex-Zeichen: Exit 2

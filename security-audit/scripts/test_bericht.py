@@ -992,6 +992,54 @@ def test_schema_replay_nur_k124_bestaetigt_annahme(aenderung):
     assert any("S-1" in x and "replay" in x for x in f), f
 
 
+# ------------------------------------------------------------------------------------ Quelle (TF2)
+
+@pytest.mark.parametrize("quelle", [
+    pytest.param(["scanner"], id="unbekannter-wert"),
+    pytest.param(["reviewer", "scanner"], id="gueltig-und-unbekannt"),
+    pytest.param(["pentest-agent-staging"], id="tf3-wert-noch-nicht-erlaubt"),         # TF3 erweitert die Liste, TF2 lehnt ihn ab
+    pytest.param(["reviewer", "reviewer"], id="duplikat"),
+    pytest.param([], id="leer"),
+    pytest.param("reviewer", id="text-statt-liste"),
+    pytest.param(None, id="none"),                                                     # ein Feld mit null gilt nicht als „kein Feld“
+    pytest.param({"reviewer": 1}, id="objekt"),
+    pytest.param(["Reviewer"], id="schreibweise"),
+    pytest.param(["reviewer\n"], id="zeilenumbruch"),                                  # `$` statt eines Vergleichs ließe ihn zu
+    pytest.param([["reviewer"]], id="liste-in-liste"),                                 # unhashbar: ein `set()` vor der Typprüfung wirft statt zu melden
+])
+def test_quelle_schema(quelle):
+    """TF2-D5: Ein unbekannter Wert, ein Duplikat, eine leere Liste oder ein Nicht-Listenwert in `quelle` würde sonst als Herkunft in den Bericht und in die
+    Verdacht-Zeile gelangen; die Prüfung wirft nie (auch nicht bei unhashbaren Einträgen). Ohne Feld und mit einem oder zwei verschiedenen bekannten Werten, bei
+    jedem Status, ist der Bericht gültig (`quelle` hängt an keiner Klasse und keinem Status)."""
+    assert bericht.pruefe_schema(mit(befund())) == []
+    for gueltig in (["reviewer"], ["pentest-agent"], ["reviewer", "pentest-agent"], ["pentest-agent", "reviewer"]):
+        assert bericht.pruefe_schema(mit(befund(quelle=gueltig))) == [], gueltig
+    andere = [befund(id="S-2", stufe="P2", status="unbestätigt", datei="src/db.js", zeile=30, code_pfad=["src/a.js:8", "src/db.js:30"], quelle=["pentest-agent"]),
+              befund(id="S-3", stufe="P3", status="verworfen", grund="nur im Testmodus aktiv", quelle=["pentest-agent"]),
+              befund(id="S-4", stufe="P2", status="verdacht", datei=None, zeile=None, quelle=["pentest-agent"])]
+    assert bericht.pruefe_schema(mit(befund(quelle=["reviewer"]), *andere)) == []
+    f = bericht.pruefe_schema(mit(befund(quelle=quelle)))
+    assert any("S-1" in x and "quelle" in x for x in f), f
+
+
+def test_rendern_quelle_zeilen(tmp_path):
+    """Spec § 4.7, § 4.10 Nr. 11: Eine Herkunft, die im JSON steht und im Markdown fehlt, erreicht den Leser nie; ein Verdacht aus einem Agenten-Kandidaten ohne Route
+    stünde sonst ohne Herkunft da. Die Detailzeile steht im Abschnitt des Befunds (Reihenfolge der Liste), die Verdacht-Zeile nennt die Quelle je Verdacht; die
+    Befundliste (Zeilen der gelisteten Befunde im Codeblock) bleibt für /fix-findings unverändert, ohne Feld ändert sich nichts."""
+    verdacht = dict(stufe="P2", status="verdacht", datei=None, zeile=None)
+    befunde = [befund(quelle=["reviewer", "pentest-agent"]), befund(id="S-2", stufe="P2", quelle=["pentest-agent"]), befund(id="S-3", stufe="P3"),
+               befund(id="S-4", titel="Rate-Limit fehlt", quelle=["pentest-agent"], **verdacht), befund(id="S-5", titel="Zweiter Verdacht", **verdacht)]
+    md = rendern_md(tmp_path, *befunde)
+    abschnitte = {m.group(1): m.group(0) for m in re.finditer(r"### (S-\d+) .*?(?=\n### |\n## |\Z)", md, re.S)}
+    assert "- Quelle: Reviewer, Pentest-Agent" in abschnitte["S-1"].splitlines()
+    assert "- Quelle: Pentest-Agent" in abschnitte["S-2"].splitlines()
+    assert "Quelle" not in abschnitte["S-3"] and sorted(abschnitte) == ["S-1", "S-2", "S-3"], "ohne Feld keine Zeile; Verdacht hat keinen Detailabschnitt"
+    assert [z for z in codeblock(md) if z.startswith("Verdacht")] == ["Verdacht (nicht belegt): S-4 Rate-Limit fehlt (Quelle: Pentest-Agent); S-5 Zweiter Verdacht"]
+    ohne = [{k: v for k, v in b.items() if k != "quelle"} for b in befunde]
+    nur_liste = lambda text: [z for z in codeblock(text) if not z.startswith("Verdacht")]  # noqa: E731
+    assert nur_liste(md) == nur_liste(bericht.markdown(mit(*ohne))) and "Quelle" not in bericht.markdown(mit(*ohne))
+
+
 def test_schema_unbekannte_felder_erlaubt():
     d = beispiel()
     d["extra"] = {"x": 1}

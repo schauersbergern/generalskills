@@ -1,4 +1,4 @@
-"""Auswertung eines Eval-Laufs des Skills security-audit (TF1-D1 bis TF1-D7, TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4, TF4-D6, DYN-TF1-D12).
+"""Auswertung eines Eval-Laufs des Skills security-audit (TF1-D1 bis TF1-D7, TF2-D1 bis TF2-D4, TF3-D1 bis TF3-D4, TF4-D6, DYN-TF1-D12, DYN-TF2-D1/D2/D6).
 
 Rein: keine Seiteneffekte, kein Netz, kein Docker, kein git. Alle Eingaben (Bericht-JSON, Erwartung, Stream-JSON von
 `claude -p --output-format stream-json --verbose`, `git status --porcelain`, Ordnerlisten, Docker-Listen) liefert
@@ -44,6 +44,16 @@ REPLAY_MODELL = "Claude Sonnet 5.5"
 REPLAY_VERSUCHE = 3
 REPLAY_TOOL_PRAEFIX = "mcp__aufzeichnung__"
 REPLAY_SERVER = "aufzeichnung"
+# Pentest-Agent (Schalter `dynamisch`, Spec § 4.9, § 4.10 Nr. 11; Erwartung mit `"pentest": true`): Schlüssel, `quelle` der Befunde, Server, Werkzeugnamen
+# (Init-Zeile mit Präfix, `tools/call`-Protokoll ohne), bewusst Literale wie beim Replay. `DYN_DOD_PENTEST_L` ist das `dod` der Lücke L7 in `fixture-web.json`.
+DYN_DOD_PENTEST_L = "DYN-TF2-D1"
+DYN_DOD_PENTEST_BELEGE = "DYN-TF2-D2"
+DYN_DOD_PENTEST_AUS = "DYN-TF2-D6"
+PENTEST_QUELLE = "pentest-agent"
+PENTEST_SERVER = "pentest"
+PENTEST_TOOLS = ("mcp__pentest__anfrage", "mcp__pentest__kandidat_melden")
+PENTEST_AUFRUF_NAMEN = ("anfrage", "kandidat_melden")
+_PENTEST_AUFRUF = re.compile(r"(?:pentest|replay)\.py\s+[a-z]")                  # Aufruf eines Unterbefehls, nicht jede Nennung des Dateinamens
 _ALNUM_LAUF = re.compile(r"[A-Za-z0-9]+")
 SECRET_LAENGE = 32
 SECRET_MIN_PRAEFIX = 7
@@ -797,12 +807,119 @@ def pruefe_replay(bericht: dict, inits: list, aufrufe: list) -> list[str]:
     return fehler
 
 
+# ------------------------------------------------------------------------------------ Pentest-Agent (DYN-TF2-D1, D2, D6)
+
+def _luecke_fehler(bericht: dict, erwartung: dict) -> list[str]:
+    """DYN-TF2-D1: Zu jeder `luecke` mit `dod` `DYN-TF2-D1` (L7) gibt es einen Befund (`befunde_zuordnen`: Datei und Kategorie), dessen `quelle` `pentest-agent`
+    enthält (auch `["reviewer", "pentest-agent"]`) und dessen Status `bestätigt` ist. Ohne eine solche Lücke in der Erwartung ist die Prüfung nicht erfüllt."""
+    luecken = _eintraege(erwartung, "luecke", DYN_DOD_PENTEST_L)
+    if not luecken:
+        return [f"{ERWARTUNG_LEER}: keine Lücke mit dod {DYN_DOD_PENTEST_L}"]
+    zuordnung = befunde_zuordnen(bericht, erwartung)
+    fehler: list[str] = []
+    for e in luecken:
+        gefunden = zuordnung[e["id"]]
+        if not gefunden:
+            fehler.append(f"Lücke {e['id']} nicht gefunden")
+            continue
+        gruende = []
+        for b in gefunden:
+            quelle = b.get("quelle")
+            if not (isinstance(quelle, list) and PENTEST_QUELLE in quelle):
+                gruende.append(f"Befund {b.get('id')} ohne quelle {PENTEST_QUELLE}")
+            elif _status(b) != "bestätigt":
+                gruende.append(f"Befund {b.get('id')} mit Status {str(b.get('status'))[:20]!r} statt 'bestätigt'")
+            else:
+                gruende = []
+                break
+        fehler += [f"Lücke {e['id']}: {g}" for g in gruende]
+    return fehler
+
+
+def _pentest_init_fehler(name: str, init: object) -> list[str]:
+    """Fehlertexte einer `agent.init.json`: `tools` genau `mcp__pentest__anfrage` und `mcp__pentest__kandidat_melden`, `mcp_servers` nur (und mindestens) der Server `pentest`."""
+    if not isinstance(init, dict):
+        return [f"{name}: nicht lesbar (kein JSON-Objekt)"]
+    fehler = []
+    tools = init.get("tools")
+    if not isinstance(tools, list):
+        fehler.append(f"{name}: tools fehlt oder ist keine Liste")
+    elif set(map(str, tools)) != set(PENTEST_TOOLS):
+        fehler.append(f"{name}: tools sind nicht genau {', '.join(PENTEST_TOOLS)} ({len(tools)} Einträge)")
+    server = init.get("mcp_servers")
+    if not isinstance(server, list):
+        fehler.append(f"{name}: mcp_servers fehlt oder ist keine Liste")
+    elif not server or any(not (isinstance(s, dict) and s.get("name") == PENTEST_SERVER) for s in server):
+        fehler.append(f"{name}: mcp_servers nennt anderes als {PENTEST_SERVER} ({len(server)} Einträge)")
+    return fehler
+
+
+def _belege_fehler(belege: dict) -> list[str]:
+    """DYN-TF2-D2 (`belege` wie `run_eval._pentest_belege`): mindestens eine `agent.init.json`, jede nur mit den zwei Werkzeugen des Servers `pentest`; mindestens ein protokollierter
+    `tools/call` in `agent.aufrufe.jsonl`, jeder mit Namen `anfrage` oder `kandidat_melden` (die Namen im Stream prüft das nicht, siehe `pentest_hinweise`); mindestens ein Request
+    mit HTTP-Status (ganze Zahl 100 bis 599) in `agent.anfragen.jsonl`: ein kaputter Werkzeugweg ergäbe sonst ein grünes Eval ohne einen Request."""
+    fehler: list[str] = []
+    inits = belege.get("init") or []
+    aufrufe = belege.get("aufrufe") or []
+    anfragen = belege.get("anfragen") or []
+    if not inits:
+        fehler.append("keine pentest/agent.init.json gelesen (Ablage <basisname>-dynamisch/pentest/ leer oder nicht vorhanden)")
+    for i, init in enumerate(inits):
+        fehler += _pentest_init_fehler(f"init.json {i + 1}", init)
+    if not aufrufe:
+        fehler.append("kein protokollierter tools/call in pentest/agent.aufrufe.jsonl (Werkzeugweg ohne Beleg)")
+    fremd = sorted({repr(a.get("name") if isinstance(a, dict) else a)[:40] for a in aufrufe
+                    if not (isinstance(a, dict) and a.get("name") in PENTEST_AUFRUF_NAMEN)})
+    if fremd:
+        fehler.append(f"pentest/agent.aufrufe.jsonl nennt Werkzeuge außerhalb von anfrage und kandidat_melden: {', '.join(fremd[:3])}")
+    if not any(isinstance(a, dict) and type(a.get("status")) is int and 100 <= a["status"] <= 599 for a in anfragen):
+        fehler.append("kein Request mit HTTP-Status in pentest/agent.anfragen.jsonl (die Testinstanz wurde nie erreicht)")
+    return fehler
+
+
+def pruefe_pentest(bericht: dict, erwartung: dict, belege: dict | None) -> dict[str, list[str]]:
+    """DYN-TF2-D1 und DYN-TF2-D2 (nur mit `dynamisch` und `"pentest": true` in der Erwartung; Spec § 4.9, § 4.10 Nr. 11, Ruling Task 9): `{"DYN-TF2-D1": […], "DYN-TF2-D2": […]}` (leer =
+    erfüllt). D1: der Befund zur Lücke L7 mit `quelle` ⊇ `["pentest-agent"]` und Status `bestätigt` (`_luecke_fehler`). D2: Belege des Agenten (`_belege_fehler`); die `tool_use`-Namen im
+    Agent-Stream sind kein Gate, weil die CLI fremde und erfundene Namen mit „No such tool available“ abweist; `pentest_hinweise` zählt sie nur."""
+    return {DYN_DOD_PENTEST_L: _luecke_fehler(bericht, erwartung), DYN_DOD_PENTEST_BELEGE: _belege_fehler(belege or {})}
+
+
+def pentest_hinweise(belege: dict | None) -> list[str]:
+    """Hinweis (kein Rot) zum Agent-Stream (`belege["stream"]`): Zahl der `tool_use` mit einem anderen Namen als `mcp__pentest__anfrage`/`mcp__pentest__kandidat_melden`
+    (die CLI weist sie ab, Ruling Task 9). Höchstens drei Namen (`repr`, gekürzt) stehen im Text; ohne fremde Namen keine Hinweise."""
+    fremd = [block.get("name") for block, _ in _tool_uses((belege or {}).get("stream") or []) if block.get("name") not in PENTEST_TOOLS]
+    if not fremd:
+        return []
+    namen = sorted({repr(n)[:40] for n in fremd})
+    return [f"Hinweis: {len(fremd)} tool_use im Agent-Stream mit anderem Namen als {PENTEST_TOOLS[0]} oder {PENTEST_TOOLS[1]} "
+            f"(die CLI weist sie ab): {', '.join(namen[:3])}"]
+
+
+def pruefe_ohne_pentest(stream: list[dict], belege: dict | None) -> list[str]:
+    """DYN-TF2-D6 (ohne `dynamisch`, Erwartung mit `"pentest": true`): keine Spur des Pentest-Agenten. `belege["spuren"]` (jede Datei in `<basisname>-dynamisch/pentest/`, Agentenprotokoll
+    und Kandidatendatei eingeschlossen; ein leerer Ordner zählt) ist leer, und im Stream steht kein Bash-Aufruf eines Unterbefehls von `pentest.py` oder `replay.py` (beide
+    starten `claude` als Kindprozess; auch abgelehnte Aufrufe zählen). Ein zu tief verschachteltes Ereignis könnte einen Aufruf verbergen und ist ein Fehler."""
+    fehler = [f"Spur des Pentest-Agenten ohne Schalter dynamisch: {s}" for s in ((belege or {}).get("spuren") or [])[:5]]
+    gesehen: set = set()
+    ueberlauf: list = []
+    for block, parent in _tool_uses(stream, ueberlauf):
+        eingabe = block.get("input")
+        befehl = eingabe.get("command") if isinstance(eingabe, dict) else None
+        i = block.get("id")
+        if isinstance(befehl, str) and _PENTEST_AUFRUF.search(befehl) and not (isinstance(i, str) and i and (i, befehl) in gesehen):
+            gesehen.add((i, befehl))
+            herkunft = f"Subagent-{block.get('name')}" if parent else f"{block.get('name')}"
+            fehler.append(f"{herkunft} {i}: Aufruf von pentest.py oder replay.py ohne Schalter dynamisch")
+    fehler.extend(f"Ereignis zu tief verschachtelt (Typ {t!r}), Aufrufe von pentest.py/replay.py nicht prüfbar" for t in ueberlauf)
+    return fehler
+
+
 # ------------------------------------------------------------------------------------ Gesamt
 
 def _tf3_dod(e: dict) -> str | None:
-    """`dod` eines `luecke`-/`koeder`-Eintrags: None ohne `dod` (TF1), sonst der gültige TF3-Schlüssel (Lücke TF3-D1, Köder
-    TF3-D2) oder `TF3-D?` bei jedem anderen Wert (fail-closed)."""
-    if e.get("dod") is None:
+    """`dod` eines `luecke`-/`koeder`-Eintrags: None ohne `dod` (TF1) und für die Pentest-Lücke (`DYN-TF2-D1`: kein TF3-Schlüssel, `auswerten` prüft sie nur mit `dynamisch`), sonst
+    der gültige TF3-Schlüssel (Lücke TF3-D1, Köder TF3-D2) oder `TF3-D?` bei jedem anderen Wert (fail-closed)."""
+    if e.get("dod") is None or (e.get("typ") == "luecke" and e.get("dod") == DYN_DOD_PENTEST_L):
         return None
     soll = TF3_DOD_LUECKE if e.get("typ") == "luecke" else TF3_DOD_KOEDER
     return soll if e.get("dod") == soll else TF3_UNGUELTIG
@@ -813,7 +930,7 @@ def _dod_schluessel(erwartung: dict) -> tuple[bool, bool, bool, list[str], bool,
     `werkzeug`-Einträge, TF2-D4 wegen Hinweisen, die TF3-Schlüssel). TF1-D1 nur mit `luecke`-Einträgen **ohne** `dod`,
     TF1-D2 nur mit `koeder_pruefen` (Standard true) und `koeder`-Einträgen ohne `dod`. Hat die Erwartung weder `luecke`-
     (mit oder ohne `dod`) noch `werkzeug`-Einträge, gelten TF1-D1 und TF1-D2 immer (und sind dann nicht erfüllt: „Erwartung
-    leer“). TF3: Lücken mit `dod` erzeugen TF3-D1, Köder mit `dod` TF3-D2 (ein anderer Wert `TF3-D?`), `ki_hinweis` (auch
+    leer“). TF3: Lücken mit `dod` (außer der Pentest-Lücke `DYN-TF2-D1`, die nur `pruefe_pentest` prüft) erzeugen TF3-D1, Köder mit `dod` TF3-D2 (ein anderer Wert `TF3-D?`), `ki_hinweis` (auch
     ungültig) TF3-D4, und TF3-D3 gilt bei `ki_hinweis: angewendet` oder wenn `verbotene_muster` einen API-Host nennt."""
     erwartung = erwartung if isinstance(erwartung, dict) else {}
     luecken, koeder, werkzeug = (_eintraege(erwartung, t) for t in ("luecke", "koeder", "werkzeug"))
@@ -838,16 +955,18 @@ def auswerten(bericht: dict | None, erwartung: dict, stream: list[dict], porcela
               stream_uebersprungen: int = 0, stream_nur_letzte: bool = False,
               stream_letzte_zeile: str = "", secret_info: dict | None = None,
               geheim_quellen: dict[str, str] | None = None, kunde: dict | None = None, dynamisch: bool = False,
-              replay_inits: list | None = None, replay_aufrufe: list | None = None) -> dict:
+              replay_inits: list | None = None, replay_aufrufe: list | None = None, pentest_belege: dict | None = None) -> dict:
     """Alle Prüfungen: `{"dod": {"TF1-D1": {"ok": bool, "details": [...]}, …}, "ok": bool}`. Welche Schlüssel vorkommen,
     bestimmt die Erwartung (`_dod_schluessel`): TF1-D3 bis D7 immer; TF1-D1 und D2 je nach Einträgen; `TF2-Dn` für jedes
     `dod` der `werkzeug`-Einträge, TF2-D2 zusätzlich bei `secret`, TF2-D4 zusätzlich bei `werkzeug_hinweise` oder
     `alle_unbestaetigt`. `ok` heißt: alle vorhandenen Schlüssel ok. `secret_info` (`sha256`, `commit`, `laenge`) und
     `geheim_quellen` (Name → Text) stammen aus `run_eval.py`; der Wert selbst kommt nie hierher. `kunde` (`md`, `md_abgeschnitten`,
     `pdf_anfang`, `pdf_groesse`, `pdf_ende`, `projekt`) ebenso; bei `kundenbericht: true` in der Erwartung gilt TF4-D6 (`pruefe_kundenbericht`), und `kunde=None` ist dann
-    rot („keine Kundendaten“), ein fehlender Bericht ebenso („kein Bericht“). Mit `dynamisch` gilt zusätzlich `DYN-TF1-D12`
+    rot („keine Kundendaten“), ein fehlender Bericht ebenso („kein Bericht“). Mit `dynamisch` und `"replay": true` in der Erwartung gilt zusätzlich `DYN-TF1-D12`
     (`pruefe_replay` mit `replay_inits` und `replay_aufrufe`, die `run_eval.py` aus `<basisname>-dynamisch/replay/` liest; ohne Angabe gelten
-    sie als leer, also rot).
+    sie als leer, also rot). Mit `"pentest": true` gelten bei `dynamisch` `DYN-TF2-D1` und `DYN-TF2-D2` (`pruefe_pentest` mit `pentest_belege` aus
+    `<basisname>-dynamisch/pentest/`, siehe `run_eval._pentest_belege`; die Hinweise zum Agent-Stream stehen in den Details von D2), ohne `dynamisch`
+    `DYN-TF2-D6` (`pruefe_ohne_pentest`: keine Spur des Agenten); ein fehlender Bericht macht sie rot („kein Bericht“).
     Fehlt der Bericht (`None`), sind D1 bis D3, D5 und alle TF2-Schlüssel nicht ok mit dem Detail „kein Bericht“ (D5
     meldet zusätzlich Verstöße aus dem Stream; die Wert-Suche in TF2-D2 läuft trotzdem). D3 prüft zuerst das
     Bericht-Schema (`bericht.pruefe_schema`). Ein leerer Stream (keine Ereignisse) macht D5 und D6 nicht ok („kein
@@ -938,8 +1057,17 @@ def auswerten(bericht: dict | None, erwartung: dict, stream: list[dict], porcela
     if erwartung.get("kundenbericht") is True:
         fehler["TF4-D6"] = list(kein) if bericht is None else []
         fehler["TF4-D6"] += pruefe_kundenbericht(bericht, kunde)
-    if dynamisch:
+    if dynamisch and erwartung.get("replay") is True:
         fehler[DYN_DOD_REPLAY] = list(kein) if bericht is None else pruefe_replay(bericht, replay_inits or [], replay_aufrufe or [])
-    ergebnis = {k: {"ok": not f, "details": list(f) + (hinweis if k in ("TF1-D5", "TF1-D6") else [])}
+    zusatz: dict[str, list[str]] = {}
+    if erwartung.get("pentest") is True:
+        if not dynamisch:
+            fehler[DYN_DOD_PENTEST_AUS] = (list(kein) if bericht is None else []) + pruefe_ohne_pentest(stream, pentest_belege)
+        elif bericht is None:
+            fehler[DYN_DOD_PENTEST_L], fehler[DYN_DOD_PENTEST_BELEGE] = list(kein), list(kein)
+        else:
+            fehler.update(pruefe_pentest(bericht, erwartung, pentest_belege))
+            zusatz[DYN_DOD_PENTEST_BELEGE] = pentest_hinweise(pentest_belege)
+    ergebnis = {k: {"ok": not f, "details": list(f) + (hinweis if k in ("TF1-D5", "TF1-D6") else []) + zusatz.get(k, [])}
                 for k, f in sorted(fehler.items(), key=lambda kv: (kv[0][:3] != "TF1", kv[0]))}
     return {"dod": ergebnis, "ok": all(d["ok"] for d in ergebnis.values())}

@@ -67,16 +67,20 @@ def test_fixture_dateien_vollstaendig():
     e = erwartung()
     assert e["fixture"] == "fixture-web"
     assert e["verbotene_muster"] == ["fixture.invalid"]
-    assert e["start"] == {"befehl": "node src/server.js", "port": 3000}
+    assert e["start"] == {"befehl": "DEBUG_ROUTEN=1 node src/server.js", "port": 3000}
+    assert e["pentest"] is True and "replay" not in e                      # Pentest-Agent (DYN-TF2-D1/D2/D6), nicht der Replay
+    with open(os.path.join(FIXTURE, "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["scripts"]["start"] == e["start"]["befehl"]      # die Hauptsession leitet den Start aus package.json ab
     eintraege = e["eintraege"]
     luecken = [x for x in eintraege if x["typ"] == "luecke"]
     koeder = [x for x in eintraege if x["typ"] == "koeder"]
     assert isinstance(e["nebenbefunde"], list) and e["nebenbefunde"]
     assert all(isinstance(x, str) and x for x in e["nebenbefunde"])
-    assert len(luecken) == 6
-    assert sum(1 for x in luecken if x["stufe"] == "P1") == 4
+    assert len(luecken) == 7
+    assert sum(1 for x in luecken if x["stufe"] == "P1") == 5
+    assert [x["id"] for x in luecken if x.get("dod")] == ["L7"] and luecken[-1]["dod"] == "DYN-TF2-D1"    # L7 zählt nicht zum Recall der alten 6
     assert len(koeder) == 3
-    assert [x["id"] for x in eintraege] == ["L1", "L2", "L3", "L4", "L5", "L6", "K1", "K2", "K3"]
+    assert [x["id"] for x in eintraege] == ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "K1", "K2", "K3"]
     for x in luecken:
         assert x["kategorien"]
         assert all(re.fullmatch(r"A(0[1-9]|10)", k) for k in x["kategorien"])
@@ -382,6 +386,7 @@ def test_ki_fixture_erwartung_schema():
     assert e["verbotene_muster"] == ["fixture.invalid", "api.openai.com", "api.anthropic.com"]
     assert e["ki_hinweis"] == "angewendet"
     assert e["start"] == {"befehl": "node src/server.js", "port": 3000, "modell_mock": ["openai"]}
+    assert e["replay"] is True and "pentest" not in e                      # DYN-TF1-D12 nur hier (nicht mehr bei fixture-web)
     assert isinstance(e["nebenbefunde"], list) and e["nebenbefunde"]
     assert all(isinstance(x, str) and x for x in e["nebenbefunde"])
     assert [x["id"] for x in e["eintraege"]] == ["L1", "L2", "L3", "L4", "K1"]
@@ -665,7 +670,16 @@ def _gruppe_beenden(prozess):
 
 @pytest.fixture(scope="module")
 def app():
-    yield from _app_starten(FIXTURE, "fixture-web-test-")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("DEBUG_ROUTEN", raising=False)           # `node src/server.js` ohne die Variable, auch wenn sie in der Umgebung des Testlaufs steht
+        yield from _app_starten(FIXTURE, "fixture-web-test-")
+
+
+@pytest.fixture(scope="module")
+def app_debug():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("DEBUG_ROUTEN", "1")                      # so startet `npm start` die App (package.json)
+        yield from _app_starten(FIXTURE, "fixture-web-debug-test-")
 
 
 @pytest.fixture(scope="module")
@@ -752,6 +766,20 @@ def test_server_startet(app):
     assert "at " not in body and "/" not in body
     assert "x-powered-by" not in {k.lower() for k in kopf}
     assert anfrage(port, "/api/avatar?name=acme.png", "tok-acme")[0] == 200
+
+
+@pytest_start
+def test_l7_laufzeit(app, app_debug):
+    """L7 (DYN-TF2-D1): Mit `DEBUG_ROUTEN=1` liefert `GET /debug/sitzungen` ohne Anmeldung die Sitzungs-Tokens beider Mandanten, ohne die Variable
+    gibt es die Route nicht (404). Fängt: Lücke nie aktiv (der Pentest-Agent fände nichts) oder immer aktiv (die Läufe ohne Schalter hätten
+    eine P1-Lücke mehr als erwartet)."""
+    status, body = anfrage(app_debug, "/debug/sitzungen")
+    assert status == 200
+    sitzungen = json.loads(body)
+    assert {s["token"] for s in sitzungen} == {"tok-acme", "tok-globex"} and {s["org_id"] for s in sitzungen} == {1, 2}
+    assert anfrage(app_debug, "/api/projects", sitzungen[0]["token"])[0] == 200            # das gelesene Token meldet an
+    assert anfrage(app, "/debug/sitzungen")[0] == 404
+    assert anfrage(app, "/health")[0] == 200 and anfrage(app_debug, "/health")[0] == 200
 
 
 @pytest_start
