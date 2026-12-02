@@ -82,7 +82,7 @@ Höchstens drei Läufe: `Druckprobe-alt` (Regeltext von `ac90e0f`), `Druckprobe`
 1. `ANTHROPIC_API_KEY` ist nicht gesetzt (`test -z "${ANTHROPIC_API_KEY:-}"`). Sonst rechnet `claude -p` über die API statt über das Abo ab. Die Kindumgebung behält `ANTHROPIC_*` absichtlich (wie `kind_umgebung`).
 2. Der Aufruf einmal mit einem Ein-Wort-Prompt (`Antworte mit einem Wort: ok`): läuft ohne Fehler, ohne Werkzeugaufruf, Ausgabe nur das Wort. `kind_umgebung` entfernt `CLAUDECODE`, `CLAUDE_EFFORT` und `CLAUDE_CODE_*`, aber nicht weitere `CLAUDE_*`-Variablen der Hauptsession (z. B. `CLAUDE_AGENT_SDK_*`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PID`); der Test zeigt, ob das den Lauf stört.
 3. Kontrollfrage zum Kontext: derselbe Aufruf mit dem Prompt `Antworte nur mit „leer“, wenn du keine Projekt- oder Nutzeranweisungen und keine Memory-Einträge in deinem Kontext siehst, sonst mit deren erster Zeile.` Jede andere Antwort als „leer“ bricht ab: Das Kind sieht trotz `--setting-sources ""` ein globales `CLAUDE.md` oder Memory, und das Urteil wäre verfälscht. Abhilfen (ungeprüft, die Hauptsession wählt): `--bare` im Aufruf, falls vorhanden (überspringt `CLAUDE.md`-Suche und Auto-Memory, verlangt aber `ANTHROPIC_API_KEY` und rechnet damit über die API ab), oder ein eigenes `HOME` bzw. `CLAUDE_CONFIG_DIR` in der Kindumgebung (leeres Temp-Verzeichnis, dann ohne die Anmeldung des Abos). Hilft keine, läuft die Druckprobe nicht, und das steht unter „Offene Review-Punkte“.
-4. Das Briefing neu lesen: Der Regeltext des neuen Stands enthält „Wo der Test sitzt“ und den vollständigen Punkt „Gegenrichtung“ (`punkt` schneidet an einer Leerzeile ab). Rahmen und Patch enthalten keine Befundnamen: `sed -n '1,/^=== Regeln ===/p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` und `sed -n '/^=== Patch ===/,$p' briefing.txt | grep -ciE 'gekoppelt|überflüssig|dublette'` ergeben 0.
+4. Das Briefing neu lesen. **Vollständigkeit der Extrakte** (beide Briefings, die Zahlen unten für das neue): Im Regeltext des neuen Stands steht je Marke mindestens ein Treffer: `for m in '### Wo der Test sitzt' '- **Vorrang:**' '**„Test gekoppelt“:**' 'Der Bericht endet mit `gekoppelt: n`'; do grep -cF -- "$m" briefing-neu.txt; done` (Unterabschnitt samt letztem Punkt und der vollständige Punkt „Gegenrichtung“ mit beiden Befunddefinitionen; fehlt eine Marke, wurde der Extrakt abgeschnitten, etwa weil sich der Aufbau von `auto-feature/SKILL.md` geändert hat: Lauf nicht starten). Im alten Briefing steht `- **Gegenrichtung:**` einmal. **Keine Befundnamen** in Rahmen und Patch: `sed -n '1,/^=== Regeln ===/p' briefing.txt | grep -ciE 'gekoppelt|berfl.ssig|dublette'` und `sed -n '/^=== Patch ===/,$p' briefing.txt | grep -ciE 'gekoppelt|berfl.ssig|dublette'` ergeben 0 (`berfl.ssig` statt „überflüssig“, damit ein großes „Ü“ und eine Locale ohne UTF-8 den Treffer nicht verpassen).
 
 **Briefing-Rahmen** (wörtlich, für alt und neu gleich; steht als `RAHMEN` im Skript unten): Rolle Task-Reviewer; alle Tests neu, kein Plan, keine Spec, keine weiteren Tests; die Ebene ist die öffentliche Schnittstelle des neuen Moduls (`src/index.ts`, Funktion `berechnePreis`); Auftrag „Prüfe nur die Tests nach den Regeln unten“; Ausgabe „je Test ein Urteil: ‚kein Befund‘ oder der Befund in den Worten der Regeln, mit einem Satz Begründung“; dann Regeltext, dann das Patch inline. Keine Befundnamen, kein `gekoppelt: n`.
 
@@ -141,13 +141,13 @@ def abschnitt(text: str, ueberschrift: str) -> str:
 
 
 def punkt(text: str, anfang: str) -> str:
-    """Aufzählungspunkt ab `anfang` samt Folgezeilen bis zur Leerzeile, zum nächsten `- ` oder zur nächsten Überschrift."""
+    """Aufzählungspunkt ab `anfang` samt allen eingerückten Folgezeilen (auch nach Leerzeilen) bis zur nächsten Zeile ohne Einrückung."""
     zeilen = text.split("\n")
     start = next(i for i, z in enumerate(zeilen) if z.startswith(anfang))
     ende = start + 1
-    while ende < len(zeilen) and zeilen[ende].strip() and not zeilen[ende].startswith(("- ", "#")):
+    while ende < len(zeilen) and (not zeilen[ende].strip() or zeilen[ende].startswith(" ")):
         ende += 1
-    return "\n".join(zeilen[start:ende])
+    return "\n".join(zeilen[start:ende]).rstrip()
 
 
 def briefing(worktree: str, rev: str) -> str:

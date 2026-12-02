@@ -187,9 +187,7 @@ Ins Review-Briefing **jedes** Task-Reviews gehört, auch des rein lesenden:
 - **Plan-Zuordnung:** die `[Code]`-DoD-Punkte des Tasks mit ihrer Zuordnung aus dem Plan (`TF1-D3 → Task 2, Code`) und die ihm zugeordneten Review-Focus-Punkte 3, 5 und 6; der Review belegt sie am Diff.
 - **Tests des Tasks:** die Zeile `Tests:` des Tasks mit Ebene und Mocks. Der Reviewer prüft die Tests gegen diese Ebene und begründet jede Abweichung.
 - **Gegenrichtung:** Je neuem oder inhaltlich geändertem Test des Tasks die Frage aus „Was einen Test bekommt“ und die Regel „Wo der Test sitzt“.
-
   Das gilt auch für Refactor-/UI-Tasks (Render- und Snapshot-Tests). Der Bericht endet mit `gekoppelt: n` (Zahl der als gekoppelt gemeldeten Tests, auch 0).
-
   Zwei Befunde, beide Wichtig:
   - **„Test überflüssig“:** Tests ohne Antwort sind zusammen ein Befund mit der Liste der Testnamen und je einem Satz. Eine Dublette ist je Paar ein Befund und nennt eine Mutation, die den benannten Laufzeitfehler des zu streichenden Tests nachbildet und bei der der bleibende Test rot wird; fängt der zu streichende darüber hinaus einen eigenen Fehler, ist er keine Dublette.
   - **„Test gekoppelt“:** je Test Name, Merkmal, Ebene und die Eingabe, die den Fehler dort auslöst. Behebung: auf der Ebene neu schreiben, nie streichen; der Fixer belegt per Mutation am Fehler des alten Tests, dass der neue rot wird; lässt er sich nicht neu schreiben, wird der Befund mit Beleg abgelehnt oder bleibt offen.
