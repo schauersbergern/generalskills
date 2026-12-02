@@ -453,7 +453,7 @@ class SkillStand(Basis):
         _, skript, _ = self.checkout()  # echter Checkout: stamp ohne --stand braucht einen ermittelbaren Stand
         self.add_mit(self.A, rolle="Impl T1")
         basis = self.text()
-        fremd = basis.replace("Impl T1", "Impl T1 (andere Session)")
+        fremd = basis.replace("Impl T1", "Impl TX")  # gleich lang: die Größe allein verriete die Änderung nicht
         quelle = os.path.join(self.d, "fremd.md")
         with open(quelle, "w", encoding="utf-8") as f:
             f.write(fremd)
@@ -898,7 +898,7 @@ class Import(Basis):
         self.agent("a1", "TF1 Impl T1")
         self.importiere()
         basis = lies(self.datei)
-        fremd = basis.replace("Impl T1", "Impl T1 (andere Session)")
+        fremd = basis.replace("Impl T1", "Impl TX")  # gleich lang: die Größe allein verriete die Änderung nicht
         quelle = os.path.join(self.d, "fremd.md")
         with open(quelle, "w", encoding="utf-8") as f:
             f.write(fremd)
