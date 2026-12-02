@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gemeinsamer Prozessrahmen von Injection-Replay (`replay.py`) und Pentest-Agent (`pentest.py`) im Skill security-audit (nur Standardbibliothek; Bibliotheksmodul, kein Aufruf von Hand).
 
-Der Rahmen ist aus TF1 (`replay.py`, `replay_runner.py`) herausgelöst und verhält sich dort unverändert; TF2 nutzt ihn ein zweites Mal. Er kennt weder Auftrag noch Befund noch Kind:
+Der Rahmen ist aus TF1 (`replay.py`, `replay_runner.py`) herausgelöst und verhält sich dort bis auf eine Ergänzung unverändert (`warten` beendet jetzt das Kind eines toten Runners, `kind_eines_toten_runners_beenden`); TF2 nutzt ihn ein zweites Mal. Er kennt weder Auftrag noch Befund noch Kind:
 Er startet einen Runner losgelöst, hält die Einzelinstanz-Sperre, schreibt und liest den Status, lässt `warten` auf den Endstatus warten, beendet Runner und Kind und gibt dem
 Runner Signal-, Herzschlag- und Gesamtfrist-Überwachung. Den Ablauf des Runners (was er je Befund bzw. je Sitzung tut) und die Form von Auftrag und Ergebnis bringt das CLI mit.
 Sicherheitsgrenze wie `prozess.py`: Signale gehen nur über `prozess.py` an Gruppen, die der Aufrufer selbst gestartet hat oder über PID-Datei und Startzeit als eigene erkennt
