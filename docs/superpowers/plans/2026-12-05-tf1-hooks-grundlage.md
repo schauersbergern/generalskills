@@ -164,3 +164,42 @@
 ## Ausführung
 
 Reihenfolge T1 → T2 → T3 → T4 → T6 → T7; T5 parallel zu T1 (andere Dateien), vor T4 abgeschlossen (beide ändern `agents/*.md`). Typen (Effort-Regel, Messphase Implementierer, keine Sperren/Migrationen/Zustandsautomaten): T1 `Impl-V` sonnet-xhigh, T2 `Impl-M` sonnet-high, T3 `Impl-V` sonnet-xhigh, T4 `Impl-M` sonnet-high, T5 `Impl` sonnet-high (mechanisch: Prosa), T6 `Impl-M` sonnet-high, T7 `Impl-V` sonnet-xhigh. Task-Reviews `sonnet-high` mit Mutationsproben (T1–T4, T6, T7), T5 lesend.
+
+## Nachträge aus Plan-Review R1 (0/4/16), alles angenommen
+
+Geht dem Plan oben vor. **Neuer Schnitt (W2, W3):** Tasks werden neu nummeriert, Inhalte wandern wie folgt; Reihenfolge streng nacheinander, kein paralleler Task im Worktree.
+
+| Neu | Inhalt | Typ (Effort-Regel, Messphase) |
+|---|---|---|
+| Task 1 | Basis: `hookbasis.lies_eingabe`, `Blockiert`, Fehlerausgabe, Modus-Gerüst in `subagent.py` (unbekannter Modus → `NS-HOOK`), `hooktest_hilfe.py`; Test „NS-HOOK bei kaputter Eingabe“ ohne den Fall „nicht zerlegbar“ | `Impl-V` sonnet-xhigh |
+| Task 2 | Parser `shellzerlegung.py` + NS-CD/NS-RM: alte Task-1-Tests „cd leer und ungesetzt“, „gesetzte Variablen frei“, „rm -r am Kettenanfang“ und der Fall „nicht zerlegbar“ | `Impl-M` sonnet-high |
+| Task 3 | NS-GIT mit `GitLaeufer`, `repo_art`, `alt_verz`, `env_zuw` (alter Task 2) | `Impl-V` sonnet-xhigh |
+| Task 4 | NS-AGENT, NS-ENDSTAND mit `zustand_ordner`, `fehler_melden` (alter Task 3) | `Impl-M` sonnet-high |
+| Task 5 | Frontmatter + Pfadtest (alter Task 4) | `Impl-V` sonnet-xhigh |
+| Task 6 | Prosa, Skilltext, README (alter Task 5) | `Impl` sonnet-high (mechanisch) |
+| Task 7 | Vorgeschriebene Befehle (alter Task 6) | `Impl-V` sonnet-xhigh |
+| Task 8 | Live-Probe (alter Task 7) | `Impl-M` sonnet-high |
+
+Task-Reviews `sonnet-high`, mit Mutationsproben für Task 1–5 und 7; Task 6 und Task 8 lesend (keine Suite-Tests). Jedes Briefing: nur `git add <eigene Dateien>`, nie `-A`/`-a`. Testumfang je Task: ganzer Hook-Discover (`/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'`), weil Tasks gemeinsame Module ändern.
+
+**Parser-Aufgaben aus der Übernahme (W2, Task 2):** `einfache_befehle` muss je Befehl den vorangehenden Trenner liefern (für `kette_mehrere`, `kette_erster`, `alt_verz`); der Inhalt von `$(…)` darf nicht als Glied der äußeren Kette zählen (`rm -rf $(cat x)` ist kein Kettenanfang-Fall, `d=$(mktemp -d) && …` beginnt mit einer Zuweisung); `${u:?}`, `${u?}`, `${u:=…}` gelten als gesetzt; mktemp-Platzhalter nur nach Spec § 10.
+
+**Zusätzliche Tests:**
+- Task 3, „echtes Repo ohne Naht“ (Hook-Prozess, cwd = git-Toplevel dieser Testdatei über `realpath(__file__)`, ohne `NS_HOOK_ECHT`, einmal ohne und einmal mit `scratchpad_dir: ""`, `TMPDIR=""`) – `git stash` → Exit 2 `NS-GIT`: eine zu weite Temp-Wurzel (etwa `realpath("")` = cwd) schaltet NS-GIT und NS-ENDSTAND im Echtbetrieb ab, und die Naht verdeckt das (W1). Der Hook führt nur ein lesendes `rev-parse` aus.
+- Task 3, „freie Befehle im echten Repo“ bekommt den Fall `git commit -m "$(cat <<'EOF'` … `it's` … `EOF` … `)"` (W4: so committet Claude Code; ein Zerlegungsfehler sperrte jeden Commit).
+- Task 3, „Formen gesperrt“ bekommt `mkdir -p x && cd x && git stash` im echten Repo: ein nicht existierendes Ziel ohne Temp-Wurzel wird über den nächsten existierenden Elternordner eingestuft (Spec § 4.2 korrigiert).
+- Task 4, „eigener Fehler lässt durch“ bekommt `handback` mit ungültigem JSON → Exit 0 mit `systemMessage`.
+
+**Klein:**
+- DoD-Tabelle: TF1-D2 → Tests „Wegwerf frei“, „freie Befehle im echten Repo“ (es gibt keinen Test „echtes Wegwerf ohne Naht“). Review Focus 3 verweist auf TF-Punkt a.
+- git-Läufer setzt zusätzlich `LC_ALL=C` (`bash-guard.py:880-882`).
+- „IDs nur `[A-Za-z0-9_-]+`, sonst ohne Wirkung“ gilt nur für `edit`/`handback`/`stop`; `agent` sperrt mit jeder `agent_id`.
+- „Wegwerf frei“: das Wegwerf-Repo liegt unter einer festen Wurzel, aber nicht unter dem `TMPDIR` des Hook-Prozesses (Test setzt `TMPDIR` auf einen anderen Ordner).
+- Ein gemeinsamer strenger Frontmatter-Leser `auto-feature/hooks/frontmatter.py` (`lies_hooks(text: str) -> dict`, lehnt alles außer der Struktur aus Spec § 4.1 ab) entsteht in Task 5 und wird in Task 8 genutzt.
+- Task 5 prüft zusätzlich je Matcher die Form `^[A-Za-z0-9_|]+$` (exakte Namensliste, sonst träfe `Task` auch `TaskCreate` usw.).
+- Task 7: `agenten-briefings.md:122-132` entfällt als Quelle (kein `git`/`cd`/`rm`); `git -C /…/tmp.XXXX …` mit Beispielwert `stash`.
+- NS-ENDSTAND: `rev-parse` je Elternordner zwischenspeichern.
+- Task 8: Abgleich über `tool_result` zur `tool_use_id` des jeweiligen Aufrufs.
+- `pr-review-loop` „Verbote“ stehen in `:202-207`.
+- Spec § 8 um `git -c core.worktree=… --git-dir=…` und `env -C <echt> git …` ergänzt (Grenzen, nicht gesperrt).
+- PR-Body und Abschlussbericht nennen: Abweichungen W4 und R2-W1 (fail-open für `edit`/`handback`/`stop`, `onFailure: continue`), DoD-Abweichung TF1-D7, offene Frage W12, Eintrag der Live-Probe per `agent-stats.py add` mit Rolle `Hook-Probe`.

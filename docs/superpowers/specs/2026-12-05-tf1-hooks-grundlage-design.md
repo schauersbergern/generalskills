@@ -261,3 +261,8 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
   - Bash-eigene Variablen gelten als gesetzt: `RANDOM`, `PPID`, `UID`, `EUID`, `OLDPWD`, `PWD`, `HOSTNAME`, `SECONDS`, `LINENO`, `BASHPID`, `SHLVL`, `HOME`, `USER`.
   - Ersatztext NS-GIT bei `checkout <rev> -- <pfad>`: Eine gelöschte oder fehlende Datei stellt man mit `git show <rev>:<pfad> > <pfad>` wieder her (nur wenn die Datei fehlt), Rücknahme eines eigenen Commits mit `git revert`. W9 gilt für vorhandene Dateien.
   - Ohne `agent_id` endet auch der Modus `agent` mit Exit 0 (Agent-Typ als Hauptthread).
+
+## 11. Nachtrag aus Plan-Review R1
+
+- § 4.2: Existiert das Verzeichnis nicht und liegt es unter keiner Temp-Wurzel, wird der nächste existierende Elternordner eingestuft (sonst ginge `mkdir -p x && cd x && git stash` im echten Repo durch).
+- § 8 ergänzt: `git -c core.worktree=<echt> --git-dir=<wegwerf>/.git …` und `env -C <echt> git …` sind nicht erkannt.
