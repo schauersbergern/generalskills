@@ -283,3 +283,16 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - § 8 ergänzt: Heredoc-Körper hinter `bash -c "$(cat <<…)"` bzw. `eval "$(cat <<…)"` prüft der Parser nicht (das Heredoc besitzt `cat`, nicht die Shell; folgt aus W1). CRLF-Befehle: ein Heredoc-Ende `EOF\r` wird nicht erkannt, der Rest des Befehls gilt als Körper (Fehldurchlass, nur bei CRLF).
 - Gequotetes Heredoc (`<<'EOF'`) wertet nichts aus; Test in `test_frei` (Commit-Text mit Backtick). `echo $(rm -r a; ls)` gestrichen (Dublette des Heredoc-Substitutionsfalls, Beleg Mutation X2). `x+=b` gilt wie `x=b` als Zuweisung.
 - Für Task 4 (NS-GIT) offen: case-Muster ohne Klammer-Ereignisse (K3) und Verzeichnis-Kontext des Heredoc-Körpers (W2a) erst dort per Test sichtbar.
+
+### 13.2 Nachtrag aus Task-Review T3
+
+- § 8 ergänzt (Grenzen NS-CD/NS-RM):
+  - Leerer Default `${x:-}`/`${x-}` gilt als abgesichert.
+  - In `${x:-$y}` wird `$y` nicht geprüft.
+  - Seltene Fehlblocks bei `let`, `(( … ))`, Array-Element `x[0]=`, `${x:+y}`, `'$x'`/`\$x` (Quote-Entfernung vor der Prüfung) und `${BASH_SOURCE%/*}` (Bash-eigene Liste nur nach § 10).
+  - `${!x}`/`${#x}` ungeprüft.
+  - `X=a rm "$X"` gilt als gesetzt (Regel „irgendwo im Aufruf“).
+- mktemp-Platzhalter nur für `NAME=$(mktemp …)` und `export`. `declare/local`, `2>/dev/null`, Cluster `-dt` und `command mktemp` bleiben unbestimmt (konservativ).
+- Brief-Fälle `cd "$OLDPWD"`, `rm "${u:?}/a"`, `read -r z; rm "$z"` und `bash -c 'rm "$1"' _ f` wurden als Dubletten gestrichen (Belege im Review).
+  - Die Zuordnung hängt an `test_bash_eigene_variablen_frei`, `test_abgesicherte_expansion_frei`, `test_weitere_setzende_formen_frei` und `test_positions_und_sonderparameter_frei`.
+- An Task 4: Stale-Wert. `declare/local/typeset/readonly`, `for/select`, `read`, `mapfile`, `printf -v` und `getopts` müssen den Namen in `ctx.vars` unbestimmt machen. Sonst gilt nach `d=$(mktemp -d); read d; cd "$d"` weiter der Platzhalter, und NS-GIT lässt einen Befehl durch.
