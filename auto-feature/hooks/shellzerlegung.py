@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from collections import namedtuple
 from dataclasses import dataclass
 from typing import Optional
 
@@ -142,6 +143,12 @@ ANSI_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": 
 ANSI_ZAHL = re.compile(r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})")
 
 
+# Körper eines Heredocs: `skript` ist der Text, den eine Shell als Skript läse (bei ungequotetem Trennwort mit den
+# Substitutionen als Marken), `marken` der Text, in dem die auszuwertenden Substitutionen stehen (leer bei
+# gequotetem Trennwort, dort wertet bash nichts aus).
+Heredoc = namedtuple("Heredoc", "skript marken")
+
+
 def marke(index):
     return f"{MARKE_AUF}{index}{MARKE_ZU}"
 
@@ -193,25 +200,24 @@ def arithmetik_ende(text, j):
     return None
 
 
-def zerlege_roh(text, store):
+def zerlege_roh(text, store, anfang="T"):
     """Ein Durchlauf mit Quote-Zustand, wie die Shell ihn sieht.
 
-    Liefert (Text ohne Heredoc-Körper und ohne äußere Substitutionen, [(Kopfzeile, Körper)]). Jede äußere
-    `$(…)`/`…`-Substitution steht im Text als Marke und ihr Inhalt als Skript in `store[Marke]`; `$((…))` wird
-    eine Marke ohne Skript (plus Marken der Substitutionen darin). Heredocs und Substitutionen zählen nur außerhalb
-    einfacher Quotes; in doppelten Quotes nur Substitutionen (und Heredocs darin). Escapte Zeichen (\\`, \\$) sind
-    wörtlich.
+    Liefert den Text ohne Heredoc-Körper und ohne äußere Substitutionen. Jede äußere `$(…)`/`…`-Substitution steht im
+    Text als Marke und ihr Inhalt als Skript in `store[Marke]`; `$((…))` wird eine Marke ohne Skript (plus Marken der
+    Substitutionen darin); `<<WORT` wird `<<` und eine Marke, hinter der `store` den `Heredoc` trägt. Heredocs und
+    Substitutionen zählen nur außerhalb einfacher Quotes; in doppelten Quotes nur Substitutionen (und Heredocs
+    darin). Escapte Zeichen (\\`, \\$) sind wörtlich. `anfang="H"`: `text` ist ein Heredoc-Körper, in dem nur
+    Substitutionen und Backslashes zählen.
     """
-    aus, heredocs = [], []
-    stapel = ["T"]           # T oben, S '…', D "…", C $(…), P ( in C, B `…`
+    aus = []
+    stapel = [anfang]        # T oben, S '…', D "…", C $(…), P ( in C, B `…`, H Heredoc-Körper
     starts = []              # Startindex in aus je C/B
-    offen = []               # wartende Heredoc-Enden
-    zeilenstart = 0
+    offen = []               # wartende Heredocs: (Ende, Index im store, mit <<-, gequotet)
     i, n = 0, len(text)
 
     def schliessen():
         """Schließt C/B. Die äußerste Substitution wird zur Marke (True); verschachtelte bleiben Text (False)."""
-        nonlocal zeilenstart
         start = starts.pop()
         stapel.pop()
         if any(k in ("C", "B") for k in stapel):
@@ -220,7 +226,6 @@ def zerlege_roh(text, store):
         del aus[start - 1:]                     # samt öffnendem $( bzw. Backtick
         store.append([inhalt])
         aus.append(marke(len(store) - 1))
-        zeilenstart = min(zeilenstart, len(aus))
         return True
 
     while i < n:
@@ -233,7 +238,7 @@ def zerlege_roh(text, store):
                 stapel.pop()
             continue
         if c == "\\" and i + 1 < n:
-            if art == "D" and text[i + 1] in "$`":
+            if art in ("D", "H") and text[i + 1] in "$`":
                 aus.append(text[i + 1])     # in "…" entfernt bash den Backslash vor $ und ` (wie vor
             else:                           # " und \, das shlex schon kann): das Kind-Skript von
                 aus.append(text[i:i + 2])   # bash -c "…" enthält dann das $ bzw. ` wirklich
@@ -242,7 +247,7 @@ def zerlege_roh(text, store):
         if text.startswith("$((", i):
             ende = arithmetik_ende(text, i + 3)
             if ende is not None:
-                innen, _ = zerlege_roh(text[i + 3:ende], store)
+                innen = zerlege_roh(text[i + 3:ende], store)
                 store.append([])
                 aus.append(marke(len(store) - 1) + "".join(m.group(0) for m in MARKE.finditer(innen)))
                 i = ende + 2
@@ -267,8 +272,8 @@ def zerlege_roh(text, store):
             aus.append(c)
             i += 1
             continue
-        if art == "D":
-            if c == '"':
+        if art in ("D", "H"):
+            if art == "D" and c == '"':
                 stapel.pop()
             aus.append(c)
             i += 1
@@ -278,7 +283,7 @@ def zerlege_roh(text, store):
             inhalt, i = ansi_c(text, i)
             aus.append("'" + inhalt.replace("'", "'\\''") + "'")
             continue
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+        if c == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
             j = text.find("\n", i)                # Kommentar bis Zeilenende weglassen
             i = n if j == -1 else j
             continue
@@ -297,34 +302,37 @@ def zerlege_roh(text, store):
         elif text.startswith("<<", i) and not text.startswith("<<<", i):
             m = HEREDOC.match(text, i)
             if m:
-                offen.append(m.group(3))
-                aus.append(m.group(0))
+                store.append(None)              # füllt sich, sobald der Körper gelesen ist
+                offen.append((m.group(3), len(store) - 1, m.group(0).startswith("<<-"),
+                              bool(m.group(1) or m.group(2))))
+                aus.append("<<" + marke(len(store) - 1))
                 i = m.end()
                 continue
         elif c == "\n" and offen:
-            kopf = "".join(aus[zeilenstart:])
             aus.append("\n")
             i += 1
-            for ende in offen:
+            for ende, index, mit_strich, gequotet in offen:
                 koerper = []
                 while i < n:
                     j = text.find("\n", i)
                     zeile = text[i:] if j == -1 else text[i:j]
                     i = n if j == -1 else j + 1
-                    if zeile.strip() == ende:
+                    if (zeile.lstrip("\t") if mit_strich else zeile) == ende:
                         break
                     koerper.append(zeile)
-                heredocs.append((kopf, "\n".join(koerper)))
+                inhalt = "\n".join(koerper)
+                if gequotet:
+                    store[index] = Heredoc(inhalt, "")
+                else:                           # bash wertet $(…) und Backticks im Körper aus
+                    verarbeitet = zerlege_roh(inhalt, store, "H")
+                    store[index] = Heredoc(verarbeitet, verarbeitet)
             offen = []
-            zeilenstart = len(aus)
             continue
         aus.append(c)
         i += 1
-        if c == "\n":
-            zeilenstart = len(aus)
     if any(k in ("C", "P", "B") for k in stapel):
         raise ValueError("$(…), ( oder ` nicht geschlossen")
-    return "".join(aus), heredocs
+    return "".join(aus)
 
 
 OPERATOREN = ["<<<", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
@@ -363,26 +371,59 @@ def tokens(text):
     return aus
 
 
+ARRAY_ZUWEISUNG = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=$")
+
+
+def case_kopf(woerter):
+    """True, wenn `woerter` ein `case WORT` (nach Schlüsselwörtern wie `then`) ist, hinter dem `in` folgt."""
+    k = 0
+    while k < len(woerter) and woerter[k] in RESERVIERT:
+        k += 1
+    return len(woerter) - k == 2 and woerter[k] == "case"
+
+
 def einfache_befehle(toks):
-    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor), ('(',), (')',)."""
+    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor), ('(',), (')',).
+
+    Die Muster eines `case` (`a|b)`) sind weder Befehle noch Subshell-Klammern; eine Array-Zuweisung
+    `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell.
+    """
     ereignisse = []
     woerter, here, ziele = [], [], []
     letzter = ""                                   # Trenner vor dem Befehl, der gerade gesammelt wird
+    cases = []                                     # je offenes case: "muster" oder "rumpf"
     i = 0
 
     def abschliessen():
         nonlocal woerter, here, ziele
-        for j, w in enumerate(woerter):            # Kommentar abschneiden
-            if w.startswith("#"):
-                woerter = woerter[:j]
-                break
         if woerter or here:
             ereignisse.append(("cmd", woerter, here, ziele, letzter))
         woerter, here, ziele = [], [], []
 
     while i < len(toks):
         t = toks[i]
-        if t in ("(", ")"):
+        if cases and cases[-1] == "muster":
+            if t == ")":
+                cases[-1] = "rumpf"
+            elif t == "esac":
+                cases.pop()
+        elif cases and t == ";;":
+            abschliessen()
+            letzter = t
+            cases[-1] = "muster"
+        elif cases and t == "esac" and not woerter:
+            cases.pop()
+        elif t == "in" and case_kopf(woerter):
+            abschliessen()
+            cases.append("muster")
+        elif t == "(" and woerter and ARRAY_ZUWEISUNG.match(woerter[-1]):
+            j = i + 1                              # Array-Zuweisung: bis zur schließenden Klammer ein Wort
+            while j < len(toks) and toks[j] != ")":
+                j += 1
+            innen = "".join(toks[i + 1:j])
+            woerter[-1] += MARKE_AUF + MARKE_ZU + "".join(m.group(0) for m in MARKE.finditer(innen))
+            i = j
+        elif t in ("(", ")"):
             abschliessen()
             ereignisse.append((t,))
         elif t in TRENNER:
@@ -491,16 +532,21 @@ class _Lauf:
             raise Blockiert("NS-HOOK", (
                 f"Befehl zu tief verschachtelt (mehr als {MAX_TIEFE} Ebenen bash -c, eval oder $(…)) "
                 f"({ctx.cwd or 'unbekanntes Verzeichnis'}). Stattdessen: in einfachere Einzelaufrufe aufteilen."))
-        ohne_koerper, koerper = zerlege_roh(text, self.store)
+        ohne_koerper = zerlege_roh(text, self.store)
         start = ctx.kopie()
-        for kopf, inhalt in koerper:
-            self.heredoc(kopf, inhalt, start.kopie(), tiefe)
         ereignisse = []
         for e in einfache_befehle(tokens(ohne_koerper)):
             ereignisse.append(e + kommando_kern(e[1]) if e[0] == "cmd" else e)
         befehle = [e for e in ereignisse if e[0] == "cmd"]
         mehrere = len(befehle) >= 2
         erster = next((nr for nr, e in enumerate(befehle) if e[7]), None)
+        zu_shell = []                               # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
+        for nr, e in enumerate(befehle):
+            j, flag = nr + 1, False
+            while j < len(befehle) and befehle[j][4] in ("|", "|&") and not flag:
+                flag = bool(befehle[j][6]) and befehle[j][6][0] in SHELLS
+                j += 1
+            zu_shell.append(flag)
         stapel = []
         nr = -1
         for e in ereignisse:
@@ -516,28 +562,33 @@ class _Lauf:
                 if nr == 0 and not trenner:
                     trenner = vor
                 self.befehl(woerter, here, ziele, trenner, zuw, kern, echt,
-                            nr == erster, mehrere, ctx, tiefe)
+                            nr == erster, mehrere, zu_shell[nr], ctx, tiefe)
         self.kinder([ohne_koerper], start, tiefe, vor)      # Substitutionen außerhalb von Befehlswörtern
 
-    def kinder(self, texte, ctx, tiefe, trenner):
-        """Analysiert die Substitutionen, deren Marken in `texte` stehen (je Marke einmal)."""
+    def kinder(self, texte, ctx, tiefe, trenner, shell=False):
+        """Analysiert die Substitutionen und Heredocs, deren Marken in `texte` stehen (je Marke einmal).
+
+        `shell`: Der Befehl, dem die Heredocs gehören, ist eine Shell oder speist eine; dann läuft ihr Körper als
+        Skript. Sonst zählen nur die Substitutionen im Körper (bei ungequotetem Trennwort).
+        """
         for text in texte:
             for m in MARKE.finditer(text):
                 index = int(m.group(1))
-                if index in self.erledigt or index >= len(self.store):
+                if index in self.erledigt or index >= len(self.store) or self.store[index] is None:
                     continue
                 self.erledigt.add(index)
-                for skript in self.store[index]:
+                eintrag = self.store[index]
+                if isinstance(eintrag, Heredoc):
+                    self.kinder([eintrag.marken], ctx, tiefe, trenner)
+                    if shell:
+                        self.analysiere(eintrag.skript, ctx.kopie(), tiefe + 1, trenner)
+                    continue
+                for skript in eintrag:
                     self.analysiere(skript, ctx.kopie(), tiefe + 1, trenner)
 
-    def heredoc(self, kopf, inhalt, ctx, tiefe):
-        """Heredoc-Körper, die eine Shell ausführt, als eigenes Skript prüfen."""
-        woerter = {os.path.basename(w) for w in re.split(r"[\s;|&()<>'\"$`]+", kopf) if w}
-        if woerter & SHELLS:
-            self.analysiere(inhalt, ctx, tiefe + 1)
-
-    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, ctx, tiefe):
-        self.kinder(woerter + here + ziele, ctx, tiefe, trenner)
+    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
+        shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
+        self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
         if ctx.alt is not None and not ctx.alt_aktiv:
             if kern and kern[0] in ("exit", "return") and trenner == "||" and ctx.nach_cd:
                 ctx.alt = None                      # cd … || exit: scheitert das cd, endet das Skript
