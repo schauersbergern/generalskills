@@ -27,7 +27,7 @@ from hookbasis import Blockiert
 MAX_TIEFE = 5
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 RESERVIERT = {"{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!"}
-ZUWEISUNG = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
+ZUWEISUNG = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+?)=(.*)$", re.S)
 KURZOPT = re.compile(r"^-[a-zA-Z]+$")
 # Wörter, vor denen das eigentliche Kommando steht, mit ihren Optionen, die ein Argument nehmen.
 WRAPPER = {
@@ -447,6 +447,11 @@ def einfache_befehle(toks):
     return ereignisse
 
 
+def zuweisungswert(m):
+    """Wert einer `NAME=wert`-Zuweisung; bei `NAME+=wert` ist der Gesamtwert unbestimmt."""
+    return MARKE_AUF + MARKE_ZU if m.group(2) else m.group(3)
+
+
 def kommando_kern(woerter):
     """Entfernt Zuweisungen, Schlüsselwörter und Wrapper.
 
@@ -460,7 +465,7 @@ def kommando_kern(woerter):
         w = woerter[i]
         m = ZUWEISUNG.match(w)
         if m:
-            zuw[m.group(1)] = m.group(2)
+            zuw[m.group(1)] = zuweisungswert(m)
             i += 1
             continue
         if w in RESERVIERT:
@@ -614,7 +619,7 @@ class _Lauf:
             for a in args_roh:
                 m = ZUWEISUNG.match(a)
                 if m:
-                    setze_var(ctx, m.group(1), m.group(2))
+                    setze_var(ctx, m.group(1), zuweisungswert(m))
         elif name in ("cd", "pushd"):
             self.wechsle_verzeichnis(args_roh, trenner, ctx)
         elif name == "popd":

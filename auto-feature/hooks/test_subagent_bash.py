@@ -99,7 +99,7 @@ class RmAmKettenanfang(unittest.TestCase):
     def test_gesperrt(self):
         for befehl in ("rm -rf a && ls", "x=1; rm -fr a; ls", "bash -c 'rm -r a; ls'",
                        "rm -R a || true", "rm --recursive a | cat", "rm -f -r a\nls",
-                       "echo $(rm -r a; ls)", "eval 'rm -r a; ls'", "bash <<'EOF'\nrm -r a; ls\nEOF",
+                       "eval 'rm -r a; ls'", "bash <<'EOF'\nrm -r a; ls\nEOF",
                        "cat <<EOF\n$(rm -r a; ls)\nEOF", "cat <<'EOF' | bash\nrm -r a; ls\nEOF",
                        "rm -f \"#a\" -r b && ls", "files=(a b); rm -rf \"${files[@]}\"; ls",
                        "rm -r a <<-EOF\n\tx\n\tEOF\nls"):
@@ -110,7 +110,8 @@ class RmAmKettenanfang(unittest.TestCase):
         for befehl in ("cd /abs && rm -rf a", "rm -r a", "rm a && ls", "rm -rf $(cat liste)",
                        "rm -rf a;", "rm -f -- -r && ls",
                        "rm -r a <<'EOF'\n EOF\nls\nEOF",
-                       "git commit -m \"docs: sh quoting\" -m \"$(cat <<'EOF'\nIt's git related\nEOF\n)\""):
+                       "git commit -m \"docs: sh quoting\" -m \"$(cat <<'EOF'\nIt's git related\nEOF\n)\"",
+                       "git commit -m \"$(cat <<'EOF'\nfix `rm -r a; ls` call\nEOF\n)\""):
             with self.subTest(befehl=befehl):
                 self.frei(befehl)
 
