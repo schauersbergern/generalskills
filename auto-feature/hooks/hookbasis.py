@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
+import time
 
 
 class Blockiert(Exception):
@@ -50,3 +53,157 @@ def start_verzeichnis(eingabe: dict) -> str:
     """Wirksames Startverzeichnis des Befehls: `cwd` der Eingabe als absoluter `realpath`, sonst das des Hooks."""
     cwd = eingabe.get("cwd")
     return os.path.realpath(cwd) if cwd is not None else os.getcwd()
+
+
+# ---- Temp-Wurzeln und Repo-Art (Spec § 4.2, § 9 W5/W7, § 10) ----------------------------------------------------
+
+FESTE_TEMP_WURZELN = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+
+
+def _realpaths(pfade) -> list:
+    """Die Pfade als `realpath` (`unter` vergleicht ebenfalls nur `realpath`s, also zählt die Rohform nicht).
+    Die Wurzel `/` trifft nur sich selbst: `unter` verlangt `<wurzel>/` als Anfang, `//` kommt nie vor."""
+    aus = []
+    for pfad in pfade:
+        p = os.path.realpath(pfad)
+        if p not in aus:
+            aus.append(p)
+    return aus
+
+
+def temp_wurzeln(eingabe: dict) -> list:
+    """Temp-Wurzeln: die festen, `$TMPDIR` des Hooks und `scratchpad_dir` der Eingabe, als `realpath`
+    (`/var/folders` und `/private/var/folders` ergeben dieselbe Wurzel).
+
+    `$TMPDIR` und `scratchpad_dir` zählen nur, wenn sie nicht leer und absolut sind: `realpath("")` oder
+    `realpath(".")` wäre das Arbeitsverzeichnis und machte jedes Repo darunter zum Wegwerf-Repo.
+    """
+    kandidaten = list(FESTE_TEMP_WURZELN)
+    for roh in (os.environ.get("TMPDIR"), eingabe.get("scratchpad_dir")):
+        if isinstance(roh, str) and os.path.isabs(roh):
+            kandidaten.append(roh)
+    return _realpaths(kandidaten)
+
+
+def echt_wurzeln() -> list:
+    """Testnaht `NS_HOOK_ECHT` (mit `:` getrennte Pfade; leere Elemente fallen weg): Repos darunter gelten als echt."""
+    roh = os.environ.get("NS_HOOK_ECHT") or ""
+    return _realpaths([p for p in roh.split(":") if p])
+
+
+def unter(pfad: str, wurzeln: list) -> bool:
+    """`realpath(pfad)` liegt in oder unter einer der Wurzeln (die Wurzeln stehen schon als `realpath` da)."""
+    p = os.path.realpath(pfad)
+    return any(p == w or p.startswith(w + os.sep) for w in wurzeln)
+
+
+GIT_SICHER = ["-c", "core.fsmonitor=false", "--no-optional-locks"]
+# Von der Umgebung des Hooks geerbt würden diese Variablen das Repo des Agenten verbergen oder verfälschen.
+GIT_GEERBT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES")
+FILTER_EINTRAG = re.compile(r"^filter\.(.+)\.(clean|smudge|process|required)$", re.I)
+
+
+def _vorspann(args: list) -> list:
+    """Die führenden globalen Optionen (`--git-dir=…`, `--work-tree=…`) vor dem Unterbefehl."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 1
+    return args[:i]
+
+
+class GitLaeufer:
+    """Startet git für den Hook: gehärtet, mit Zeitgrenze (`min(5 s, Restbudget)`, Budget je Hook-Lauf)."""
+
+    def __init__(self, budget_s: float = 7.0):
+        self._ende = time.monotonic() + budget_s
+
+    def git(self, args: list, cwd: str, env_extra: dict = None) -> subprocess.CompletedProcess:
+        """`git -c core.fsmonitor=false --no-optional-locks <Filter aus> <args>` in `cwd`.
+
+        `env_extra` (nur `GIT_DIR`/`GIT_WORK_TREE` aus dem Befehl des Agenten) kommt zur bereinigten Umgebung.
+        Timeout und erschöpftes Budget sperren mit `NS-HOOK` (kein Zustand, nicht durchlassen).
+        """
+        env = {k: v for k, v in os.environ.items() if k not in GIT_GEERBT}
+        env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0")
+        env.update(env_extra or {})
+        filter_opts = self._filter_optionen(args, cwd, env)
+        return self._lauf([*GIT_SICHER, *filter_opts, *args], cwd, env)
+
+    def _lauf(self, argv: list, cwd: str, env: dict) -> subprocess.CompletedProcess:
+        rest = min(5.0, self._ende - time.monotonic())
+        if rest <= 0:
+            raise hook_fehler("git: Zeitbudget des Hooks erschöpft")
+        try:
+            return subprocess.run(["git", *argv], cwd=cwd, env=env, capture_output=True, encoding="utf-8",
+                                  errors="replace", stdin=subprocess.DEVNULL, timeout=rest)
+        except subprocess.TimeoutExpired:
+            raise hook_fehler("git nicht rechtzeitig fertig") from None
+        except OSError as fehler:
+            raise hook_fehler(f"git nicht startbar: {type(fehler).__name__}") from fehler
+
+    def _filter_optionen(self, args: list, cwd: str, env: dict) -> list:
+        """`-c`-Optionen, die alle Filter-Treiber des Repos (z. B. LFS) ohne Kommando laufen lassen (`bash-guard.py:916`)."""
+        lauf = self._lauf([*GIT_SICHER, *_vorspann(args), "config", "-z", "--get-regexp", r"^filter\."], cwd, env)
+        namen = set()                               # ohne Treffer (oder kein Repo) ist die Ausgabe leer
+        for eintrag in lauf.stdout.split("\0"):
+            m = FILTER_EINTRAG.match(eintrag.split("\n", 1)[0])
+            if m:
+                namen.add(m.group(1))
+        opts = []
+        for n in sorted(namen):
+            opts += ["-c", f"filter.{n}.clean=", "-c", f"filter.{n}.process=", "-c", f"filter.{n}.required=false"]
+        return opts
+
+
+def _existierender_vorfahre(verz: str) -> str:
+    while not os.path.isdir(verz):
+        eltern = os.path.dirname(verz)
+        if eltern == verz:
+            break
+        verz = eltern
+    return verz
+
+
+def _art_im_verzeichnis(ort: str, git_opts: list, env_extra: dict, wurzeln: list, laeufer: GitLaeufer) -> str:
+    lauf = laeufer.git([*git_opts, "rev-parse", "--path-format=absolute", "--git-common-dir"], ort, env_extra)
+    if lauf.returncode != 0:
+        if "not a git repository" in lauf.stderr:
+            return "kein"
+        zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
+        raise hook_fehler(f"git rev-parse in {ort}: {zeile}")
+    gemeinsam = lauf.stdout.strip()
+    if not gemeinsam:
+        raise hook_fehler(f"git rev-parse in {ort}: leere Ausgabe")
+    if unter(gemeinsam, echt_wurzeln()):
+        return "echt"
+    return "wegwerf" if unter(gemeinsam, wurzeln) else "echt"
+
+
+def _work_tree(git_opts: list, env_extra: dict):
+    for opt in git_opts:
+        if opt.startswith("--work-tree="):
+            return opt[len("--work-tree="):]
+    return env_extra.get("GIT_WORK_TREE") or None
+
+
+def repo_art(verz, git_opts: list, env_extra: dict, eingabe: dict, laeufer: GitLaeufer) -> str:
+    """Art des Repos, in dem ein git-Befehl in `verz` läuft: `echt`, `wegwerf`, `kein` oder `unbestimmt`.
+
+    `git_opts`: `--git-dir=<abs>`, `--work-tree=<abs>` aus dem Befehl; `env_extra`: `GIT_DIR`, `GIT_WORK_TREE`.
+    Ein nicht existierendes Verzeichnis wird über den nächsten existierenden Elternordner eingestuft; ohne Repo
+    gilt es unter einer Temp-Wurzel als Wegwerf-Repo (frisches `mktemp -d` ohne `git init`). Ein Work-Tree wird
+    getrennt eingestuft (Spec § 10): außerhalb der Temp-Wurzeln oder in einem echten Repo ist der Befehl echt.
+    """
+    if verz is None:
+        return "unbestimmt"
+    wurzeln = temp_wurzeln(eingabe)
+    existiert = os.path.isdir(verz)
+    art = _art_im_verzeichnis(verz if existiert else _existierender_vorfahre(verz), git_opts, env_extra,
+                              wurzeln, laeufer)
+    if art == "kein" and not existiert and unter(verz, wurzeln):
+        art = "wegwerf"
+    work_tree = _work_tree(git_opts, env_extra)
+    if work_tree is not None:
+        if not unter(work_tree, wurzeln) or repo_art(work_tree, [], {}, eingabe, laeufer) == "echt":
+            return "echt"
+    return art

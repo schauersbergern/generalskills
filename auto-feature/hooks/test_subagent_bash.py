@@ -7,10 +7,16 @@ jeder Test auch den Text auf stderr und nie den Exit-Code allein.
 """
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
 import unittest
 
-from hooktest_hilfe import starte
+from hooktest_hilfe import GIT, echtes_repo, git_roh, starte, wegwerf_repo
 
 NS_HOOK = "NS-HOOK: Prüfung fehlgeschlagen ("
 MODI = ("bash", "agent", "edit", "handback", "stop")
@@ -182,16 +188,13 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
 
     def test_mktemp_platzhalter_ist_der_ort(self):
         # Der Ort der Meldung ist das wirksame Verzeichnis; `cd "$d"` nach `d=$(mktemp …)` landet im Platzhalter
-        # `<TMPDIR oder /tmp>/mktemp.XXXXXX`. Mit Pfadvorlage, `-p` oder `--tmpdir` steht der Pfad nicht fest: Ein
-        # fälschlich bekannter Wegwerf-Ort ließe NS-GIT (Task 4) in einem echten Repo durch.
+        # `<TMPDIR oder /tmp>/mktemp.XXXXXX`. Dass `-p`, Pfadvorlage und `--tmpdir` keinen Platzhalter ergeben, prüft
+        # `NsGitMktemp` (dort entscheidet es über NS-GIT).
         for befehl, env, ort in (
                 ('d=$(mktemp -d) && cd "$d" && cd ""', {"TMPDIR": "/zz/tmpdir"}, "/zz/tmpdir/mktemp.XXXXXX"),
                 ('d=$(mktemp -d) && cd "$d" && cd ""', {"TMPDIR": None}, "/tmp/mktemp.XXXXXX"),
                 ('export d="$(mktemp -d -q -t pre)" && cd "$d" && cd ""', {"TMPDIR": "/zz/tmpdir"},
                  "/zz/tmpdir/mktemp.XXXXXX"),
-                ('d=$(mktemp -d -p /x) && cd "$d" && cd ""', {}, "unbekanntes Verzeichnis"),
-                ('d=$(mktemp -d /x/y.XXXX) && cd "$d" && cd ""', {}, "unbekanntes Verzeichnis"),
-                ('d=$(mktemp --tmpdir -d) && cd "$d" && cd ""', {}, "unbekanntes Verzeichnis"),
                 ('d=$(mktemp -t /x/y) && cd "$d" && cd ""', {}, "unbekanntes Verzeichnis"),
                 ('d=$(mktemp -d -t) && cd "$d" && cd ""', {}, "unbekanntes Verzeichnis"),
                 # Nur der Wert `$(mktemp …)` allein ist der Platzhalter, nicht jede Substitution oder ein Pfad davor.
@@ -215,6 +218,379 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
         namen = ("RANDOM", "PPID", "UID", "EUID", "OLDPWD", "PWD", "HOSTNAME", "SECONDS", "LINENO", "BASHPID",
                  "SHLVL", "HOME", "USER")
         self.frei("rm " + " ".join(f'"${n}"' for n in namen))
+
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+UNBEKANNT = "unbekanntes Verzeichnis"
+FREI_ENDE = "In einem Wegwerf-Repo unter `mktemp -d` sind diese Befehle erlaubt."
+
+
+def haupt_checkout():
+    """Haupt-Checkout des Repos dieser Testdatei (nur lesendes rev-parse)."""
+    lauf = subprocess.run([GIT, "-C", HIER, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                          capture_output=True, text=True, timeout=30)
+    return os.path.dirname(lauf.stdout.strip())
+
+
+class NsGitBasis(unittest.TestCase):
+    """Fixture: ein echtes (`NS_HOOK_ECHT`) und ein Wegwerf-Repo unter einem `tempfile.mkdtemp()`-Ordner, also unter
+    `/var/folders/…` (der Hook löst `/private/var/folders/…` auf)."""
+
+    def setUp(self):
+        self.basis = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.basis, True)
+        self.echt = echtes_repo(self.basis)
+        self.wegwerf = wegwerf_repo(self.basis)
+
+    def lauf(self, befehl, cwd="/", env=None, eingabe=None):
+        umgebung = {"NS_HOOK_ECHT": self.echt}
+        umgebung.update(env or {})
+        daten = {"tool_input": {"command": befehl}, "cwd": cwd}
+        daten.update(eingabe or {})
+        return starte("bash", daten, env=umgebung)
+
+    @staticmethod
+    def orte(pfad):
+        return {pfad, os.path.realpath(pfad)}
+
+    def gesperrt(self, befehl, cwd="/", ort=None, ersatz=None, **kw):
+        code, _out, err = self.lauf(befehl, cwd, **kw)
+        self.assertEqual(code, 2, f"{befehl}: {err}")
+        self.assertIn("NS-GIT: ", err, befehl)
+        self.assertIn(". Stattdessen: ", err, befehl)
+        self.assertIn(FREI_ENDE, err, befehl)
+        self.assertNotIn("NS-HOOK", err, befehl)
+        if ort is not None:
+            orte = {ort} if ort == UNBEKANNT else self.orte(ort)
+            self.assertTrue(any(f"({o})" in err for o in orte), f"{befehl}: Ort {ort} fehlt in {err}")
+        if ersatz is not None:
+            self.assertIn(ersatz, err, befehl)
+
+    def frei(self, befehl, cwd="/", **kw):
+        code, out, err = self.lauf(befehl, cwd, **kw)
+        self.assertEqual((code, out, err), (0, "", ""), befehl)
+
+
+class NsGitGesperrt(NsGitBasis):
+    """Die Sperrtabelle (Spec § 4.4) und die Formen, in denen ein Befehl ankommt: Eine Lücke in der Tabelle, eine falsche
+    Unterbefehl-Erkennung oder ein verlorenes Verzeichnis lässt den Befehl durch. Ein Parser-Absturz endet ebenfalls
+    mit Exit 2, darum prüft jeder Fall den Text."""
+
+    def test_befehle_gesperrt_mit_ersatz_und_ort(self):
+        datei = "git show HEAD:<pfad>"
+        branch = "Branch nicht wechseln"
+        for befehl, ersatz in (
+                ("git checkout -- a.txt", datei), ("git checkout main", branch), ("git switch main", branch),
+                ("git restore a.txt", datei), ("git stash", datei),
+                ("git reset --hard", "mit neuem Commit"), ("git rebase main", "mit neuem Commit"),
+                ("git push --dry-run", "nicht pushen"), ("git merge x", "nicht einspielen"),
+                ("git clean -fd", "nichts Unversioniertes"), ("git worktree add ../w", "Worktrees legt die Hauptsession"),
+                ("git branch -D x", "Branches verwaltet die Hauptsession"),
+                # Spec § 10: eine fehlende Datei stellt `git show <rev>:<pfad> > <pfad>` her, einen Commit `git revert`.
+                ("git checkout HEAD -- a.txt", "git revert")):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt, ersatz)
+
+    def test_formen_gesperrt(self):
+        e, w = self.echt, self.wegwerf
+        wt = os.path.join(self.basis, "wt")            # Worktree des echten Repos, selbst nicht in NS_HOOK_ECHT
+        git_roh(e, "worktree", "add", "-q", wt, "-b", "wt")
+        for befehl, cwd, ort in (
+                ("bash -c 'git stash'", e, e), ("true && git stash", e, e), ("true; git push", e, e),
+                ("env A=1 git reset --hard", e, e),
+                (f"cd {e} && git restore a.txt", "/", e),
+                (f"git -C {e} checkout -- a.txt", "/", e),
+                ("git -C $(pwd) stash", e, UNBEKANNT),
+                (f"git -C {wt} stash", "/", wt),
+                ("cd /nichtda/x; git stash", e, e),
+                ("mkdir -p x && cd x && git stash", e, os.path.join(os.path.realpath(e), "x")),
+                ('cd "$(pwd)" && git stash', e, UNBEKANNT),
+                (f"GIT_WORK_TREE={e} git --git-dir={w}/.git checkout -- a.txt", w, w)):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, cwd, ort)
+
+    def test_unterbefehl_hinter_globalen_optionen(self):
+        # Eine Option mit Argument (`-c x=y`, `--git-dir X`) darf nicht als Unterbefehl gelten.
+        e = self.echt
+        for befehl, cwd, ort in (("git -c user.name=x --no-pager stash", e, e),
+                                 (f"git --git-dir={e}/.git stash", "/", "/"),
+                                 (f"git --git-dir {e}/.git stash", "/", "/"),
+                                 (f"git -c core.x=y -C {e} stash", "/", e),
+                                 (f"git --namespace=x -C {e} stash", "/", e)):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, cwd, ort)
+
+    def test_globale_optionen_mit_eigenem_argument(self):
+        # Jede dieser Optionen nimmt ein Argument (getrennt oder mit `=`); sonst gälte `x` als Unterbefehl.
+        for opt in ("--namespace", "--config-env", "--super-prefix"):
+            for befehl in (f"git {opt} x stash", f"git {opt}=x stash"):
+                with self.subTest(befehl=befehl):
+                    self.gesperrt(befehl, self.echt, self.echt)
+        self.gesperrt("git --exec-path=x stash", self.echt, self.echt)
+
+    def test_git_dir_work_tree_und_export(self):
+        e, w = self.echt, self.wegwerf
+        for befehl, ort in (
+                (f"export GIT_DIR={e}/.git; git stash", w),
+                (f"GIT_DIR={e}/.git git stash", w),
+                (f"git --git-dir={w}/.git --work-tree={e} checkout -- a.txt", w),
+                (f"export GIT_WORK_TREE={e}; git --git-dir={w}/.git checkout -- a.txt", w),
+                ('export GIT_DIR="$(pwd)/.git"; git stash', w),
+                ('GIT_DIR="$(pwd)/.git" git stash', w), ("GIT_DIR=$nichtda/.git git stash", w),
+                (f"GIT_DIR={w}/.git; export GIT_DIR; GIT_DIR={e}/.git; export GIT_DIR; git stash", w),
+                (f"git --git-dir={w}/.git --work-tree {e} checkout -- a.txt", w),
+                # Ein Work-Tree außerhalb der Temp-Wurzeln gilt als echt, auch ohne Repo.
+                (f"git --git-dir={w}/.git --work-tree=/ stash", w),
+                # Leeres GIT_DIR ist nicht gesetzt: es gilt das Verzeichnis (hier das echte Repo).
+                # Relative Pfade gelten vom wirksamen Verzeichnis aus, nicht vom Verzeichnis des Hooks.
+                ("git --git-dir=../echt/.git stash", w)):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, w, ort)
+        self.gesperrt("GIT_DIR= git stash", e, e)
+        # Exporte gelten in Kindprozessen (bash -c, Subshell).
+        self.gesperrt(f"export GIT_DIR={e}/.git; bash -c 'git stash'", w, w)
+        self.gesperrt(f"export GIT_DIR={e}/.git; (git stash)", w, w)
+        # Ein absolutes -C bestimmt das Verzeichnis auch nach einem unbestimmten cd.
+        self.gesperrt(f'cd "$(pwd)" && git -C {e} stash', w, e)
+        self.frei(f'cd "$(pwd)" && git -C {w} stash', e)
+        for befehl in (f"export GIT_DIR={w}/.git; git stash",
+                       f"git --git-dir={w}/.git --work-tree={w} checkout -- a.txt",
+                       # Die Zuweisung vor dem Befehl geht dem früheren export vor.
+                       f"export GIT_DIR={e}/.git; GIT_DIR={w}/.git git stash"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, e)
+
+    def test_grenzfaelle_der_tabelle(self):
+        e = self.echt
+        for befehl in ("git restore --staged --worktree a.txt", "git restore -SW a.txt",
+                       "git restore --staged --work a.txt",           # Abkürzung von --worktree
+                       "git reset -q --soft -- a.txt", "git reset HEAD~1 -- a.txt", "git reset HEAD --",
+                       "git stash -u", "git stash push -m list",
+                       "git worktree remove ../w", "git worktree move a b", "git worktree prune",
+                       "git branch --delete x", "git branch --move a b", "git branch --force x", "git branch -fm a b",
+                       "git branch -d x", "git branch -M a b", "git branch -m a b", "git branch -f x",
+                       "git pull", "git cherry-pick x"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, e, e)
+        for befehl in ("git stash show -p", "git worktree list", "git branch -a", "git branch neu",
+                       "git reset -q HEAD -- a.txt", "git reset --quiet HEAD -- a.txt", "git restore -S a.txt",
+                       "git restore --staged .", "git restore --staged -- -W",
+                       # Buchstaben in langen Optionen (`--format`, `--merged`) sind keine Kurzoptionen.
+                       "git branch --format=%(refname)", "git branch --merged",
+                       # Nicht bestimmbare Wörter: ein Pfad aus $(…) bleibt ein Pfad, ein unbestimmter Unterbefehl
+                       # ist frei (Spec § 8); ein anderes Kommando mit dem Argument `stash` ist kein git.
+                       "git reset -- $(cat liste)", "git $(echo status)", "grep stash a.txt"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, e)
+
+    def test_freie_befehle_im_echten_repo(self):
+        for befehl in ("git add a.txt", "git commit -m x", "git commit -m \"$(cat <<'EOF'\nit's fine\nEOF\n)\"",
+                       "git status", "git diff", "git log", "git show HEAD", "git stash list",
+                       "git restore --staged a.txt", "git reset -- a.txt"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, self.echt)
+
+    def test_case_muster_ohne_klammer_ereignis(self):
+        # `a)` ist ein case-Muster, keine Klammer: Sonst endete die Subshell zu früh und das `cd /tmp` wirkte weiter.
+        self.gesperrt("(case x in a) cd /tmp;; esac; git status); git stash", self.echt, self.echt)
+
+    def test_heredoc_koerper_laeuft_im_verzeichnis_des_befehls(self):
+        w, e = self.wegwerf, self.echt
+        self.frei(f"cd {w} && cat <<EOF | bash\ngit stash\nEOF", e)
+        self.gesperrt(f"cd {e} && cat <<EOF | bash\ngit stash\nEOF", "/", e)
+
+    def test_stale_wert_nach_read(self):
+        # Nach `read d` gilt der Platzhalter von `d=$(mktemp -d)` nicht mehr.
+        self.gesperrt('d=$(mktemp -d) && read d && cd "$d" && git stash', self.echt, UNBEKANNT)
+
+    def test_unbestimmter_wert_vor_bash_c_und_standardwert(self):
+        # `X=$(…)` vor `bash -c` und `${d:-/tmp/x}` mit unbestimmtem `d` ergäben sonst einen Pfad unter /tmp.
+        self.gesperrt('X=$(pwd) bash -c \'cd "/tmp/$X" && git stash\'', self.echt, UNBEKANNT)
+        self.gesperrt('d=$(pwd); cd "${d:-/tmp/zz}" && git stash', self.echt, UNBEKANNT)
+
+    def test_alt_verzeichnis_bei_gescheitertem_cd(self):
+        e = self.echt
+        # Endet der Block hinter `||` mit exit, läuft der Rest nur nach einem gelungenen cd.
+        self.frei('d=$(mktemp -d) && cd "$d" || { echo fail; exit 1; }; git init -q && git stash', e)
+        # Im Block selbst und nach einem Block ohne exit gilt weiter das alte Verzeichnis.
+        self.gesperrt("cd /nichtda || { git stash; exit 1; }", e, e)
+        self.gesperrt("cd /nichtda || { echo x; }; git stash", e, e)
+        # Ein innerer Block ändert nichts daran, dass das äußere exit das Skript beendet.
+        self.frei('d=$(mktemp -d) && cd "$d" || { { echo a; }; exit 1; }; git stash', e)
+
+
+class NsGitWegwerf(NsGitBasis):
+    def test_wegwerf_frei(self):
+        # cwd ist das echte Repo: Nur `-C` bzw. der mktemp-Ort macht die Befehle frei. Die Temp-Wurzel `/var/folders`
+        # gilt unabhängig vom `TMPDIR` des Hooks (hier ein nicht existierender Ordner).
+        w = self.wegwerf
+        grund = ("checkout -- a.txt", "checkout main", "switch main", "restore a.txt", "stash", "reset --hard",
+                 "rebase main", "push --dry-run")
+        for befehl in [f"git -C {w} {g}" for g in grund] + [
+                'd=$(mktemp -d) && cd "$d" || exit 1; git init -q && git stash',
+                'export d=$(mktemp -d -q -t pre) && cd "$d" && git stash']:
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, self.echt, env={"TMPDIR": "/zz/nichtda"})
+
+    def test_mktemp_unter_gesetztem_tmpdir(self):
+        # `export TMPDIR=$PWD` legt mktemp -d im Repo an; der Platzhalter unter dem Hook-TMPDIR wäre falsch.
+        self.gesperrt('export TMPDIR=$PWD; d=$(mktemp -d) && cd "$d" && git stash', self.echt,
+                      os.path.join(os.path.realpath(self.echt), "mktemp.XXXXXX"))
+        self.gesperrt('TMPDIR=$(pwd); d=$(mktemp -d) && cd "$d" && git stash', self.echt, UNBEKANNT)
+        self.frei('export TMPDIR=/tmp; d=$(mktemp -d) && cd "$d" && git stash', self.echt)
+
+    def test_mktemp_ohne_tmpdir_nutzt_tmp(self):
+        self.frei('d=$(mktemp -d) && cd "$d" && git stash', self.echt, env={"TMPDIR": None})
+
+    def test_leere_echt_liste_ohne_wirkung(self):
+        # `"".split(":")` ergäbe `realpath("")` = Prozess-cwd; ein leeres Element darf nichts als echt markieren.
+        for wert in ("", f"{self.echt}:", f":{self.echt}::"):
+            with self.subTest(wert=wert):
+                code, out, err = starte("bash", {"tool_input": {"command": "git stash"}, "cwd": self.wegwerf},
+                                        env={"NS_HOOK_ECHT": wert}, cwd=self.wegwerf)
+                self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_wegwerf_unter_tmp(self):
+        # Die feste Wurzel /tmp (auf macOS ein Link nach /private/tmp), unabhängig vom TMPDIR des Hooks.
+        d = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, d, True)
+        self.frei(f"git -C {wegwerf_repo(d)} stash", self.echt, env={"TMPDIR": "/zz/nichtda"})
+
+    def test_kein_repo_frei(self):
+        plain = os.path.join(self.basis, "plain")
+        os.makedirs(plain)
+        for befehl, cwd in (("git stash", plain), (f"cd {self.basis}/neu && git stash", "/"),
+                            ("cd /nichtda/x && git stash", "/")):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, cwd)
+
+    def test_anderer_git_fehler_sperrt(self):
+        # Nur „not a git repository“ heißt „kein Repo“; ein kaputtes Repo darf nicht durchgehen.
+        kaputt = os.path.join(self.basis, "kaputt")
+        os.makedirs(kaputt)
+        git_roh(kaputt, "init", "-q")
+        with open(os.path.join(kaputt, ".git", "config"), "w", encoding="utf-8") as datei:
+            datei.write("das ist keine Konfiguration\n")
+        code, _out, err = self.lauf("git stash", kaputt)
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-HOOK: Prüfung fehlgeschlagen (", err)
+        self.assertNotIn("NS-GIT", err)
+
+    def test_dynamische_temp_wurzeln(self):
+        # Ein Wegwerf-Repo außerhalb der festen Wurzeln gilt nur über `$TMPDIR` oder `scratchpad_dir`, auch über einen
+        # Symlink dorthin (`realpath`); ein relativer Wert (cwd) darf keine Wurzel sein.
+        d = tempfile.mkdtemp(dir=HIER, prefix=".hooktest-")
+        self.addCleanup(shutil.rmtree, d, True)
+        w = wegwerf_repo(d)
+        link = os.path.join(self.basis, "link")
+        os.symlink(d, link)
+        self.gesperrt("git stash", w, w)
+        # Ein Nachbarordner mit gleichem Namensanfang liegt nicht unter der Wurzel.
+        d2 = d + "x"
+        self.addCleanup(shutil.rmtree, d2, True)
+        os.makedirs(d2)
+        w2 = wegwerf_repo(d2)
+        self.gesperrt("git stash", w2, w2, env={"TMPDIR": d})
+        # TMPDIR=/ ist keine brauchbare Wurzel (alles läge darunter).
+        self.gesperrt("git stash", w, w, env={"TMPDIR": "/"})
+        for env, eingabe in (({"TMPDIR": d}, None), ({"TMPDIR": link}, None),
+                             ({}, {"scratchpad_dir": d}), ({}, {"scratchpad_dir": link})):
+            with self.subTest(env=env, eingabe=eingabe):
+                self.frei("git stash", w, env=env, eingabe=eingabe)
+        for env, eingabe in (({"TMPDIR": "."}, None), ({}, {"scratchpad_dir": "."})):
+            with self.subTest(relativ=(env, eingabe)):
+                code, _out, err = starte("bash", {"tool_input": {"command": "git stash"}, "cwd": w, **(eingabe or {})},
+                                         env={"NS_HOOK_ECHT": self.echt, **env}, cwd=w)
+                self.assertEqual(code, 2, err)
+                self.assertIn("NS-GIT: ", err)
+
+
+class NsGitMktemp(NsGitBasis):
+    def test_mktemp_ohne_festen_pfad_ist_unbestimmt(self):
+        # Mit `-p`, Pfadvorlage oder `--tmpdir` steht der Ort nicht fest; ein Platzhalter dafür ließe `git stash` im
+        # echten Repo durch (cwd).
+        for befehl in ('d=$(mktemp -d -p /x) && cd "$d" && git stash',
+                       'd=$(mktemp -d /x/y.XXXX) && cd "$d" && git stash',
+                       'd=$(mktemp --tmpdir -d) && cd "$d" && git stash'):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, UNBEKANNT)
+
+
+class NsGitOhneNaht(unittest.TestCase):
+    """Ohne `NS_HOOK_ECHT`: das echte Repo dieser Testdatei (Haupt-Checkout) bleibt gesperrt. Eine zu weite Temp-Wurzel
+    (z. B. `realpath("")` = cwd bei leerem `TMPDIR`) schaltete NS-GIT im Echtbetrieb ab, und die Naht verdeckt das."""
+
+    def test_git_stash_gesperrt(self):
+        haupt = haupt_checkout()
+        for env, eingabe in (({}, {}), ({"TMPDIR": ""}, {"scratchpad_dir": ""})):
+            with self.subTest(env=env, eingabe=eingabe):
+                code, _out, err = starte("bash", {"tool_input": {"command": "git stash"}, "cwd": haupt, **eingabe},
+                                         env=env, cwd=haupt)
+                self.assertEqual(code, 2, err)
+                self.assertIn("NS-GIT: ", err)
+                self.assertIn(f"({os.path.realpath(haupt)})", err)
+
+
+class NsGitGehaertet(NsGitBasis):
+    """Der Hook startet git gehärtet (Spec § 9 W5) und sperrt, wenn git nicht rechtzeitig antwortet."""
+
+    def spion(self, inhalt):
+        verz = os.path.join(self.basis, "spion")
+        os.makedirs(verz)
+        skript = os.path.join(verz, "git")
+        with open(skript, "w", encoding="utf-8") as datei:
+            datei.write("#!/bin/sh\n" + inhalt)
+        os.chmod(skript, os.stat(skript).st_mode | stat.S_IXUSR)
+        return {"PATH": verz + os.pathsep + os.environ["PATH"]}
+
+    def test_aufruf_und_umgebung(self):
+        # Der Spion protokolliert Argumente und Umgebung und reicht an das echte git durch.
+        log = os.path.join(self.basis, "git.log")
+        env = self.spion(f'{{ echo "ARGS $*"; env | grep -E "^(GIT_|LC_ALL)"; echo END; }} >> "{log}"\n'
+                         f'exec {GIT} "$@"\n')
+        git_roh(self.echt, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+        for eintrag in ("nursmudge.smudge", "nurprocess.process", "nurrequired.required"):    # je Eintragsart ein Name
+            git_roh(self.echt, "config", f"filter.{eintrag}", "true")
+        unter = os.path.join(self.echt, "unter")
+        os.makedirs(unter)
+        # Geerbte git-Umgebung würde das Ergebnis verfälschen: GIT_DIR/GIT_CEILING_DIRECTORIES würden das echte
+        # Repo verbergen (Wegwerf bzw. „kein Repo“ → frei).
+        env.update(GIT_DIR=f"{self.wegwerf}/.git", GIT_WORK_TREE=self.wegwerf, GIT_INDEX_FILE="/nichtda/index",
+                   GIT_CEILING_DIRECTORIES=self.echt)
+        self.gesperrt("git stash", unter, unter, env=env)
+        with open(log, encoding="utf-8") as datei:
+            aufrufe = [b.strip().splitlines() for b in datei.read().split("END") if b.strip()]
+        self.assertGreaterEqual(len(aufrufe), 2)
+        for zeilen in aufrufe:
+            self.assertTrue(zeilen[0].startswith("ARGS -c core.fsmonitor=false --no-optional-locks"), zeilen[0])
+            self.assertIn("GIT_TERMINAL_PROMPT=0", zeilen, zeilen)
+            self.assertIn("LC_ALL=C", zeilen, zeilen)
+            for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"):
+                self.assertFalse(any(z.startswith(name + "=") for z in zeilen), zeilen)
+        letzter = aufrufe[-1][0]
+        self.assertTrue(letzter.endswith("rev-parse --path-format=absolute --git-common-dir"), letzter)
+        for name in ("lfs", "nursmudge", "nurprocess", "nurrequired"):
+            for opt in (f"filter.{name}.clean=", f"filter.{name}.process=", f"filter.{name}.required=false"):
+                self.assertIn(f"-c {opt}", letzter)
+
+    def test_timeout_sperrt_mit_ns_hook(self):
+        env = self.spion("exec sleep 60\n")
+        start = time.monotonic()
+        code, _out, err = self.lauf("git stash", self.echt, env=env)
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-HOOK: Prüfung fehlgeschlagen (git nicht rechtzeitig fertig)", err)
+        self.assertLess(time.monotonic() - start, 20)
+
+    def test_leere_ausgabe_sperrt_mit_ns_hook(self):
+        # git meldet Erfolg ohne Pfad: Das ist kein Repo-Befund.
+        code, _out, err = self.lauf("git stash", self.echt, env=self.spion("exit 0\n"))
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-HOOK: Prüfung fehlgeschlagen (git rev-parse in", err)
+
+    def test_git_nicht_startbar_sperrt_mit_ns_hook(self):
+        code, _out, err = self.lauf("git stash", self.echt, env={"PATH": "/nichtda"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-HOOK: Prüfung fehlgeschlagen (git nicht startbar", err)
 
 
 class NichtZerlegbar(unittest.TestCase):

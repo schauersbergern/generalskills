@@ -21,7 +21,7 @@ import os
 import re
 import shlex
 from collections import namedtuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from hookbasis import Blockiert
@@ -76,6 +76,7 @@ class Befehl:
     kette_erster: bool              # erster Befehl des Skripts, der keine reine Zuweisung ist
     kette_mehrere: bool             # das Skript hat mindestens zwei einfache Befehle
     env_zuw: dict                   # `NAME=wert` vor dem Kommando
+    exportiert: dict = field(default_factory=dict)   # vorher exportierte Variablen; None = Wert unbestimmbar
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -91,11 +92,14 @@ class Kontext:
         self.alt = None             # Verzeichnis vor einem `cd` auf ein nicht existierendes Ziel
         self.alt_aktiv = False      # zwischen diesem `cd` und dem aktuellen Befehl stand mehr als `&&`
         self.nach_cd = False        # der vorige Befehl war dieses `cd`
+        self.alt_tiefe = 0          # Klammertiefe in `cd … || { … }` (Befehle, die nur nach einem gescheiterten cd laufen)
+        self.exportiert = {}        # per `export` ausgeführte Variablen (für Kindprozesse); None = Wert unbestimmbar
 
     def kopie(self):
         k = Kontext(self.cwd, self.home, dict(self.env))
         k.vars = dict(self.vars)
         k.alt, k.alt_aktiv, k.nach_cd = self.alt, self.alt_aktiv, self.nach_cd
+        k.exportiert = dict(self.exportiert)
         return k
 
 
@@ -115,6 +119,9 @@ def expandiere(wort, ctx):
     def ersetze(m):
         name = m.group(1) or m.group(3)
         if name in ctx.vars:
+            if ctx.vars[name] is None:              # Wert nicht bestimmbar (auch kein Standardwert `${x:-…}`)
+                fehlt.append(name)
+                return ""
             return ctx.vars[name]
         if name == "PWD" and ctx.cwd:
             return ctx.cwd
@@ -128,7 +135,7 @@ def expandiere(wort, ctx):
         return ""
 
     wort = VAR.sub(ersetze, wort)
-    if fehlt or "$" in wort:
+    if fehlt or "$" in wort or MARKE_AUF in wort:       # Marke: der Wert war selbst unbestimmt (X=$(…) vor bash -c)
         return None
     return wort
 
@@ -566,10 +573,15 @@ def mktemp_ohne_vorlage(woerter):
 def setze_var(ctx, name, roh):
     wert = expandiere(roh, ctx)
     if wert is None:                                # nicht bestimmbar: einen alten Wert nicht weiterverwenden
-        ctx.vars.pop(name, None)
-        ctx.env.pop(name, None)
+        setze_unbestimmt(ctx, name)
         return
     ctx.vars[name] = wert
+
+
+def setze_unbestimmt(ctx, name):
+    """Der Wert von `name` steht nicht mehr fest; der Marker `None` gilt auch gegenüber `${name:-standard}`
+    und der Umgebung des Hooks."""
+    ctx.vars[name] = None
 
 
 class _Lauf:
@@ -652,7 +664,11 @@ class _Lauf:
     def setze(self, ctx, name, roh):
         """`setze_var`; `NAME=$(mktemp …)` ohne Pfadvorlage gibt `NAME` den Platzhalter (Spec § 9 W6)."""
         if self.ist_mktemp(roh):
-            ctx.vars[name] = os.path.join(ctx.env.get("TMPDIR") or "/tmp", "mktemp.XXXXXX")
+            tmp = ctx.vars["TMPDIR"] if "TMPDIR" in ctx.vars else ctx.env.get("TMPDIR")   # `export TMPDIR=…` davor
+            if tmp is None and "TMPDIR" in ctx.vars:
+                setze_unbestimmt(ctx, name)         # TMPDIR steht nicht fest, der Platzhalter auch nicht
+            else:
+                ctx.vars[name] = os.path.join(tmp or "/tmp", "mktemp.XXXXXX")
         else:
             setze_var(ctx, name, roh)
 
@@ -660,11 +676,21 @@ class _Lauf:
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
         self.gesetzt.update(zuw)
-        if ctx.alt is not None and not ctx.alt_aktiv:
-            if kern and kern[0] in ("exit", "return") and trenner == "||" and ctx.nach_cd:
-                ctx.alt = None                      # cd … || exit: scheitert das cd, endet das Skript
-            elif trenner != "&&":
-                ctx.alt_aktiv = True
+        if ctx.alt is not None:
+            eintritt = not ctx.alt_aktiv and trenner == "||" and ctx.nach_cd and woerter[:1] == ["{"]
+            if eintritt:
+                ctx.alt_aktiv = True                # `cd … || { … }`: der Block läuft am alten Ort
+            if eintritt or ctx.alt_tiefe:
+                ctx.alt_tiefe += next((i for i, w in enumerate(woerter) if w != "{"), len(woerter))
+                if kern and kern[0] in ("exit", "return") and ctx.alt_tiefe == 1:
+                    ctx.alt, ctx.alt_aktiv, ctx.alt_tiefe = None, False, 0   # der Block endet das Skript
+                elif woerter[:1] == ["}"]:
+                    ctx.alt_tiefe -= 1
+            elif not ctx.alt_aktiv:
+                if kern and kern[0] in ("exit", "return") and trenner == "||" and ctx.nach_cd:
+                    ctx.alt = None                  # cd … || exit: scheitert das cd, endet das Skript
+                elif trenner != "&&":
+                    ctx.alt_aktiv = True
         ctx.nach_cd = False
         if kern is None:
             if not echt:                            # reine Zuweisung gilt für den Rest
@@ -672,7 +698,10 @@ class _Lauf:
                     self.setze(ctx, k, v)
             return
         name, args_roh = kern[0], kern[1:]
-        self.gesetzt.update(setzende_namen(name, args_roh))
+        namen = setzende_namen(name, args_roh)
+        self.gesetzt.update(namen)
+        for n in namen:                             # ein früherer Wert gilt nicht mehr (`d=$(mktemp -d); read d`)
+            setze_unbestimmt(ctx, n)
         env_zuw = {}
         for k, v in zuw.items():                    # nur die Umgebung des Kindprozesses, nicht die Expansion
             wert = expandiere(v, ctx)               # seiner Argumente: X=a cmd "$X" sieht das alte X
@@ -680,13 +709,16 @@ class _Lauf:
         self.befehle.append(Befehl(
             name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
-            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw))
+            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert)))
 
         if name == "export":
             for a in args_roh:
                 m = ZUWEISUNG.match(a)
                 if m:
                     self.setze(ctx, m.group(1), zuweisungswert(m))
+                    ctx.exportiert[m.group(1)] = ctx.vars.get(m.group(1))
+                elif BEZEICHNER.fullmatch(a):       # `export NAME` exportiert den bisherigen Wert
+                    ctx.exportiert[a] = ctx.vars.get(a)
         elif name in ("cd", "pushd"):
             self.wechsle_verzeichnis(args_roh, trenner, ctx)
         elif name == "popd":
