@@ -78,6 +78,51 @@ class AgentGesperrt(unittest.TestCase):
         self.assertEqual(err, "")
 
 
+def bash(befehl, **kw):
+    return starte("bash", {"tool_input": {"command": befehl}, "cwd": "/"}, **kw)
+
+
+class RmAmKettenanfang(unittest.TestCase):
+    """`rm -r` als erster Befehl einer Kette (Spec § 4.5): die falsche Kettenposition sperrt übliche Befehle oder
+    lässt den gefährlichen durch. Ein Parser-Absturz endet ebenfalls mit Exit 2, darum prüft jeder Test den Text."""
+
+    def gesperrt(self, befehl):
+        code, _out, err = bash(befehl)
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-RM: rm -r als erster Befehl einer Kette", err)
+        self.assertNotIn("NS-HOOK", err)
+
+    def frei(self, befehl):
+        code, out, err = bash(befehl)
+        self.assertEqual((code, out, err), (0, "", ""), befehl)
+
+    def test_gesperrt(self):
+        for befehl in ("rm -rf a && ls", "x=1; rm -fr a; ls", "bash -c 'rm -r a; ls'",
+                       "rm -R a || true", "rm --recursive a | cat", "rm -f -r a\nls"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl)
+
+    def test_frei(self):
+        for befehl in ("cd /abs && rm -rf a", "rm -r a", "rm a && ls", "rm -rf $(cat liste)",
+                       "rm -rf a;", "rm -rf a\n", "rm -f -- -r && ls"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl)
+
+
+class NichtZerlegbar(unittest.TestCase):
+    """Ein Zerlegungsfehler darf git nicht still durchlassen und harmlose Befehle nicht sperren (TF1-D6)."""
+
+    def test_mit_regelwort_gesperrt(self):
+        code, _out, err = bash("git status 'x")
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-HOOK: Befehl nicht sicher zerlegbar (", err)
+        self.assertIn("'git'", err)
+
+    def test_ohne_regelwort_frei(self):
+        code, out, err = bash("echo 'x")
+        self.assertEqual((code, out, err), (0, "", ""))
+
+
 class KleinsteGueltigeEingabe(unittest.TestCase):
     """Positivkontrolle: Ohne sie bestünden die Sperr-Tests auch mit einem Hook, der alles blockt."""
 

@@ -9,9 +9,12 @@ sind noch Gerüst (Exit 0); ihre Fehlerbehandlung ohne Sperre (Spec § 9 W4) fol
 """
 from __future__ import annotations
 
+import os
+import re
 import sys
 
 import hookbasis
+import shellzerlegung
 from hookbasis import Blockiert, EingabeFehler
 
 TEXT_AGENT = (
@@ -29,8 +32,45 @@ def _stdin_text() -> str:
         raise EingabeFehler("ungültiges UTF-8") from fehler
 
 
+# Nicht zerlegbare Befehle blocken nur mit einem dieser Wörter (Spec E9); sonst gäbe es Reibung ohne Regel.
+REGELWORT = re.compile(r"\b(?:git|cd|pushd|rm)\b", re.I)
+
+
+def _ort(verz) -> str:
+    return verz or "unbekanntes Verzeichnis"
+
+
+def _rekursiv(args: list) -> bool:
+    """rm-Optionen vor `--`: `-r`, `-R`, `--recursive`, auch kombiniert (`-rf`, `-fr`)."""
+    for a in args:
+        if a == "--":
+            return False
+        if a == "--recursive" or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a)):
+            return True
+    return False
+
+
+def _pruefe_rm_kettenanfang(befehle: list) -> None:
+    """`rm -r` als erster Befehl einer Kette (Spec § 4.5): ein einzelnes `rm -r <pfad>` bleibt frei."""
+    for b in befehle:
+        if b.name == "rm" and b.kette_erster and b.kette_mehrere and _rekursiv(b.args_roh):
+            raise Blockiert("NS-RM", (
+                f"rm -r als erster Befehl einer Kette ({_ort(b.verz)}). Stattdessen: erst "
+                "`cd <absoluter Pfad> &&`, oder `rm -r` als eigenen Aufruf mit absolutem Pfad."))
+
+
 def _pruefe_bash(befehl: str, verz: str) -> int:
-    """Gerüst: Zerlegung und Regeln (`NS-RM`, `NS-CD`, `NS-GIT`) hängen hier an und werfen `Blockiert`."""
+    """Zerlegt den Befehl und wendet die Regeln an (`NS-CD`, `NS-GIT` hängen hier an); eine Regel wirft `Blockiert`."""
+    try:
+        befehle = shellzerlegung.zerlege(befehl, verz, dict(os.environ))
+    except shellzerlegung.NichtZerlegbar as grund:
+        wort = REGELWORT.search(befehl)
+        if wort is None:
+            return 0
+        raise Blockiert("NS-HOOK", (
+            f"Befehl nicht sicher zerlegbar ({grund}) und enthält {wort.group(0)!r} ({_ort(verz)}). "
+            "Stattdessen: in einfachere Einzelbefehle aufteilen, Anführungszeichen schließen."))
+    _pruefe_rm_kettenanfang(befehle)
     return 0
 
 
