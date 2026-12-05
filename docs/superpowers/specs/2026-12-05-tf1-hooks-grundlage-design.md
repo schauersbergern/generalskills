@@ -266,3 +266,10 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 
 - § 4.2: Existiert das Verzeichnis nicht und liegt es unter keiner Temp-Wurzel, wird der nächste existierende Elternordner eingestuft (sonst ginge `mkdir -p x && cd x && git stash` im echten Repo durch).
 - § 8 ergänzt: `git -c core.worktree=<echt> --git-dir=<wegwerf>/.git …` und `env -C <echt> git …` sind nicht erkannt.
+
+## 12. Nachtrag aus Plan-Review R2
+
+- § 4.2/§ 11 ersetzt: Ein nicht existierendes Verzeichnis wird immer über den nächsten existierenden Elternordner eingestuft (in einem Repo dessen Art, ohne Repo Wegwerf unter einer Temp-Wurzel, sonst „kein Repo“). Grund: Worktrees im Scratchpad liegen unter einer Temp-Wurzel.
+- § 4.3: `$(…)` außerhalb von Anführungszeichen ist ein unbestimmtes Wort des äußeren Befehls (der Befehl zerfällt nicht); NS-GIT sperrt bei unbestimmtem Verzeichnis.
+- Ort in der NS-GIT-Meldung = wirksames Verzeichnis.
+- § 8 ergänzt: git in Skriptdateien (`bash probe.sh`), `… | bash`, `python -c`/`subprocess`.
