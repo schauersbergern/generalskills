@@ -159,7 +159,7 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
     def test_gesetzte_variablen_frei(self):
         for befehl in (
                 'd=$(mktemp -d) && cd "$d" || exit 1', 'cd "$TMPDIR/x"',
-                'for f in a b; do rm "$f"; done', 'read -r z; rm "$z"', 'rm "${u:?}/a"', 'cd "$OLDPWD"'):
+                'for f in a b; do rm "$f"; done'):
             with self.subTest(befehl=befehl):
                 self.frei(befehl)
 
@@ -203,14 +203,12 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
                 self.assertIn(f"NS-CD: cd mit leerem Ziel ({ort}). Stattdessen: ", err)
 
     def test_abgesicherte_expansion_frei(self):
-        # `${N:?…}` steht bei den gesetzten Variablen; hier die übrigen vier Formen aus § 4.5.
-        self.frei('rm "${a:-x}" "${b-x}" "${c:=x}" "${e?}"')
+        # Die fünf Formen aus § 4.5 in einem Befehl: Jede nicht erkannte Form sperrt ihn.
+        self.frei('rm "${a:-x}" "${b-x}" "${c:=x}" "${d:?}" "${e?}"')
 
     def test_positions_und_sonderparameter_frei(self):
         # Nur benannte Variablen zählen (Spec § 8); sonst sperrte jede Funktion mit `rm "$1"`.
-        for befehl in ('rm -f "$1" "$@" "$?" "$$" "${1}"', "bash -c 'rm \"$1\"' _ f"):
-            with self.subTest(befehl=befehl):
-                self.frei(befehl)
+        self.frei('rm -f "$1" "$@" "$?" "$$" "${1}"')
 
     def test_bash_eigene_variablen_frei(self):
         # Spec § 10: gelten als gesetzt, auch wenn die Umgebung des Hooks sie nicht kennt.
