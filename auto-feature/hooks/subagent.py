@@ -40,6 +40,40 @@ def _ort(verz) -> str:
     return verz or "unbekanntes Verzeichnis"
 
 
+ERSATZ_WERT = "Wert direkt einsetzen, den Pfad wörtlich (Variablen gelten nur im selben Bash-Aufruf)"
+# `$NAME`, `${NAME}`, `${NAME:-…}` usw.; Positions- und Sonderparameter (`$1`, `$@`, `$?`) zählen nicht (Spec § 8).
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+ABSICHERUNG = re.compile(r":?[-?]|:=")        # `${N:-x}`, `${N-x}`, `${N:=x}`, `${N:?x}`, `${N?x}` (Spec § 4.5)
+
+
+def _ungesetzte_variable(wort: str, gesetzt: set):
+    """Name der ersten Variablen in `wort`, die weder gesetzt noch abgesichert ist, sonst None."""
+    for m in VARIABLE.finditer(wort):
+        name = m.group(1) or m.group(3)
+        if name not in gesetzt and not (m.group(1) and ABSICHERUNG.match(m.group(2))):
+            return name
+    return None
+
+
+def _pruefe_variablen(befehle: list, gesetzt: set) -> None:
+    """`NS-CD`/`NS-RM` (Spec § 4.5): `cd`/`pushd` mit leerem Ziel, `cd`/`pushd`/`rm` mit ungesetzter Variable im Ziel.
+    Ein leeres oder ungesetztes Wort fällt weg: `cd` bleibt im Repo, `rm "$x/y"` trifft `/y`."""
+    for b in befehle:
+        if b.name in ("cd", "pushd"):
+            regel = "NS-CD"
+            if "" in b.args_roh:
+                raise Blockiert(regel, f"{b.name} mit leerem Ziel ({_ort(b.verz)}). Stattdessen: {ERSATZ_WERT}.")
+        elif b.name == "rm":
+            regel = "NS-RM"
+        else:
+            continue
+        for ziel in b.args_roh:
+            name = _ungesetzte_variable(ziel, gesetzt)
+            if name is not None:
+                raise Blockiert(regel, (
+                    f"{b.name} mit ungesetzter Variable ${name} ({_ort(b.verz)}). Stattdessen: {ERSATZ_WERT}."))
+
+
 def _rekursiv(args: list) -> bool:
     """rm-Optionen vor `--`: `-r`, `-R`, `--recursive`, auch kombiniert (`-rf`, `-fr`)."""
     for a in args:
@@ -63,6 +97,7 @@ def _pruefe_bash(befehl: str, verz: str) -> int:
     """Zerlegt den Befehl und wendet die Regeln an (`NS-CD`, `NS-GIT` hängen hier an); eine Regel wirft `Blockiert`."""
     try:
         befehle = shellzerlegung.zerlege(befehl, verz, dict(os.environ))
+        gesetzt = shellzerlegung.gesetzte_variablen(befehl) | set(os.environ)
     except shellzerlegung.NichtZerlegbar as grund:
         wort = REGELWORT.search(befehl)
         if wort is None:
@@ -70,6 +105,7 @@ def _pruefe_bash(befehl: str, verz: str) -> int:
         raise Blockiert("NS-HOOK", (
             f"Befehl nicht sicher zerlegbar ({grund}) und enthält {wort.group(0)!r} ({_ort(verz)}). "
             "Stattdessen: in einfachere Einzelbefehle aufteilen, Anführungszeichen schließen."))
+    _pruefe_variablen(befehle, gesetzt)
     _pruefe_rm_kettenanfang(befehle)
     return 0
 

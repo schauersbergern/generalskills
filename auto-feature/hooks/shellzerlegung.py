@@ -10,6 +10,8 @@ Subshell-Kontext. Weggelassen sind die SQL-, DB-, `rm`-Ziel- und git-Teile. Geä
   (eigener Kettenanfang, zählt nicht zur äußeren Kette), mit dem Verzeichnis des Befehls, in dem sie steht.
 - `<(…)`/`>(…)` ist eine Subshell, kein Umleitungsziel.
 - Je Befehl: `kette_erster`, `kette_mehrere` und `alt_verz` (Spec § 10, R2-W2).
+- `gesetzte_variablen` liefert die Namen, die irgendwo im Aufruf gesetzt werden (Spec § 4.5); `NAME=$(mktemp …)` ohne
+  Pfadvorlage setzt `NAME` auf einen Platzhalter unter `$TMPDIR` oder `/tmp` (Spec § 9 W6, § 10).
 
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 """
@@ -44,6 +46,13 @@ WRAPPER = {
     "env": {"-u", "-C", "-S", "-P"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
 }
+
+# Bash-eigene Variablen: gelten immer als gesetzt (Spec § 10).
+BASH_EIGENE = frozenset({"RANDOM", "PPID", "UID", "EUID", "OLDPWD", "PWD", "HOSTNAME", "SECONDS", "LINENO", "BASHPID",
+                         "SHLVL", "HOME", "USER"})
+DEKLARIERER = {"export", "local", "declare", "typeset", "readonly"}
+BEZEICHNER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+MKTEMP_PRAEFIX = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
 
 # Marke einer Substitution im Text: private Zeichen, die in keinem Befehl vorkommen und für shlex gewöhnliche
 # Wortzeichen sind. Die Zahl indiziert die Liste der Skripte, die die Substitution ausführt.
@@ -512,6 +521,46 @@ def shell_skript(args):
     return None
 
 
+# ---- Gesetzte Variablen ---------------------------------------------------------------------------
+
+def setzende_namen(name, args):
+    """Namen, die das Kommando `name` ohne vorangestelltes `NAME=wert` setzt (Spec § 4.5): Zuweisungen nach
+    `export`/`local`/`declare`/`typeset`/`readonly`, Schleifenvariable, `read`, `mapfile`/`readarray`, `printf -v`,
+    `getopts`. Bei `read`/`mapfile` zählt jedes Wort, das ein Name sein kann, auch ein Optionsargument (`-p text`): Das
+    macht höchstens mehr Namen „gesetzt“. Ohne Namen setzen `read` und `mapfile` `REPLY` bzw. `MAPFILE`, `getopts`
+    immer `OPTARG` und `OPTIND`."""
+    if name in DEKLARIERER:
+        return {m.group(1) for m in map(ZUWEISUNG.match, args) if m}
+    namen = []
+    if name in ("for", "select"):
+        namen = args[:1]
+    elif name in ("read", "mapfile", "readarray"):
+        namen = list(args)
+        if not any(map(BEZEICHNER.fullmatch, namen)):
+            namen = ["REPLY" if name == "read" else "MAPFILE"]
+    elif name == "printf" and len(args) >= 2 and args[0] == "-v":
+        namen = args[1:2]
+    elif name == "getopts":
+        namen = ["OPTARG", "OPTIND"] + args[1:2]
+    return {n for n in namen if BEZEICHNER.fullmatch(n)}
+
+
+def mktemp_ohne_vorlage(woerter):
+    """`mktemp [-d] [-q] [-t präfix]` legt unter `$TMPDIR` oder `/tmp` an. Mit Pfadvorlage, `-p`, `--tmpdir` oder
+    anderen Optionen steht der Pfad nicht fest (Spec § 10)."""
+    if woerter[:1] != ["mktemp"]:
+        return False
+    i = 1
+    while i < len(woerter):
+        if woerter[i] in ("-d", "-q"):
+            i += 1
+        elif woerter[i] == "-t" and i + 1 < len(woerter) and MKTEMP_PRAEFIX.fullmatch(woerter[i + 1]):
+            i += 2
+        else:
+            return False
+    return True
+
+
 # ---- Analyse --------------------------------------------------------------------------------------
 
 def setze_var(ctx, name, roh):
@@ -530,6 +579,7 @@ class _Lauf:
         self.store = []             # Marke → Skripte der Substitution
         self.erledigt = set()       # bereits analysierte Marken
         self.befehle = []
+        self.gesetzt = set(BASH_EIGENE)     # Variablen, die irgendwo im Aufruf gesetzt werden
 
     def analysiere(self, text, ctx, tiefe, vor=""):
         """`vor`: Trenner vor dem Befehl, in dem dieses Skript steht (für `alt_verz` im ersten Befehl)."""
@@ -591,9 +641,25 @@ class _Lauf:
                 for skript in eintrag:
                     self.analysiere(skript, ctx.kopie(), tiefe + 1, trenner)
 
+    def ist_mktemp(self, roh):
+        """True, wenn der Wert genau `$(mktemp …)` ist und der Pfad nach `mktemp_ohne_vorlage` feststeht."""
+        m = MARKE.fullmatch(roh)
+        if not m:
+            return False
+        skripte = self.store[int(m.group(1))]       # `$((…))` hat keins, ein Heredoc zwei Einträge
+        return len(skripte) == 1 and mktemp_ohne_vorlage(tokens(skripte[0]))
+
+    def setze(self, ctx, name, roh):
+        """`setze_var`; `NAME=$(mktemp …)` ohne Pfadvorlage gibt `NAME` den Platzhalter (Spec § 9 W6)."""
+        if self.ist_mktemp(roh):
+            ctx.vars[name] = os.path.join(ctx.env.get("TMPDIR") or "/tmp", "mktemp.XXXXXX")
+        else:
+            setze_var(ctx, name, roh)
+
     def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
+        self.gesetzt.update(zuw)
         if ctx.alt is not None and not ctx.alt_aktiv:
             if kern and kern[0] in ("exit", "return") and trenner == "||" and ctx.nach_cd:
                 ctx.alt = None                      # cd … || exit: scheitert das cd, endet das Skript
@@ -603,9 +669,10 @@ class _Lauf:
         if kern is None:
             if not echt:                            # reine Zuweisung gilt für den Rest
                 for k, v in zuw.items():
-                    setze_var(ctx, k, v)
+                    self.setze(ctx, k, v)
             return
         name, args_roh = kern[0], kern[1:]
+        self.gesetzt.update(setzende_namen(name, args_roh))
         env_zuw = {}
         for k, v in zuw.items():                    # nur die Umgebung des Kindprozesses, nicht die Expansion
             wert = expandiere(v, ctx)               # seiner Argumente: X=a cmd "$X" sieht das alte X
@@ -619,7 +686,7 @@ class _Lauf:
             for a in args_roh:
                 m = ZUWEISUNG.match(a)
                 if m:
-                    setze_var(ctx, m.group(1), zuweisungswert(m))
+                    self.setze(ctx, m.group(1), zuweisungswert(m))
         elif name in ("cd", "pushd"):
             self.wechsle_verzeichnis(args_roh, trenner, ctx)
         elif name == "popd":
@@ -668,12 +735,7 @@ class _Lauf:
         ctx.cwd = neu
 
 
-def zerlege(befehl, cwd, env):
-    """Zerlegt `befehl` in einfache Befehle (alle Skripte, auch verschachtelte, in Ausführungsreihenfolge je Skript).
-
-    `cwd`: Startverzeichnis (None = unbekannt), `env`: Umgebung des Hooks. Wirft `NichtZerlegbar`, wenn der Text
-    sich nicht zerlegen lässt, und `Blockiert("NS-HOOK")` bei mehr als `MAX_TIEFE` Verschachtelungsebenen.
-    """
+def _analysiere(befehl, cwd, env):
     env = dict(env)
     home = os.path.normpath(env.get("HOME") or os.path.expanduser("~"))
     ctx = Kontext(os.path.normpath(cwd) if cwd else None, home, env)
@@ -682,4 +744,20 @@ def zerlege(befehl, cwd, env):
         lauf.analysiere(befehl, ctx, 0)
     except (ValueError, IndexError, RecursionError) as fehler:
         raise NichtZerlegbar(str(fehler) or type(fehler).__name__) from fehler
-    return lauf.befehle
+    return lauf
+
+
+def zerlege(befehl, cwd, env):
+    """Zerlegt `befehl` in einfache Befehle (alle Skripte, auch verschachtelte, in Ausführungsreihenfolge je Skript).
+
+    `cwd`: Startverzeichnis (None = unbekannt), `env`: Umgebung des Hooks. Wirft `NichtZerlegbar`, wenn der Text
+    sich nicht zerlegen lässt, und `Blockiert("NS-HOOK")` bei mehr als `MAX_TIEFE` Verschachtelungsebenen.
+    """
+    return _analysiere(befehl, cwd, env).befehle
+
+
+def gesetzte_variablen(befehl):
+    """Namen, die irgendwo im Aufruf gesetzt werden, auch in verschachtelten Skripten (Spec § 4.5), samt den
+    Bash-eigenen Variablen. Die Umgebung des Hooks und abgesicherte Expansionen (`${N:-…}`) prüft der Aufrufer.
+    Wirft wie `zerlege`."""
+    return set(_analysiere(befehl, None, {}).gesetzt)
