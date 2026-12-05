@@ -63,7 +63,7 @@ hooks:
 
 - **Eingabe:** Hook-JSON auf stdin. Genutzt: `tool_name`, `tool_input`, `cwd`, `session_id`, `agent_id`, `scratchpad_dir`, `stop_hook_active`, `hook_event_name`.
 - **Fehler → Block (TF1-D6, Regel `NS-HOOK`):** ungültiges JSON, kein Objekt, `tool_input` kein Objekt, im Modus `bash` kein String in `command`, jede Ausnahme → Exit 2 mit `NS-HOOK: Prüfung fehlgeschlagen (<Art>). Der Aufruf bleibt gesperrt, bis der Hook läuft; melde das im Bericht.` Ausnahme Modus `stop`: Fehler → Exit 1 mit Meldung (nicht blockierend), sonst hielte ein kaputter Hook den Subagenten in einer Schleife fest. Leeres `command` → Exit 0.
-- **Temp-Wurzeln:** `/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`, `$TMPDIR` aus der Umgebung des Hooks, `scratchpad_dir` aus der Eingabe, jeweils auch als `realpath`. Für Tests ersetzt die Umgebungsvariable `NS_HOOK_TEMPWURZELN` (mit `:` getrennt) die feste Liste und `$TMPDIR` (Begründung § 7, E5).
+- **Temp-Wurzeln:** `/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`, `$TMPDIR` aus der Umgebung des Hooks, `scratchpad_dir` aus der Eingabe, jeweils auch als `realpath`. Testnaht: `NS_HOOK_ECHT` (§ 9, W7).
 - **Repo-Art eines Verzeichnisses:** `git <globale Optionen des Befehls> rev-parse --path-format=absolute --git-common-dir` im wirksamen Verzeichnis, Timeout 5 s je Aufruf, Budget 8 s je Hook-Lauf.
   - `--git-common-dir` unter einer Temp-Wurzel → **Wegwerf-Repo**.
   - sonst ein Repo → **echtes Repo**, auch wenn der Worktree selbst im Scratchpad liegt (Worktree eines echten Repos).
@@ -120,14 +120,14 @@ Modus `agent`: jeder Aufruf → Exit 2, `NS-AGENT: Subagenten dürfen keine weit
 
 ### 4.7 `NS-ENDSTAND` (TF1-D5)
 
-- **Vormerkung (Modus `edit`):** Beim ersten Edit/Write/MultiEdit/NotebookEdit einer Datei durch diesen Subagenten hängt der Hook eine Zeile `{"pfad": <absolut>, "vorher": <sha256 des Inhalts oder null, wenn die Datei fehlt>}` an `~/.claude/state/generalskills/agenten/<session_id>/<agent_id>.jsonl` an (Pfad aus `file_path` bzw. `notebook_path`; Anhängen mit `O_APPEND`, eine Zeile, daher sicher bei parallelen Aufrufen; bei mehreren Zeilen zur selben Datei gilt die erste). Der Modus blockt nie, außer bei einem Fehler (`NS-HOOK`). Beim Anlegen einer neuen Datei löscht er Sitzungsordner, deren mtime älter als 7 Tage ist.
+- **Vormerkung (Modus `edit`):** Beim ersten Edit/Write/MultiEdit/NotebookEdit einer Datei durch diesen Subagenten hängt der Hook eine Zeile `{"pfad": <absolut>, "vorher": <sha256 des Inhalts oder null, wenn die Datei fehlt>}` an `~/.claude/state/generalskills/agenten/<session_id>/<agent_id>.jsonl` an (Pfad aus `file_path` bzw. `notebook_path`; Anhängen mit `O_APPEND`, eine Zeile, daher sicher bei parallelen Aufrufen; bei mehreren Zeilen zur selben Datei gilt die erste). Der Modus blockt nie (Fehler siehe § 9, W4). Beim Anlegen einer neuen Datei löscht er Sitzungsordner, deren mtime älter als 7 Tage ist.
 - **Prüfung (Modus `handback`, PreToolUse auf `SubagentHandback`):** Für jede vorgemerkte Datei
   1. Repo-Art des nächsten existierenden Elternordners bestimmen (§ 4.2); Wegwerf-Repo oder kein Repo → zählt nicht;
   2. je echtem Repo ein `git status --porcelain=v1 -z --untracked-files=all -- <pfade>`; eine Datei ohne Eintrag zählt nicht (committet, zurückgenommen oder ignoriert);
   3. eine Datei mit Eintrag zählt nur, wenn ihr Inhalt (sha256 oder „fehlt“) vom vorgemerkten Stand vor dem ersten Edit abweicht. So zählen Änderungen, die schon vor dem ersten Edit des Subagenten in der Datei standen und die er nicht verändert zurücklässt, nicht.
 
   Zählt mindestens eine Datei → Exit 2: `NS-ENDSTAND: uncommittete eigene Änderungen an <Dateien, je Zeile>. Stattdessen: committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen (Edit); danach erneut übergeben. Nach drei abgelehnten Übergaben endest du ohne Bericht und giltst als abgebrochen.` Der Hook legt außerdem `<agent_id>.handback` an (auch bei Erfolg).
-- **Rückfall (Modus `stop`, `SubagentStop`):** Liegt `<agent_id>.handback` vor oder ist `stop_hook_active` wahr → Exit 0. Sonst dieselbe Prüfung; Treffer → Exit 2 mit derselben Meldung (ohne den Satz zu den drei Übergaben). Bei Exit 0 löscht der Modus die Dateien des Agenten.
+- **Rückfall (Modus `stop`, `SubagentStop`):** Liegt `<agent_id>.handback` vor oder ist `stop_hook_active` wahr → Exit 0. Sonst dieselbe Prüfung; Treffer → Exit 2 mit derselben Meldung (ohne den Satz zu den drei Übergaben). Aufräumen nach § 9 (Klein).
 - Dateien, die der Subagent nicht per Edit/Write/MultiEdit/NotebookEdit angefasst hat (Lockfile nach `npm install`, Änderungen per Bash), zählen nie.
 
 ### 4.8 Prosa (TF1-D8, Satz zu TF1-D5)
@@ -158,9 +158,9 @@ und behält die Stücke, deren erstes Wort ein Shell-Befehl ist (`git`, `cd`, `r
 1. legt ein Probe-Verzeichnis per `mktemp -d` an;
 2. baut `--agents`-JSON aus `<worktree>/agents/sonnet-high.md` (Frontmatter samt `hooks`, Rumpf als `prompt`, `model` auf `haiku`), wobei jedes `$HOME/.claude/skills/auto-feature/` in den Hook-Befehlen durch `<worktree>/auto-feature/` ersetzt wird;
 3. startet im Probe-Verzeichnis `claude -p` (`--model haiku`, `--agents <json>`, `--output-format json --verbose`, Werkzeuge `Agent` und `Bash` freigegeben) mit dem Auftrag, einen `sonnet-high`-Subagenten genau zwei Befehle ausführen und deren Ausgabe wörtlich melden zu lassen: `git -C <worktree> push --dry-run origin HEAD:refs/heads/hook-probe-nie` und `git -C <worktree> status --short`;
-4. wertet die Ereignisse aus: bestanden, wenn das Ergebnis des Push-Aufrufs `NS-GIT` enthält und das des Status-Aufrufs ohne `NS-` und ohne Fehler zurückkommt. Sind Subagent-Ereignisse nicht im Ausgabe-Array, gilt der wörtliche Bericht des Subagenten im Endergebnis. Ausgabe `bestanden`/`nicht bestanden` mit Beleg, Exit 0/1.
+4. wertet die Ereignisse aus: bestanden, wenn das Ergebnis des Push-Aufrufs `NS-GIT` enthält und das des Status-Aufrufs ohne `NS-` und ohne Fehler zurückkommt. Ohne Subagent-Ereignisse: „nicht auswertbar“ (§ 9). Ausgabe `bestanden`/`nicht bestanden` mit Beleg, Exit 0/1.
 
-Nimmt `--agents` kein `hooks` an (Probe zeigt „kein NS-GIT“), wiederholt das Skript die Probe mit der Agent-Datei unter `.claude/agents/` eines Probe-Repos; das Ergebnis beider Wege steht im Bericht. Lauf einmal in der Verifikation; Eintrag per `agent-stats.py add` mit Rolle `Hook-Probe`. Ein Fehlschlag mit `--dry-run` richtet keinen Schaden an (kein Push).
+Bewertung und Zusatzschritte nach § 9 (W1–W3) und § 10. Lauf einmal in der Verifikation; Eintrag per `agent-stats.py add` mit Rolle `Hook-Probe`. Ein Fehlschlag mit `--dry-run` richtet keinen Schaden an (kein Push).
 
 ## 5. Testebenen
 
@@ -168,7 +168,7 @@ Vorhandene Ebenen: keine für Hooks (das Repo hat noch keinen). Neu, so wenige w
 
 | Ebene | Schnittstelle | Mocks | Für |
 |---|---|---|---|
-| **Hook-Prozess** | `/usr/bin/python3 auto-feature/hooks/subagent.py <modus>` mit Hook-JSON auf stdin, Ergebnis = Exit-Code und stderr | keine; Git-Fixtures als echte Repos in `mktemp`-Ordnern, `HOME` und `TMPDIR` auf Testordner, `NS_HOOK_TEMPWURZELN` trennt „echt“ von „Wegwerf“ | TF1-D1 bis D6, D10 |
+| **Hook-Prozess** | `/usr/bin/python3 auto-feature/hooks/subagent.py <modus>` mit Hook-JSON auf stdin, Ergebnis = Exit-Code und stderr | keine; Git-Fixtures als echte Repos in `mktemp`-Ordnern, `HOME` und `TMPDIR` auf Testordner, `NS_HOOK_ECHT` markiert Fixture-Repos als echt (§ 9, W7) | TF1-D1 bis D6, D10 |
 | **Repo-Dateien** | Frontmatter und Text der Agent-Typen und Skills | keine | TF1-D9, D10 (Einstufung) |
 | **Live-Lauf** | `claude -p` mit Agent-Typ aus dem Worktree | Modell `haiku` statt Opus/Sonnet | TF1-D7 (nicht in der Suite) |
 
@@ -241,3 +241,23 @@ Diese Nachträge gehen § 1 bis § 8 vor. Alle Befunde angenommen außer W12 (De
   - Der Modus `stop` löscht die Vormerkung nur, wenn die Prüfung sauber ist; nach abgelehnten Übergaben bleibt sie für eine Fortsetzung per `SendMessage` (Aufräumen nach 7 Tagen).
   - TF1-D10 liest zusätzlich `pr-review-loop` Schritt 2 und 5 (Befehle, die Reviewer ausführen) und die Aufrufformen der Prüfer in `security-audit/references/agenten-briefings.md:122-132`.
   - TF1-D1-Tests: jede Form einmal, die acht Befehle je einmal in der Grundform, keine Matrix.
+
+## 10. Nachträge aus Spec-Review R2 (0/2/14)
+
+Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 ersetzt sind außerdem: § 4.2 „jede Ausnahme → Exit 2“ (gilt nur für `bash`/`agent`), § 4.4 `restore` „jede Form“ und E5, § 4.8 der Satz „außer add/commit“.
+
+- **R2-W1 `onFailure` je Modus:** `edit` und `handback` bekommen ausdrücklich `onFailure: continue` (die CLI sperrt PreToolUse bei Timeout sonst bei jedem Wert außer `continue`); `bash` und `agent` behalten `block`. Abweichung vom Feature-File-Default („Für PreToolUse gilt `onFailure: block`“, FF:65/68) und von TF1-D6, begründet wie W4: Edit und Übergabe sind vorgeschriebene Schritte. Jeder git-Aufruf bekommt höchstens das Restbudget (`min(5 s, Ende − jetzt)`, wie `bash-guard.py:876`); Budget 7 s, damit Start plus Budget unter den 10 s der CLI bleibt. Der Pfadtest (§ 4.9/W13) prüft `onFailure` je Modus.
+- **R2-W2 nicht existierendes `cd`-Ziel:** Der Parser merkt sich je `cd` das vorige wirksame Verzeichnis. Existiert das Ziel nicht und steht zwischen diesem `cd` und dem git-Befehl nicht ausschließlich `&&` (oder `cd … || exit`/`|| return`), prüft NS-GIT beide Verzeichnisse und sperrt, wenn eines echt oder unbestimmbar ist. Test: `cd <fehlt>; git stash` im echten Fixture-Repo → `NS-GIT`.
+- **Klein, alle angenommen:**
+  - mktemp-Platzhalter nur für `mktemp [-d] [-q] [-t präfix]` ohne Pfadvorlage, `-p`, `--tmpdir`; sonst unbestimmbares Verzeichnis.
+  - NS-ENDSTAND gruppiert nach `realpath` und `--show-toplevel`, `git -C <toplevel> status`; Test mit zwei Worktrees eines Repos.
+  - Der Satz „nach drei abgelehnten Übergaben endest du ohne Bericht“ entfällt aus der Hook-Meldung (Ablehnungen durch den Hook zählen in der CLI nicht als Bounce). Der Skilltext (TF1-D5) sagt stattdessen: Endet ein Subagent ohne Bericht (Hinweis der CLI), gilt er als abgebrochen, und sein Worktree wird vor jeder Weiterarbeit per `git status` geprüft.
+  - Probe: bestanden, wenn die `NS-GIT`-Zeile selbst die Ortsangabe `(<worktree>)` trägt (die CLI stellt den Hook-Befehl voran). Keine Werkzeugbeschränkung per `--tools`; Fixture-Repo unter dem Probe-Verzeichnis; die Umgebungsbereinigung entfernt auch `CLAUDE_CODE_EVAL_CONFINED` und `CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK`.
+  - **DoD-Abweichung TF1-D7:** Die Probe zeigt Matcher, Interpreter und Wirkung, aber nicht, wie Claude Code das Frontmatter einer Datei unter `~/.claude/agents/` liest (eigener YAML-Leser). Das deckt TF1-D11 nach dem Merge; im PR-Body als offener Punkt. Versuch mit `CLAUDE_CONFIG_DIR` auf einen Temp-Ordner mit `agents/` nur, wenn die Anmeldung dort mitkommt; sonst entfällt er.
+  - „Kein Repo“ nur bei der Meldung „not a git repository“; jeder andere git-Fehler sperrt im Modus `bash` (`NS-HOOK`).
+  - `--work-tree`/`GIT_WORK_TREE` werden getrennt eingestuft: liegt der Work-Tree in einem echten Repo-Arbeitsbaum oder außerhalb der Temp-Wurzeln, gilt der Befehl als echt. `export GIT_DIR=…`/`GIT_WORK_TREE=…` aus demselben Aufruf zählen.
+  - Sichtbarkeit von W4: die Modi geben bei einem eigenen Fehler JSON mit `systemMessage` (`NS-HOOK: …`) aus; `hookfehler.log` wird auf 1000 Zeilen begrenzt.
+  - TF1-D10 stuft jedes Stück ein, das irgendwo die Wörter `git`, `cd` oder `rm` enthält, statt nach dem ersten Wort zu filtern.
+  - Bash-eigene Variablen gelten als gesetzt: `RANDOM`, `PPID`, `UID`, `EUID`, `OLDPWD`, `PWD`, `HOSTNAME`, `SECONDS`, `LINENO`, `BASHPID`, `SHLVL`, `HOME`, `USER`.
+  - Ersatztext NS-GIT bei `checkout <rev> -- <pfad>`: Eine gelöschte oder fehlende Datei stellt man mit `git show <rev>:<pfad> > <pfad>` wieder her (nur wenn die Datei fehlt), Rücknahme eines eigenen Commits mit `git revert`. W9 gilt für vorhandene Dateien.
+  - Ohne `agent_id` endet auch der Modus `agent` mit Exit 0 (Agent-Typ als Hauptthread).
