@@ -273,3 +273,7 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - § 4.3: `$(…)` außerhalb von Anführungszeichen ist ein unbestimmtes Wort des äußeren Befehls (der Befehl zerfällt nicht); NS-GIT sperrt bei unbestimmtem Verzeichnis.
 - Ort in der NS-GIT-Meldung = wirksames Verzeichnis.
 - § 8 ergänzt: git in Skriptdateien (`bash probe.sh`), `… | bash`, `python -c`/`subprocess`.
+
+## 13. Nachtrag aus Task-Review T2
+
+- § 8 ergänzt: unbestimmter Kommandoname (`$(echo git) stash`, `g=git; $g stash`), Here-String an eine Shell (`bash <<< …`), maskierte Satzzeichen (`\;`, `\(`) gelten dem Parser als Operatoren.
