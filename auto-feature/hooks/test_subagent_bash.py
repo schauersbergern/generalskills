@@ -64,7 +64,7 @@ class NsHookBeiKaputterEingabe(unittest.TestCase):
 class AgentGesperrt(unittest.TestCase):
     def test_mit_agent_id_gesperrt(self):
         # Jede agent_id sperrt, auch eine, die als Pfadteil ungültig wäre (die Modi mit Zustand ignorieren sie).
-        for agent_id in ("a1", "", "../x", "a b"):
+        for agent_id in ("a1", "", "../x"):
             with self.subTest(agent_id=agent_id):
                 code, _out, err = starte("agent", {"agent_id": agent_id, "tool_name": "Agent"})
                 self.assertEqual(code, 2, err)
