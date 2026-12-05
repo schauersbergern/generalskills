@@ -277,3 +277,9 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 ## 13. Nachtrag aus Task-Review T2
 
 - § 8 ergänzt: unbestimmter Kommandoname (`$(echo git) stash`, `g=git; $g stash`), Here-String an eine Shell (`bash <<< …`), maskierte Satzzeichen (`\;`, `\(`) gelten dem Parser als Operatoren.
+
+### 13.1 Nachtrag aus Re-Review T2 R1
+
+- § 8 ergänzt: Heredoc-Körper hinter `bash -c "$(cat <<…)"` bzw. `eval "$(cat <<…)"` prüft der Parser nicht (das Heredoc besitzt `cat`, nicht die Shell; folgt aus W1). CRLF-Befehle: ein Heredoc-Ende `EOF\r` wird nicht erkannt, der Rest des Befehls gilt als Körper (Fehldurchlass, nur bei CRLF).
+- Gequotetes Heredoc (`<<'EOF'`) wertet nichts aus; Test in `test_frei` (Commit-Text mit Backtick). `echo $(rm -r a; ls)` gestrichen (Dublette des Heredoc-Substitutionsfalls, Beleg Mutation X2). `x+=b` gilt wie `x=b` als Zuweisung.
+- Für Task 4 (NS-GIT) offen: case-Muster ohne Klammer-Ereignisse (K3) und Verzeichnis-Kontext des Heredoc-Körpers (W2a) erst dort per Test sichtbar.
