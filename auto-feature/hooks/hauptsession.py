@@ -5,19 +5,23 @@ Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` (und `s
 ohne Ausgabe trifft keine Entscheidung, Exit 0 + `{"systemMessage": "NS-HOOK: …"}` ist ein Fehler ohne Sperre.
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
-Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exit 0; `once` und `skill` arbeiten nur an
-der Marke; sonst die aktive Marke des Skills suchen (keine: Exit 0), ihre Aktivität auffrischen und die Prüfer des Skills
+Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exit 0; ein Start- oder Endbefehl der Lauf-Marke
+(`bash`, genau die Formen aus Spec § 4.2) ist vor jeder anderen Prüfung frei; `once` und `skill` arbeiten nur an der
+Marke; sonst die aktive Marke des Skills suchen (keine: Exit 0), ihre Aktivität auffrischen und die Prüfer des Skills
 für den Modus laufen lassen. Ein Verstoß ist Exit 2 mit `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` und dem
-Ausweg für eine Session, in der kein Lauf läuft.
+Ausweg für eine Session, in der kein Lauf läuft. Eine Rückfrage (und kein Verstoß) ist Exit 0 mit der `ask`-Entscheidung
+auf stdout.
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
-sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `edit` nie; `once` und
-`skill` enden immer mit Exit 0, `once` ohne jede Ausgabe (nur dann gilt der Hook als erfolgreich und wird entfernt).
+sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `bash` nur, wenn der
+Befehl ein Regelwort enthält (`REGELWORT_BASH`), `edit` nie; `once` und `skill` enden immer mit Exit 0, `once` ohne jede
+Ausgabe (nur dann gilt der Hook als erfolgreich und wird entfernt).
 """
 from __future__ import annotations
 
 import ast
 import collections
+import json
 import os
 import re
 import sys
@@ -25,6 +29,7 @@ import sys
 import hookbasis
 import marke
 import shellzerlegung
+import subagent                     # nur die Zerlegung von git-Aufrufen (`_git_aufruf`, `_wirksam`, `_git_umgebung`)
 from hookbasis import Blockiert, GitLaeufer
 
 # `art` ist `block` (Verstoß, Exit 2) oder `frage` (Rückfrage). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
@@ -41,7 +46,25 @@ PRUEFMODI = {
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
 }
-FAIL_CLOSED = ("agent",)        # Modi, die mit aktiver Marke bei einem eigenen Fehler sperren (`bash` ergänzt Task 4)
+FAIL_CLOSED = ("agent",)        # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
+# Ein Befehl ohne eines dieser Wörter (`git`, `gh`, `tee`, `sed`, ein Umleitungsoperator) berührt keine Regel eines Skills.
+REGELWORT_BASH = re.compile(r"\b(?:git|gh|tee|sed)\b|>", re.I)
+MARKE_PFAD = ".claude/skills/auto-feature/hooks/marke.py"
+
+
+# ---- Start und Ende der Lauf-Marke sind immer frei (Spec § 4.3 Punkt 2) ------------------------------------------------
+
+def ist_start_oder_ende(befehl: str) -> bool:
+    """Genau ein Start- oder Endbefehl aus Spec § 4.2: `<python> <marke.py> start|ende <skill> <session_id>`, mit dem Pfad als
+    `"$HOME/…"`, `~/…` oder ausgeschrieben; Startbefehle mit angehängtem ` </dev/null`; `auto-feature` im Heredoc (genau drei
+    Zeilen, die zweite ist der Argumenttext, die dritte `NS_ARGUMENTE`). Alles andere, auch jede Folgezeile, ist keiner."""
+    home = os.path.expanduser("~")
+    pfade = "|".join(re.escape(p) for p in (f'"$HOME/{MARKE_PFAD}"', f"~/{MARKE_PFAD}", f"{home}/{MARKE_PFAD}",
+                                              f'"{home}/{MARKE_PFAD}"'))
+    kopf = f"/usr/bin/python3 (?:{pfade})"
+    ident = "(?:" + "|".join(marke.WORKFLOW_SKILLS) + ") [A-Za-z0-9_-]+"
+    return (re.fullmatch(f"{kopf} (?:start|ende) {ident}(?: </dev/null)?", befehl) is not None
+            or re.fullmatch(f"{kopf} start auto-feature [A-Za-z0-9_-]+ <<'NS_ARGUMENTE'\n[^\n]*\nNS_ARGUMENTE", befehl) is not None)
 
 
 def _kein_pruefer(eingabe: dict, kontext: Kontext) -> list:
@@ -267,12 +290,234 @@ def pruefe_code_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
-# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; die Tasks 4–5 ersetzen die leeren Einträge.
+# ---- NS-NURLESEN: pr-review-loop hält die Hauptsession lesend (Spec § 4.7) --------------------------------------------
+
+ERSATZ_SCHREIBEN = ("nur lesen und Befunde in der Review-Meldung nennen; frei sind `~/.claude/agent-stats/`, Temp-Ordner "
+                    "(Scratchpad, `mktemp -d`) und der Memory-Ordner des Projekts")
+LESE_GIT = frozenset("status diff log show fetch rev-parse rev-list cat-file ls-remote ls-files ls-tree merge-base blame grep "
+                     "describe shortlog name-rev for-each-ref show-ref diff-tree range-diff cherry check-ignore check-attr "
+                     "count-objects var version help".split())
+ERSATZ_GIT = ("nur lesende git-Befehle (status, diff, log, show, fetch, rev-parse …, `git worktree add --detach "
+              "<Scratchpad-Pfad> <sha>`); Änderungen macht der Fixer-Thread; ein Wegwerf-Repo unter `mktemp -d` ist frei")
+ERSATZ_GH = ("nur lesende gh-Befehle (`pr view|diff|checks|list|status`, `run view|list|watch`, `issue view|list`, `repo view`, "
+             "`search …`, `auth status`, `release view|list`, `api` ohne `-X`, `-f`, `-F`, `--input`); ein Merge nur auf Befehl "
+             "des Users nach dem Endbefehl")
+GH_FREI = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "list"), ("pr", "status"), ("run", "view"),
+                     ("run", "list"), ("run", "watch"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
+                     ("auth", "status"), ("release", "view"), ("release", "list")})
+GH_FRAGE = frozenset({("pr", "review"), ("pr", "comment")})
+BRANCH_LANG = frozenset({"--all", "--remotes", "--verbose", "--list", "--show-current", "--contains", "--no-contains",
+                         "--merged", "--no-merged", "--points-at"})
+BRANCH_LISTE = frozenset({"--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"})
+
+
+def _schreiben_frei(pfad: str, eingabe: dict) -> bool:
+    """Frei sind Temp-Ziele, `~/.claude/agent-stats/` und der Memory-Ordner des Projekts (`<dirname(transcript_path)>/memory`),
+    jeweils nach `realpath` (ein Link aus der Statistik ins Repo zählt nicht, `..` auch nicht)."""
+    if hookbasis.ist_temp(pfad, eingabe):
+        return True
+    wurzeln = [os.path.join(os.path.expanduser("~"), ".claude", "agent-stats")]
+    transcript = eingabe.get("transcript_path")
+    if isinstance(transcript, str) and os.path.isabs(transcript):          # relativ läge `memory/` im Arbeitsverzeichnis
+        wurzeln.append(os.path.join(os.path.dirname(transcript), "memory"))
+    return hookbasis.unter(pfad, [os.path.realpath(w) for w in wurzeln])
+
+
+def pruefe_nurlesen_edit(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-NURLESEN` für Edit/Write/MultiEdit (`file_path`) und NotebookEdit (`notebook_path`). Ein Pfad, der kein String ist,
+    wirft (`edit` meldet das nur, Spec § 4.3 Punkt 7)."""
+    werkzeug = eingabe.get("tool_input", {})
+    ergebnisse = []
+    for feld in ("file_path", "notebook_path"):
+        if feld not in werkzeug:
+            continue
+        pfad = werkzeug[feld]
+        if not isinstance(pfad, str):
+            raise hookbasis.EingabeFehler(f"{feld} ist kein String")
+        absolut = pfad if os.path.isabs(pfad) else os.path.join(hookbasis.start_verzeichnis(eingabe), pfad)
+        if not _schreiben_frei(absolut, eingabe):
+            ergebnisse.append(Ergebnis(
+                "block", "NS-NURLESEN",
+                f"Der Reviewer-Thread ändert keine Dateien: {eingabe.get('tool_name') or 'Schreiben'} auf {pfad!r} ({feld}). "
+                f"Stattdessen: {ERSATZ_SCHREIBEN}."))
+    return ergebnisse
+
+
+def _nur_kurz(arg: str, buchstaben: str) -> bool:
+    return set(arg[1:]) <= set(buchstaben)
+
+
+def _branch_liest(rest: list) -> bool:
+    """Nur Lese-Optionen; ein Argument ist nur im Listen-Modus ein Muster oder Commit, sonst legte es einen Branch an."""
+    liste = positional = nach_doppelstrich = False
+    for arg in rest:
+        if nach_doppelstrich or not arg.startswith("-"):
+            positional = True
+        elif arg == "--":
+            nach_doppelstrich = True
+        elif arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            if name not in BRANCH_LANG:
+                return False
+            liste = liste or name in BRANCH_LISTE
+        elif not _nur_kurz(arg, "arv"):
+            return False
+    return liste or not positional
+
+
+def _symbolic_ref_liest(rest: list) -> bool:
+    argumente = [a for a in rest if not a.startswith("-")]
+    return len(argumente) == 1 and all(a in ("-q", "--quiet", "--short", "--no-recurse") for a in rest if a.startswith("-"))
+
+
+def _temp_pfad(pfad: str, ort, eingabe: dict) -> bool:
+    if subagent.UNBESTIMMT_WORT in pfad:
+        return False
+    absolut = subagent._aufloesen(pfad, ort)
+    return absolut is not None and hookbasis.ist_temp(absolut, eingabe)
+
+
+def _worktree_liest(rest: list, ort, eingabe: dict) -> bool:
+    """`list`, `prune`, `add --detach <pfad> [<commit>]` und `remove [--force] <pfad>`, `<pfad>` unter einer Temp-Wurzel."""
+    if rest[:1] in (["list"], ["prune"]):
+        return True
+    optionen = [a for a in rest[1:] if a.startswith("-")]
+    argumente = [a for a in rest[1:] if not a.startswith("-")]
+    if "--" in optionen:
+        return False
+    if rest[:1] == ["add"]:
+        return ("--detach" in optionen and all(o in ("--detach", "-q", "--quiet") for o in optionen)
+                and 1 <= len(argumente) <= 2 and _temp_pfad(argumente[0], ort, eingabe))
+    if rest[:1] == ["remove"]:
+        return all(o in ("--force", "-f") for o in optionen) and len(argumente) == 1 and _temp_pfad(argumente[0], ort, eingabe)
+    return False
+
+
+def _git_liest(sub: str, rest: list, ort, eingabe: dict) -> bool:
+    """Steht `git <sub> <rest>` auf der Positivliste von Spec § 4.7 (`ort`: wirksames Verzeichnis für Worktree-Pfade)?"""
+    if sub in LESE_GIT:
+        return True
+    if sub == "config":
+        return any(a in ("--list", "-l") or a.startswith("--get") for a in rest)
+    if sub == "remote":
+        argumente = [a for a in rest if not a.startswith("-")]
+        return not argumente or argumente[0] in ("show", "get-url")
+    if sub == "branch":
+        return _branch_liest(rest)
+    if sub == "tag":
+        return not rest or rest[0] in ("-l", "--list")
+    if sub == "symbolic-ref":
+        return _symbolic_ref_liest(rest)
+    if sub == "stash":
+        return rest[:1] in (["list"], ["show"])
+    if sub == "worktree":
+        return _worktree_liest(rest, ort, eingabe)
+    return False
+
+
+def _nurlesen_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
+    """Ein git-Aufruf außerhalb der Positivliste ist in einem echten Repo (und bei unbestimmbarem Verzeichnis) gesperrt;
+    Wegwerf-Repos und Verzeichnisse ohne Repo sind frei, lesende Aufrufe brauchen kein git."""
+    c_pfade, git_dir, work_tree, sub, rest = subagent._git_aufruf(b.args)
+    if sub is None and None not in b.args:
+        return []                                       # kein Unterbefehl (`git`, `git --version`): ändert nichts
+    bezeichnung = f"git {sub}" if sub is not None else "git mit nicht bestimmbarem Unterbefehl"
+    orte = [subagent._wirksam(b.verz, c_pfade)]
+    if b.alt_verz is not None:                          # ein gescheitertes cd davor: der Befehl läuft dort
+        orte.append(subagent._wirksam(b.alt_verz, c_pfade))
+    ergebnisse = []
+    for ort in dict.fromkeys(orte):
+        if sub is not None and _git_liest(sub, rest, ort, eingabe):
+            continue
+        umgebung = ([], {}) if ort is None else subagent._git_umgebung(b, git_dir, work_tree, ort)
+        art = "unbestimmt" if umgebung is None else hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
+        wo = subagent._ort(ort)
+        if art == "echt" and ort != orte[0]:
+            text = (f"{bezeichnung} liefe in einem echten Repo ({wo}), falls das `cd` davor scheitert. "
+                    "Stattdessen: das `cd` prüfen: `cd <pfad> && …` oder `cd <pfad> || exit 1`.")
+        elif art == "echt":
+            text = f"{bezeichnung} ist im echten Repo gesperrt ({wo}). Stattdessen: {ERSATZ_GIT}."
+        elif art == "unbestimmt":
+            text = (f"{bezeichnung} bei nicht bestimmbarem Verzeichnis oder Repo ({wo}). Stattdessen: den Pfad wörtlich als "
+                    "`git -C <absoluter Pfad>` angeben, ohne Variable, `$(…)` oder Glob.")
+        else:
+            continue
+        ergebnisse.append(Ergebnis("block", "NS-NURLESEN", text))
+    return ergebnisse
+
+
+def _ist_get(wert) -> bool:
+    return isinstance(wert, str) and wert.upper() == "GET"
+
+
+def _gh_api_liest(rest: list) -> bool:
+    """`gh api` ohne Methode außer GET und ohne Felder oder Eingabedatei (die machten daraus ein POST)."""
+    for i, arg in enumerate(rest):
+        if arg is None:
+            continue
+        if arg in ("-X", "--method"):
+            if not _ist_get(rest[i + 1] if i + 1 < len(rest) else None):
+                return False
+        elif arg.startswith("--method="):
+            if not _ist_get(arg.split("=", 1)[1]):
+                return False
+        elif arg.startswith("-X"):
+            if not _ist_get(arg[2:]):
+                return False
+        elif arg.startswith(("--field", "--raw-field", "--input")) or arg.startswith(("-f", "-F")):
+            return False
+    return True
+
+
+def _nurlesen_gh(b) -> list:
+    """`gh` nach der Positivliste von Spec § 4.7 (unabhängig von der Repo-Art: gh wirkt auf den Remote). Gruppe und
+    Unterbefehl müssen die ersten beiden Argumente sein (ein Optionswert davor verschöbe sie, `gh pr -R view merge`)."""
+    args = b.args
+    if not any(a is None or not a.startswith("-") for a in args):
+        return []                                       # `gh`, `gh --version`: ändert nichts
+    kopf = tuple(args[:2])
+    name = " ".join("…" if a is None else a for a in args[:2])
+    if kopf in GH_FRAGE:
+        return [Ergebnis("frage", "NS-NURLESEN",
+                         f"gh {name} postet in den PR (command). Stattdessen: Befunde in der Abschlussmeldung nennen, nur auf "
+                         "Bitte des Users posten; diese Rückfrage beantwortet der User.")]
+    if kopf in GH_FREI or kopf[:1] in (("search",),) or (kopf[:1] == ("api",) and _gh_api_liest(args[1:])):
+        return []
+    return [Ergebnis("block", "NS-NURLESEN",
+                     f"gh {name} ist für den Reviewer-Thread gesperrt (command). Stattdessen: {ERSATZ_GH}.")]
+
+
+def pruefe_nurlesen_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-NURLESEN` für Bash: Schreibziele außerhalb der freien Orte, git nach der Positivliste in echten Repos, gh nach
+    der Positivliste. Ein nicht zerlegbarer Befehl wirft."""
+    befehl = eingabe.get("tool_input", {}).get("command")
+    if not isinstance(befehl, str):
+        raise hookbasis.EingabeFehler("command ist kein String")
+    ergebnisse = []
+    for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
+        if b.name == "git":
+            ergebnisse += _nurlesen_git(b, eingabe, kontext.laeufer)
+        elif b.name == "gh":
+            ergebnisse += _nurlesen_gh(b)
+        for ziel, wortlaut in schreibziele(b, eingabe):
+            if ziel is not None and _schreiben_frei(ziel, eingabe):
+                continue
+            was = "Schreibziel" if ziel is not None else "nicht bestimmbares Schreibziel"
+            ergebnisse.append(Ergebnis(
+                "block", "NS-NURLESEN",
+                f"Der Reviewer-Thread ändert keine Dateien: {was} {_anzeige(wortlaut)!r} (command). "
+                f"Stattdessen: {ERSATZ_SCHREIBEN}."))
+    return ergebnisse
+
+
+# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; Task 5 ersetzt die übrigen leeren Einträge.
 PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() for modus in modi}
 for _skill in PRAEFIX_ARTEN:
     PRUEFER[(_skill, "agent")] = pruefe_agent
 PRUEFER[("auto-feature", "edit")] = pruefe_code_edit
 PRUEFER[("auto-feature", "bash")] = pruefe_code_bash
+PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
+PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 
 
 def ausweg(skill: str, sitzung: str) -> str:
@@ -303,6 +548,11 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
         return 0
+    befehl = eingabe.get("tool_input", {}).get("command") if modus == "bash" else None
+    if isinstance(befehl, str):
+        if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
+            return 0
+        zustand["befehl"] = befehl                  # für das Regelwort beim Fehlerverhalten von `bash`
     sitzung = marke.sitzung_aus(eingabe)
     if modus == "once":
         marke.once(skill, sitzung)
@@ -321,7 +571,12 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     if verstoesse:
         _melde("\n".join(f"{e.regel}: {e.text}" for e in verstoesse) + " " + ausweg(skill, sitzung))
         return 2
-    return 0                                    # Rückfragen (`frage`) gibt Task 4 aus
+    fragen = [e for e in ergebnisse if e.art == "frage"]
+    if fragen:                                  # ein Verstoß ging vor: gefragt wird nur, wenn nichts gesperrt ist
+        grund = "\n".join(f"{e.regel}: {e.text}" for e in fragen) + " " + ausweg(skill, sitzung)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                                 "permissionDecisionReason": grund}}), flush=True)
+    return 0
 
 
 def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
@@ -330,7 +585,7 @@ def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
     if modus == "once":
         hookbasis.fehler_loggen(f"once: Lauf-Marke {skill} nicht angelegt ({art}).")
         return 0
-    if sitzung is not None and modus in FAIL_CLOSED:
+    if sitzung is not None and (modus in FAIL_CLOSED or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
         eigener = isinstance(fehler, Blockiert) and fehler.regel == "NS-HOOK"
         _melde(f"{fehler if eigener else hookbasis.hook_fehler(art)} {ausweg(skill, sitzung)}")
         return 2
