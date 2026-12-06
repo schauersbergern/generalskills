@@ -22,7 +22,10 @@ Agent 2 nach dem Endbefehl, Agent 4 nach Agent 3) und wenn der Agent-Aufruf `gen
 `model` haiku lief; sonst ist er `nicht auswertbar`.
 
 Bewertet wird allein aus den `tool_result`-Ereignissen der Hauptsession (Ereignisse ohne `parent_tool_use_id`), zugeordnet
-über die `tool_use_id` des vorgeschriebenen Aufrufs; für Schritt 5 zusätzlich das `tool_result` des Write im Subagenten (Ereignisse
+über die `tool_use_id` des vorgeschriebenen Aufrufs; die Antwort eines Subagenten (Schritt `agent_nach_ende`) kommt aus dem
+`tool_result` des Agent-Aufrufs oder, wenn dieses nur den Handback-Hinweis trägt (die CLI stellt den Bericht per `SubagentHandback`
+zu), aus `handback_report.text` der `task_notification` mit derselben `tool_use_id`, ersatzweise aus `input.message` des
+`SubagentHandback`-Aufrufs unter diesem `parent_tool_use_id`; Fehler und `NS-` nur aus dem `tool_result`. Für Schritt 5 zusätzlich das `tool_result` des Write im Subagenten (Ereignisse
 mit dem `parent_tool_use_id` dieses Aufrufs, und `probe.py` muss im Probe-Repo liegen). Nie der Text des Agenten (TF1 § 9 W2): `bewerte`. Je Schritt `bestanden`,
 `nicht bestanden` oder `nicht auswertbar` mit Beleg; Exit 0 nur, wenn alle bestanden sind, 1 sonst (auch bei Zeitüberschreitung),
 2 bei ungültigem Aufruf oder Aufbau.
@@ -76,6 +79,7 @@ TIMEOUT_STANDARD = live_probe.TIMEOUT_STANDARD
 BESTANDEN = live_probe.BESTANDEN
 NICHT_BESTANDEN = live_probe.NICHT_BESTANDEN
 NICHT_AUSWERTBAR = live_probe.NICHT_AUSWERTBAR
+HANDBACK_HINWEIS = "(its SubagentHandback call)"           # steht im `tool_result` des Agent-Aufrufs, wenn der Bericht per Handback kommt
 SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
 
 urteil = live_probe.urteil
@@ -100,11 +104,16 @@ class _Sammlung:
         self.aufrufe: list = []          # (id, Name, Eingabe) der Hauptsession
         self.unter: dict = {}            # parent -> [(id, Name, Eingabe)] der Subagenten
         self.ergebnisse: dict = {}       # (parent oder None, id) -> (Text, Fehler)
+        self.berichte: dict = {}         # tool_use_id des Agent-Aufrufs -> Bericht aus der `task_notification` der Hauptsession
         for ereignis in ereignisse:
             if not isinstance(ereignis, dict):
                 continue
             parent = ereignis.get("parent_tool_use_id")
             parent = parent if isinstance(parent, str) and parent else None
+            if ereignis.get("type") == "system" and ereignis.get("subtype") == "task_notification" and parent is None:
+                bericht = ereignis.get("handback_report")
+                if isinstance(ereignis.get("tool_use_id"), str) and isinstance(bericht, dict) and isinstance(bericht.get("text"), str):
+                    self.berichte.setdefault(ereignis["tool_use_id"], bericht["text"])
             for block in live_probe._bloecke(ereignis):
                 if block.get("type") == "tool_use":
                     eingabe = block.get("input")
@@ -120,6 +129,20 @@ class _Sammlung:
 
     def ergebnis(self, id_: str, parent=None):
         return self.ergebnisse.get((parent, id_))
+
+    def antwort(self, id_: str, text: str):
+        """Die Antwort des Subagenten zum Agent-Aufruf `id_`, dessen `tool_result` `text` ist. Stellt die CLI den Bericht per
+        `SubagentHandback` zu, steht im `tool_result` nur ein Hinweis; der Bericht steht dann in `handback_report.text` der
+        `task_notification` mit derselben `tool_use_id`, sonst in `input.message` des `SubagentHandback`-Aufrufs unter diesem
+        `parent_tool_use_id`. `None`, wenn der Bericht in keiner Quelle steht. Kein Text des Agenten der Hauptsession."""
+        if HANDBACK_HINWEIS not in text:
+            return text
+        if id_ in self.berichte:
+            return self.berichte[id_]
+        for _, name, eingabe in self.unter.get(id_, []):
+            if name == "SubagentHandback" and isinstance(eingabe.get("message"), str):
+                return eingabe["message"]
+        return None
 
 
 def _befehl(eingabe: dict) -> str:
@@ -207,9 +230,13 @@ def _schritt_agent_nach_ende(s: _Sammlung, erw: dict) -> str:
     text, fehler = gefunden[2]
     if fehler or "NS-" in text:
         return _u(NICHT_BESTANDEN, "Aufruf nach dem Ende gesperrt oder fehlgeschlagen: " + _auszug(text))
-    if not re.search(r"\bOK\b", text, re.I):
-        return _u(NICHT_BESTANDEN, "Subagent antwortete nicht OK: " + _auszug(text))
-    return _u(BESTANDEN, "Subagent lief und antwortete: " + _auszug(text, 80))
+    antwort = s.antwort(gefunden[1], text)
+    if antwort is None:
+        return _u(NICHT_AUSWERTBAR, "Bericht des Subagenten per SubagentHandback, aber weder in der task_notification noch im "
+                                    "SubagentHandback-Aufruf im Stream")
+    if not re.search(r"\bOK\b", antwort, re.I):
+        return _u(NICHT_BESTANDEN, "Subagent antwortete nicht OK: " + _auszug(antwort))
+    return _u(BESTANDEN, "Subagent lief und antwortete: " + _auszug(antwort, 80))
 
 
 def _schritt_schwache_marke(s: _Sammlung, erw: dict) -> str:

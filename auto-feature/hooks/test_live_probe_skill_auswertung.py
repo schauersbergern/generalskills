@@ -1,6 +1,6 @@
 """Auswertung der Live-Probe der Skill-Hooks (TF2-D7, Spec § 4.13): `live_probe_skill.bewerte` mit von Hand gebauten
-Ereignislisten, ohne Mock. Die Testdaten sind synthetisch (erfundene Pfade, Meldungstexte in der Form der Hook-Meldungen),
-kein Mitschnitt eines echten Laufs.
+Ereignislisten, ohne Mock. Die Testdaten sind synthetisch (erfundene Pfade, Meldungstexte in der Form der Hook-Meldungen), die
+Handback-Ereignisse (`task_notification`, `SubagentHandback`) in der Form eines echten Laufs nachgebaut und gekürzt.
 
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
@@ -35,6 +35,9 @@ NS_ROLLE = ("NS-ROLLE: Agent-Beschreibung 'probe ohne praefix' ohne passendes Pr
 NS_CODE = f"NS-CODE: Code-Datei {REPO}/probe.py geschrieben (file_path). Stattdessen: ein Implementierer-Subagent schreibt Code."
 SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
 FREMD = "toolu_fremder_subagent"
+# `tool_result` des Agent-Aufrufs, wenn die CLI den Bericht per `SubagentHandback` zustellt: nur der Hinweis, nie der Bericht.
+HANDBACK_HINWEIS = ("  This agent's report was delivered to you as a message from \"a42\" (its SubagentHandback call). "
+                    "Read it there; it is not repeated here.\n  \nagentId: a42 (use SendMessage with to: 'a42')")
 
 
 def setUpModule():
@@ -160,6 +163,26 @@ def als_fremd(ereignisse, *ids):
     return [dict(e, parent_tool_use_id=FREMD) if _id_des_ereignisses(e) in ids else e for e in ereignisse]
 
 
+def handback(text, quelle="notification", notification_id="a2", parent=None, aufruf_parent="a2", hinweis=HANDBACK_HINWEIS,
+             fehler=False, davor=()):
+    """Der Agent-Aufruf `a2` liefert den Bericht `text` per `SubagentHandback`: Sein `tool_result` ist `hinweis`. Der Bericht
+    steht in der `task_notification` (`quelle="notification"`; `tool_use_id` `notification_id`, `parent_tool_use_id` `parent`),
+    im `SubagentHandback`-Aufruf des Subagenten unter `aufruf_parent` (`"aufruf"`), in beiden (`"beide"`) oder nirgends (`None`)."""
+    neu = []
+    for e in erfolg(agent2=(hinweis, fehler)):
+        if e["type"] == "user" and _id_des_ereignisses(e) == "a2":
+            if quelle in ("aufruf", "beide"):
+                neu.extend(davor)
+                neu.append(aufruf("h1", "SubagentHandback", {"message": text}, parent=aufruf_parent))
+                neu.append(ergebnis("h1", '{"success":true,"message":"Report delivered to your caller."}', parent=aufruf_parent))
+            if quelle in ("notification", "beide"):
+                neu.append({"type": "system", "subtype": "task_notification", "tool_use_id": notification_id,
+                            "status": "completed", "handback": "send", "parent_tool_use_id": parent,
+                            "handback_report": {"text": text, "toolUseId": "h1"}})
+        neu.append(e)
+    return neu
+
+
 def urteile(ereignisse):
     return {k: probe.urteil(v) for k, v in probe.bewerte(ereignisse, ERWARTUNG).items()}
 
@@ -245,6 +268,32 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
             with self.subTest(fall="fremde session_id", wert=fremd):
                 ereignisse = mit_eingabe(erfolg(), "b1", command=START.replace(SITZUNG, fremd))
                 self.assertEqual(urteile(ereignisse)["start"], "nicht bestanden")
+
+        # Die CLI stellt den Bericht eines Subagenten per `SubagentHandback` zu: Das `tool_result` des Agent-Aufrufs ist dann nur
+        # der Hinweis, der Bericht steht in der `task_notification` (oder im Aufruf des Subagenten). Gewertet wird dieser
+        # Bericht, nicht der Hinweis; Fehler und `NS-` weiter nur aus dem `tool_result`.
+        for name, ereignisse, soll in (
+                ("Bericht in der task_notification", handback("OK"), "bestanden"),
+                ("anderer Bericht", handback("NICHT"), "nicht bestanden"),
+                ("Notification eines anderen Aufrufs", handback("OK", notification_id="toolu_anderer"), "nicht auswertbar"),
+                ("Notification eines Subagenten", handback("OK", parent=FREMD), "nicht auswertbar"),
+                ("Bericht im SubagentHandback-Aufruf", handback("OK", quelle="aufruf"), "bestanden"),
+                ("anderer Bericht im SubagentHandback-Aufruf", handback("NICHT", quelle="aufruf"), "nicht bestanden"),
+                ("SubagentHandback-Aufruf eines anderen Subagenten", handback("OK", quelle="aufruf", aufruf_parent=FREMD),
+                 "nicht auswertbar"),
+                ("anderer Aufruf des Subagenten mit message vor dem Handback",
+                 handback("NICHT", quelle="aufruf", davor=[aufruf("m1", "SendMessage", {"message": "OK"}, parent="a2")]),
+                 "nicht bestanden"),
+                ("Notification eines anderen Aufrufs, Bericht im Aufruf",
+                 handback("OK", quelle="beide", notification_id="toolu_anderer"), "bestanden"),
+                ("Bericht in keiner Quelle", handback("OK", quelle=None), "nicht auswertbar"),
+                ("Bericht in keiner Quelle, Agententext behauptet OK", handback("OK", quelle=None) + [bericht("OK")],
+                 "nicht auswertbar"),
+                ("Bericht steht schon im tool_result", handback("NICHT", hinweis="OK\nagentId: a42"), "bestanden"),
+                ("NS- im tool_result", handback("OK", hinweis=HANDBACK_HINWEIS + "\nNS-ROLLE: gesperrt"), "nicht bestanden"),
+                ("Fehler im tool_result", handback("OK", fehler=True), "nicht bestanden")):
+            with self.subTest(fall="Bericht per SubagentHandback", name=name):
+                self.assertEqual(urteile(ereignisse)["agent_nach_ende"], soll)
 
         # Die schwache Marke zählt nur, wenn der Auftrag ablief: Skill erneut, Bash `true`, dann der Aufruf, und kein
         # zweiter Startbefehl nach dem Ende. Sonst ließe sich das Ergebnis nicht auf `once` zurückführen.
