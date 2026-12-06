@@ -290,6 +290,30 @@ def pruefe_code_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
+# ---- git-Orte (Spec § 4.7 bis § 4.9): wo ein git-Aufruf läuft und welcher Art das Repo dort ist ------------------------
+
+ERSATZ_CD = "das `cd` prüfen: `cd <pfad> && …` oder `cd <pfad> || exit 1`"
+
+
+def _git_orte(b, c_pfade: list):
+    """Je wirksamem Ort eines git-Aufrufs `(ort, nur_falls_cd_scheitert)`: der Startort (None = nicht bestimmbar) und, nach
+    einem `cd` auf ein fehlendes Verzeichnis, der Ort davor."""
+    orte = [subagent._wirksam(b.verz, c_pfade)]
+    if b.alt_verz is not None:
+        orte.append(subagent._wirksam(b.alt_verz, c_pfade))
+    for ort in dict.fromkeys(orte):
+        yield ort, ort != orte[0]
+
+
+def _git_art(b, ort, git_dir, work_tree, eingabe: dict, laeufer: GitLaeufer) -> tuple:
+    """`(art, umgebung)` des Repos, in dem `b` an `ort` läuft: `echt`, `wegwerf`, `kein` oder `unbestimmt`;
+    `umgebung` (`git_opts`, `env_extra`) ist bei `unbestimmt` None."""
+    umgebung = ([], {}) if ort is None else subagent._git_umgebung(b, git_dir, work_tree, ort)
+    if umgebung is None:
+        return "unbestimmt", None
+    return hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer), umgebung
+
+
 # ---- NS-NURLESEN: pr-review-loop hält die Hauptsession lesend (Spec § 4.7) --------------------------------------------
 
 ERSATZ_SCHREIBEN = ("nur lesen und Befunde in der Review-Meldung nennen; frei sind `~/.claude/agent-stats/`, Temp-Ordner "
@@ -434,17 +458,13 @@ def _nurlesen_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
         return []                                       # kein Unterbefehl (`git`, `git --version`): ändert nichts
     bezeichnung = ("git mit nicht bestimmbarem Unterbefehl" if sub is None
                    else f"git {sub} --output" if sub in AUSGABE_GIT and _schreibt_ausgabe(rest) else f"git {sub}")
-    orte = [subagent._wirksam(b.verz, c_pfade)]
-    if b.alt_verz is not None:                          # ein gescheitertes cd davor: der Befehl läuft dort
-        orte.append(subagent._wirksam(b.alt_verz, c_pfade))
     ergebnisse = []
-    for ort in dict.fromkeys(orte):
+    for ort, spaeter in _git_orte(b, c_pfade):          # `spaeter`: ein gescheitertes cd davor, der Befehl läuft dort
         if sub is not None and _git_liest(sub, rest, ort, eingabe):
             continue
-        umgebung = ([], {}) if ort is None else subagent._git_umgebung(b, git_dir, work_tree, ort)
-        art = "unbestimmt" if umgebung is None else hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
+        art = _git_art(b, ort, git_dir, work_tree, eingabe, laeufer)[0]
         wo = subagent._ort(ort)
-        if art == "echt" and ort != orte[0]:
+        if art == "echt" and spaeter:
             text = (f"{bezeichnung} liefe in einem echten Repo ({wo}), falls das `cd` davor scheitert. "
                     "Stattdessen: das `cd` prüfen: `cd <pfad> && …` oder `cd <pfad> || exit 1`.")
         elif art == "echt":
@@ -534,23 +554,10 @@ def pruefe_nurlesen_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
-# ---- git-Orte für fix-findings und feature-file (Spec § 4.8, § 4.9) -----------------------------------------------------
+# ---- Hilfen für fix-findings und feature-file (Spec § 4.8, § 4.9) ------------------------------------------------------
 
-ERSATZ_VERZEICHNIS = ("den Pfad wörtlich als `git -C <absoluter Pfad>` angeben, ohne Variable, `$(…)` oder Glob")
-ERSATZ_CD = "das `cd` prüfen: `cd <pfad> && …` oder `cd <pfad> || exit 1`"
-
-
-def _git_orte(b, c_pfade: list, git_dir, work_tree, eingabe: dict, laeufer: GitLaeufer):
-    """Je wirksamem Ort eines git-Aufrufs `(ort, art, umgebung, nur_falls_cd_scheitert)`: der Startort und, nach einem
-    `cd` auf ein fehlendes Verzeichnis, der Ort davor. `art` ist `echt`, `wegwerf`, `kein` oder `unbestimmt`;
-    `umgebung` (`git_opts`, `env_extra`) ist bei `unbestimmt` None."""
-    orte = [subagent._wirksam(b.verz, c_pfade)]
-    if b.alt_verz is not None:
-        orte.append(subagent._wirksam(b.alt_verz, c_pfade))
-    for ort in dict.fromkeys(orte):
-        umgebung = ([], {}) if ort is None else subagent._git_umgebung(b, git_dir, work_tree, ort)
-        art = "unbestimmt" if umgebung is None else hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
-        yield ort, art, umgebung, ort != orte[0]
+ERSATZ_VERZEICHNIS = ("den Pfad wörtlich als `git -C <absoluter Pfad>` angeben, ohne Variable, `$(…)` oder Glob; ein Wegwerf-Repo "
+                      "legt `d=$(mktemp -d) && cd \"$d\" || exit 1` an (ohne `-p` und Vorlage)")
 
 
 def _text(was: str, ort, ersatz: str, nur_falls_cd_scheitert: bool) -> str:
@@ -601,6 +608,14 @@ ERSATZ_MERGE = ("nur auf ausdrücklichen Befehl des Users mergen („mergen“ n
                 "diese Rückfrage beantwortet der User")
 BASIS_GIT = frozenset({"commit", "merge", "cherry-pick", "revert", "am"})
 RESET_VERLUST = frozenset({"--hard", "--merge", "--keep"})
+# Was `git status --porcelain` als Verlust zählt: (Optionen, Zeilenanfänge oder None = alle Zeilen). `--untracked-files=` ist
+# immer gesetzt: `status.showUntrackedFiles=no` in der Repo-Config schaltete sonst den Check von `clean` ab.
+VERSIONIERT = (("--untracked-files=no",), None)                   # reset, checkout, restore, switch, stash: Unversioniertes bleibt
+MIT_UNVERSIONIERTEM = (("--untracked-files=all",), None)          # stash -u
+MIT_IGNORIERTEM = (("--untracked-files=all", "--ignored"), None)  # stash -a
+NUR_UNVERSIONIERT = (("--untracked-files=all",), ("??",))         # clean
+UNVERSIONIERT_UND_IGNORIERT = (("--untracked-files=all", "--ignored"), ("??", "!!"))     # clean -x
+NUR_IGNORIERT = (("--untracked-files=all", "--ignored"), ("!!",))                         # clean -X
 
 
 def _ohne_unbestimmt(pfade: list) -> list:
@@ -609,8 +624,9 @@ def _ohne_unbestimmt(pfade: list) -> list:
 
 
 def _probe_umfang(sub: str, rest: list):
-    """None, wenn `git <sub> <rest>` keine uncommittete Änderung verwerfen kann; sonst `(pfade, nur_unversioniert)`:
-    die betroffenen Pfade (leer = das ganze Repo) und ob nur Unversioniertes zählt (`clean`).
+    """None, wenn `git <sub> <rest>` keine uncommittete Änderung verwerfen kann; sonst `(pfade, zaehlung)`:
+    die betroffenen Pfade (leer = das ganze Repo) und was als Verlust zählt (VERSIONIERT usw.; Unversioniertes nur bei `clean`,
+    `stash -u`, `stash -a`).
 
     `checkout <x>` ohne `--` (auch `-b <neu> <start>`) gilt als Pfad-Rücknahme, wenn `<x>` bei `git status -- <x>` eine
     Änderung zeigt; ein Branchname zeigt keine (git selbst verweigert ein Argument, das Datei und Branch zugleich ist).
@@ -619,46 +635,67 @@ def _probe_umfang(sub: str, rest: list):
     erzwungen = any(a == "--force" or subagent._kurz(a, "f") for a in optionen)
     if sub == "checkout":
         if erzwungen:
-            return [], False
+            return [], VERSIONIERT
         if "--" in rest:
-            return _ohne_unbestimmt(rest[rest.index("--") + 1:]), False
+            return _ohne_unbestimmt(rest[rest.index("--") + 1:]), VERSIONIERT
         pfade = [p for p in _positionale(rest) if subagent.UNBESTIMMT_WORT not in p]
-        return (pfade, False) if pfade else None
+        return (pfade, VERSIONIERT) if pfade else None
     if sub == "switch":
-        return ([], False) if erzwungen or "--discard-changes" in optionen else None
+        return ([], VERSIONIERT) if erzwungen or "--discard-changes" in optionen else None
     if sub == "restore":
         if subagent._restore_nur_index(rest):
             return None
-        return _ohne_unbestimmt(_positionale(rest)), False
+        return _ohne_unbestimmt(_positionale(rest)), VERSIONIERT
     if sub == "reset":
-        return ([], False) if any(a in RESET_VERLUST for a in optionen) else None
+        return ([], VERSIONIERT) if any(a in RESET_VERLUST for a in optionen) else None
     if sub == "stash":
         wort = rest[0] if rest and not rest[0].startswith("-") else None
-        return ([], False) if wort in (None, "push", "save") else None
+        if wort not in (None, "push", "save"):
+            return None
+        if any(a == "--all" or subagent._kurz(a, "a") for a in optionen):
+            return [], MIT_IGNORIERTEM
+        if any(a == "--include-untracked" or subagent._kurz(a, "u") for a in optionen):
+            return [], MIT_UNVERSIONIERTEM
+        return [], VERSIONIERT
     if sub == "clean":
         if not erzwungen or any(a == "--dry-run" or subagent._kurz(a, "n") for a in optionen):
             return None
-        return _ohne_unbestimmt(_positionale(rest, ("-e", "--exclude"))), True
+        zaehlung = (NUR_IGNORIERT if any(subagent._kurz(a, "X") for a in optionen)
+                    else UNVERSIONIERT_UND_IGNORIERT if any(subagent._kurz(a, "x") for a in optionen) else NUR_UNVERSIONIERT)
+        return _ohne_unbestimmt(_positionale(rest, ("-e", "--exclude"))), zaehlung
     return None
+
+
+def _push_kurz_f(arg: str) -> bool:
+    """`-f` in einem Bündel von Kurzoptionen; hinter `-o` beginnt der Wert der Push-Option (`-ofoo`, `-uofoo`)."""
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    for zeichen in arg[1:]:
+        if zeichen == "o":
+            return False
+        if zeichen == "f":
+            return True
+    return False
 
 
 def _push_erzwingt(rest: list) -> bool:
     """`-f` (auch gebündelt), `--force`, `--force-with-lease[=…]`, `--force-if-includes` oder ein Refspec mit führendem `+`."""
     for arg in subagent._vor_doppelstrich(rest):
-        if arg in ("--force", "--force-if-includes") or arg.startswith("--force-with-lease") or subagent._kurz(arg, "f"):
+        if arg in ("--force", "--force-if-includes") or arg.startswith("--force-with-lease") or _push_kurz_f(arg):
             return True
     return any(a.startswith("+") for a in rest)
 
 
-def _aenderungen(git, pfade: list, nur_unversioniert: bool, ort) -> list:
-    """Zeilen von `git status --porcelain [-- <pfade>]` (bei `clean` nur die `??`-Zeilen). Ein Fehler von git wirft `NS-HOOK`:
-    ohne Befund wäre jede Rücknahme frei."""
-    lauf = git(["status", "--porcelain", *(["--", *pfade] if pfade else [])])
+def _aenderungen(git, pfade: list, zaehlung: tuple, ort) -> list:
+    """Zeilen von `git status --porcelain <Optionen> [-- <pfade>]`, die nach `zaehlung` als Verlust gelten. Ein Fehler von git
+    wirft `NS-HOOK`: ohne Befund wäre jede Rücknahme frei."""
+    optionen, praefixe = zaehlung
+    lauf = git(["status", "--porcelain", *optionen, *(["--", *pfade] if pfade else [])])
     if lauf.returncode != 0:
         zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
         raise hookbasis.hook_fehler(f"git status in {subagent._ort(ort)}: {zeile}")
     zeilen = [z.strip() for z in lauf.stdout.splitlines() if z.strip()]
-    return [z for z in zeilen if z.startswith("??")] if nur_unversioniert else zeilen
+    return [z for z in zeilen if z.startswith(praefixe)] if praefixe else zeilen
 
 
 def _default_branch(git) -> str:
@@ -687,15 +724,19 @@ def _fixer_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
     if not regeln:
         return []
     ergebnisse = []
-    for ort, art, umgebung, spaeter in _git_orte(b, c_pfade, git_dir, work_tree, eingabe, laeufer):
+    for ort, spaeter in _git_orte(b, c_pfade):
+        art, umgebung = _git_art(b, ort, git_dir, work_tree, eingabe, laeufer)
         if art == "unbestimmt":
             ergebnisse += [Ergebnis("block", r, _text(f"git {sub} bei nicht bestimmbarem Verzeichnis oder Repo", ort,
                                                       ERSATZ_VERZEICHNIS, spaeter)) for r in regeln]
         elif art == "echt":
             git_opts, env_extra = umgebung
+            # Ein Verzeichnis, das erst der Befehl anlegt (`mkdir -p sub && cd sub`, `worktree add`), gibt es noch nicht: git
+            # läuft im nächsten vorhandenen Elternordner, dem auch `repo_art` das Repo entnimmt.
+            wo_git = hookbasis.existierender_vorfahre(ort)
 
-            def git(args, ort=ort, git_opts=git_opts, env_extra=env_extra):
-                return laeufer.git([*git_opts, *args], ort, env_extra)
+            def git(args, wo_git=wo_git, git_opts=git_opts, env_extra=env_extra):
+                return laeufer.git([*git_opts, *args], wo_git, env_extra)
 
             befunde = []
             if probe is not None:
@@ -752,7 +793,8 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
             c_pfade, git_dir, work_tree, sub, _rest = subagent._git_aufruf(b.args)
             if sub not in ("commit", "push"):
                 continue
-            for ort, art, _umgebung, spaeter in _git_orte(b, c_pfade, git_dir, work_tree, eingabe, kontext.laeufer):
+            for ort, spaeter in _git_orte(b, c_pfade):
+                art = _git_art(b, ort, git_dir, work_tree, eingabe, kontext.laeufer)[0]
                 if art == "echt":
                     was = f"git {sub} im echten Repo ohne Ansage"
                 elif art == "unbestimmt":

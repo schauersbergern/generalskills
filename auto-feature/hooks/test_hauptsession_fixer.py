@@ -149,6 +149,39 @@ class Probe(FixerTestBasis):
         self.git("commit", "-q", "-m", "alles")
         self.assertFrei(self.bash("git clean -fd"))
 
+    def test_unversioniertes_und_ignoriertes(self):
+        """Reset, Stash, `checkout -f` und `clean` lassen nicht Gemeintes liegen: ein Fehlblock auf Unversioniertem hielte den
+        Fixer an, ein Durchlass bei `stash -u`, `clean -x` verlöre es."""
+        self.schreibe(".gitignore", "*.log\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        self.schreibe("neu.txt", "n\n")
+        # Nur eine unversionierte Datei: diese Befehle fassen sie nicht an (auch nicht die Pfadformen).
+        for befehl in ("git reset --hard", "git stash", "git stash push -m x", "git stash save x", "git checkout -f feat",
+                       "git switch -f feat", "git switch --discard-changes feat", "git checkout -- .", "git restore .",
+                       "git checkout neu.txt", "git clean -fdX", "git reset --merge"):
+            with self.subTest(unversioniert_frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        # `stash -u` nimmt sie mit, `-a` auch; ein Stash im Reflog ist kein Verlust, aber kein Schritt von `fix-findings`.
+        for befehl in ("git stash -u", "git stash --include-untracked", "git stash push -u -m x", "git stash -ku",
+                       "git stash -a", "git stash --all", "git stash save -u x"):
+            with self.subTest(unversioniert_gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "neu.txt")
+        # Eine Repo-Config, die Unversioniertes ausblendet, schaltet den Check von `clean` nicht ab.
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.assertRegel(self.bash("git clean -fd"), "NS-PROBE", "neu.txt")
+        self.git("config", "--unset", "status.showUntrackedFiles")
+        # Nur eine ignorierte Datei: `clean -fd` und `stash -u` lassen sie liegen, `clean -x|-X` und `stash -a` nicht.
+        os.remove(os.path.join(self.echt, "neu.txt"))
+        self.schreibe("ign.log", "i\n")
+        for befehl in ("git clean -fd", "git stash -u", "git reset --hard", "git stash"):
+            with self.subTest(ignoriert_frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        for befehl in ("git clean -fdx", "git clean -fdX", "git clean -xfd", "git clean -fd -x", "git clean -fd -X",
+                       "git stash -a", "git stash --all"):
+            with self.subTest(ignoriert_gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "ign.log")
+
     def test_wegwerf_repo_frei(self):
         """Im Wegwerf-Repo geht beim Rücksetzen nichts Echtes verloren; ein Fehlblock hielte Prüfarbeit an."""
         self.schreibe("a.txt", "probe\n", cwd=self.wegwerf)
@@ -186,7 +219,8 @@ class Probe(FixerTestBasis):
                               ("NS-PUSH", 'git -C "$UNGESETZT" push --force'), ("NS-BASIS", 'git -C "$UNGESETZT" commit -m x'),
                               ("NS-PROBE", 'cd "$UNGESETZT" && git stash')):
             with self.subTest(befehl=befehl):
-                self.assertRegel(self.bash(befehl), regel, "nicht bestimmbar", "git -C <absoluter Pfad>")
+                self.assertRegel(self.bash(befehl), regel, "nicht bestimmbar", "git -C <absoluter Pfad>",
+                                 'd=$(mktemp -d) && cd "$d" || exit 1')
         for befehl in ('git -C "$UNGESETZT" status', 'git -C "$UNGESETZT" push', 'git -C "$UNGESETZT" checkout "$ZWEIG"'):
             with self.subTest(frei=befehl):
                 self.assertFrei(self.bash(befehl))
@@ -198,7 +232,8 @@ class Push(FixerTestBasis):
         for befehl in ("git push -f", "git push --force", "git push --force-with-lease", "git push --force-with-lease=feat:abc",
                        "git push --force-if-includes", "git push origin +feat", "git push origin +feat:feat",
                        "git push -fu origin feat", "git push origin feat -f", "git push origin feat --force",
-                       "git push origin HEAD:feat --force-with-lease=feat", "git add . && git push --force"):
+                       "git push origin HEAD:feat --force-with-lease=feat", "git add . && git push --force",
+                       "git push -fofoo origin feat"):
             with self.subTest(befehl=befehl):
                 self.assertRegel(self.bash(befehl), "NS-PUSH", "überschrieb", "normaler `git push`")
         self.assertRegel(self.bash(f"git -C {self.echt} push -f", cwd=self.wegwerf), "NS-PUSH")
@@ -207,7 +242,8 @@ class Push(FixerTestBasis):
         """Ein Fehlblock auf dem normalen Push hielte jede Lieferung an; im Wegwerf-Repo trifft Force nichts Fremdes."""
         for befehl in ("git push", "git push origin feat", "git push -u origin feat", "git push origin tmp:feat",
                        "git push --follow-tags origin feat", "git push -o ci.skip origin feat", "git push -n origin feat",
-                       "git push --dry-run -u origin feat"):
+                       "git push --dry-run -u origin feat", "git push -ofoo origin feat",
+                       "git push -uofoo origin feat"):
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl))
         for befehl in ("git push -f", "git push --force-with-lease origin x", "git push origin +x"):
@@ -238,6 +274,13 @@ class Basis(FixerTestBasis):
         self.assertRegel(self.bash("git commit -m x"), "NS-BASIS", "Default-Branch master")
         self.git("checkout", "-q", "feat")
         self.assertFrei(self.bash("git commit -m x"))
+
+    def test_cd_in_neues_verzeichnis_wird_im_vorfahren_geprueft(self):
+        """`mkdir -p sub && cd sub && git commit` startete git in einem fehlenden Verzeichnis: NS-HOOK statt Regeltreffer oder Freigabe."""
+        befehl = "mkdir -p sub && cd sub && git commit -m y"
+        self.assertFrei(self.bash(befehl))                                  # auf `feat`
+        self.git("checkout", "-q", "main")
+        self.assertRegel(self.bash(befehl), "NS-BASIS", "Default-Branch main")
 
     def test_default_branch_folgt_origin_head(self):
         """Ein hartkodiertes `main` sperrte den PR-Branch-Default `develop` nicht und sperrte `main` fälschlich."""
@@ -293,6 +336,10 @@ class Ansage(FixerTestBasis):
         # Auch auf `main` bleibt es eine Rückfrage, kein Block (`NS-BASIS` gehört zu `fix-findings`).
         self.git("checkout", "-q", "main")
         self.assertFrage(self.bash("git commit -m x"), "NS-ANSAGE")
+
+    def test_cd_in_neues_verzeichnis_fragt_nach(self):
+        """Auch hier ist das Verzeichnis nach `mkdir -p sub && cd sub` noch nicht da; die Rückfrage gilt trotzdem."""
+        self.assertFrage(self.bash("mkdir -p sub && cd sub && git commit -m y"), "NS-ANSAGE", "git commit")
 
     def test_wegwerf_und_lesen_frei(self):
         """Ein Fehlblock im Wegwerf-Repo oder auf Lesebefehlen und `git add` hielte das Schreiben des Files an."""
