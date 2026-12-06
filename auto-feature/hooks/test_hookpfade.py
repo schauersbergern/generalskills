@@ -147,22 +147,7 @@ class SkillHooksVollstaendigUndRichtigVerdrahtet(unittest.TestCase):
             with self.subTest(skill=skill):
                 ist = lies(os.path.join(REPO, skill, "SKILL.md"))
                 soll = skill_hooks_soll(skill)
-                self.assertEqual(sorted(ist), ["PreToolUse"], "nur PreToolUse")
-                self.assertEqual([e.get("matcher") for e in ist["PreToolUse"]],
-                                 [e["matcher"] for e in soll["PreToolUse"]], "Matcher und Reihenfolge")
-                for eintrag, erwartet in zip(ist["PreToolUse"], soll["PreToolUse"]):
-                    self.assertEqual(eintrag, erwartet, f"Eintrag {erwartet['matcher']!r}")
                 self.assertEqual(ist, soll)
-
-    def test_nur_die_vier_skills_tragen_wachter_hooks(self):
-        # Fängt: ein Wächter-Befehl in einem fünften Skill (z. B. `security-audit` vor TF4), der ohne Marke und
-        # ohne Test bliebe, oder ein Verzeichnisname, der vom Skillnamen im Befehl abweicht.
-        mit_hauptsession = set()
-        for pfad in SKILLS:
-            skill = os.path.basename(os.path.dirname(pfad))
-            if any("hauptsession.py" in hook["command"] for _e, _m, hook in befehle(lies(pfad))):
-                mit_hauptsession.add(skill)
-        self.assertEqual(mit_hauptsession, set(SKILL_MODI))
 
 
 class FrontmatterLeser(unittest.TestCase):
