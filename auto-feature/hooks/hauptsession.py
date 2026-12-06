@@ -878,17 +878,27 @@ def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
     return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args)]
 
 
-def _pr_optionswoerter(args: list, args_roh: list) -> list:
-    """Die Optionen hinter `gh` als `(Name, roh, wert)` nach pflag: `--name wert`, `--name=wert`, `-xwert`, `-x wert`, `-x=wert`,
-    Kurzbündel (`-dB main`); ein Wert-Wort gehört der Option, auch wenn es mit `-` beginnt (`--title -d`). Optionen ohne Wert
-    haben `"true"` oder den Wert hinter `=`. `roh` ist der Wert vor, `wert` nach der Expansion (None = nicht bestimmbar)."""
-    aus, i = [], 0
+def _expandiert(text: str) -> bool:
+    """Steht in `text` eine Expansion (`$`, Backtick, Substitution)? Dann kennt der Hook das Wort nicht sicher."""
+    return any(z in text for z in ("$", "`", shellzerlegung.MARKE_AUF))
+
+
+def _pr_optionswoerter(args: list, args_roh: list) -> tuple:
+    """`(Optionen, unklare Wörter)`. Die Optionen hinter `gh` stehen als `(Name, roh, wert)` nach pflag: `--name wert`,
+    `--name=wert`, `-xwert`, `-x wert`, `-x=wert`, Kurzbündel (`-dB main`); ein Wert-Wort gehört der Option, auch wenn es mit
+    `-` beginnt (`--title -d`). Optionen ohne Wert haben `"true"` oder den Wert hinter `=`. `roh` ist der Wert vor, `wert` nach
+    der Expansion (None = nicht bestimmbar). Unklar ist jedes Wort, dessen Optionsteil (ohne Wert) oder dessen Positionswort eine
+    Expansion enthält: `$FLAG` kann `--draft` sein, der Hook liest es nicht als Option."""
+    aus, unklar, i = [], [], 0
     while i < len(args_roh):
         roh, wort = args_roh[i], args[i]
         i += 1
+        teil = roh                                                              # das Wort ohne den Wert seiner Option
         if roh.startswith("--"):
             name = roh[2:].split("=", 1)[0]
-            schritte = [(name, len(name) + 3 if "=" in roh else None)]          # Index des Werts im Wort
+            ab = len(name) + 3 if "=" in roh else None                          # Index des Werts im Wort
+            schritte = [(name, ab)]
+            teil = roh if ab is None else roh[:ab]
         elif roh.startswith("-") and roh != "-":
             schritte, j = [], 1
             while j < len(roh) and roh[j] in _PR_KURZ:
@@ -896,11 +906,14 @@ def _pr_optionswoerter(args: list, args_roh: list) -> list:
                 gleich = rest[:1] == "=" and len(rest) > 1
                 if name in _PR_WERT or gleich:                                  # der Rest des Worts ist der Wert
                     schritte.append((name, j + 1 + gleich if rest else None))
+                    teil = roh[:j + 1 + gleich] if rest else roh
                     break
                 schritte.append((name, None))
                 j += 1
         else:
-            continue
+            schritte = []
+        if _expandiert(teil):
+            unklar.append(roh)
         for name, ab in schritte:
             if ab is not None:
                 aus.append((name, roh[ab:], None if wort is None else wort[ab:]))
@@ -909,15 +922,17 @@ def _pr_optionswoerter(args: list, args_roh: list) -> list:
                 i += 1
             else:
                 aus.append((name, "true", "true"))
-    return aus
+    return aus, unklar
 
 
 def _pr_optionen(args: list, args_roh: list, cat_heredoc) -> dict:
     """Was die Prüfung von den Optionen von `gh pr create` braucht: `quellen` (je `--body`/`-b` und `--body-file`/`-F` ein Paar
     `(Option, Wert)`; Wert None = unlesbar), `base` (letzter Wert, None = nicht bestimmbar, Eintrag fehlt = nicht gesetzt),
-    `head` (Liste), `repo` (`-R` gesetzt), `draft` und `unlesbar` (Gründe: `--fill`, `--web`, `--template` …)."""
-    o: dict = {"quellen": [], "head": [], "repo": False, "draft": False, "unlesbar": []}
-    for name, roh, wert in _pr_optionswoerter(args, args_roh):
+    `head` (Liste), `repo` (`-R` gesetzt), `draft` und `unlesbar` (Gründe: `Option --fill`, `Option --web`, nicht bestimmbare Optionswörter …)."""
+    woerter, unklar = _pr_optionswoerter(args, args_roh)
+    o: dict = {"quellen": [], "head": [], "repo": False, "draft": False,
+               "unlesbar": [f"Option {wort} nicht bestimmbar" for wort in unklar]}
+    for name, roh, wert in woerter:
         if name == "body":
             o["quellen"].append(("--body", wert if wert is not None else cat_heredoc(roh)))
         elif name == "body-file":
@@ -929,14 +944,14 @@ def _pr_optionen(args: list, args_roh: list, cat_heredoc) -> dict:
         elif name == "repo":
             o["repo"] = True
         elif name in ("template", "recover"):
-            o["unlesbar"].append(f"--{name}")
+            o["unlesbar"].append(f"Option --{name}")
         elif name == "draft" or name in _PR_UNLESBAR:
             if wert is None:
-                o["unlesbar"].append(f"--{name} mit nicht bestimmbarem Wert")
+                o["unlesbar"].append(f"Option --{name} mit nicht bestimmbarem Wert")
             elif name == "draft":
                 o["draft"] = wert in _PR_WAHR
             elif wert in _PR_WAHR:
-                o["unlesbar"].append(f"--{name}")
+                o["unlesbar"].append(f"Option --{name}")
     return o
 
 
@@ -947,7 +962,7 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
     if _gh_kopf(b.args)[1:] == (None,):
         return None, "Unterbefehl von gh pr nicht bestimmbar"
     if optionen["unlesbar"]:
-        return None, "Option " + ", ".join(optionen["unlesbar"])
+        return None, ", ".join(optionen["unlesbar"])
     if len(quellen) != 1:
         return None, "kein Body" if not quellen else "mehr als eine Body-Quelle"
     option, wert = quellen[0]
@@ -959,12 +974,17 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
         return None, "--body-file - liest stdin"
     if any(x is not b and x.name != "cd" for x in zerlegung.befehle):
         return None, "--body-file in einem Aufruf mit weiteren Teilbefehlen (die Datei kann erst dort entstehen)"
-    pfad = os.path.join(b.verz, wert)
+    pfad = os.path.normpath(os.path.join(b.verz, wert))
+    if any(ziel is None or os.path.normpath(os.path.join(b.verz, ziel)) == pfad for _, ziel, _ in b.umleitungen):
+        return None, f"{pfad} ist Ausgabe-Ziel desselben Aufrufs (`gh … > datei`)"
     try:
-        if os.path.getsize(pfad) > MAX_BODY_BYTES:
-            raise OSError("Datei größer als 1 MB")
-        with open(pfad, encoding="utf-8") as datei:
-            return datei.read(), None
+        if not os.path.isfile(pfad):                                            # FIFO oder `/dev/zero`: Größe 0, nie zu Ende
+            return None, f"{pfad} (keine reguläre Datei)"
+        with open(pfad, "rb") as datei:
+            roh = datei.read(MAX_BODY_BYTES + 1)
+        if len(roh) > MAX_BODY_BYTES:
+            return None, f"{pfad} (größer als 1 MB)"
+        return roh.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), None
     except (OSError, UnicodeDecodeError) as fehler:
         return None, f"{pfad} ({type(fehler).__name__})"
 

@@ -695,7 +695,7 @@ class _Lauf:
         (bash würde sie auswerten): sonst None. Bei `<<-` ohne die führenden Tabs der Zeilen, wie bash sie liefert."""
         m = MARKE.fullmatch(roh) if isinstance(roh, str) else None
         eintrag = self.store[int(m.group(1))] if m and int(m.group(1)) < len(self.store) else None
-        if not isinstance(eintrag, list) or len(eintrag) != 1:              # `$((…))` hat keins, ein Heredoc zwei Einträge
+        if not isinstance(eintrag, list) or len(eintrag) != 1:              # `$((…))` hat `[]`, ein Heredoc ist ein `Heredoc`
             return None
         lokal = list(self.store)                    # der Heredoc steht im `store`; die Zerlegung des Skripts legt nur Neues an
         try:
@@ -720,7 +720,7 @@ class _Lauf:
         m = MARKE.fullmatch(roh)
         if not m:
             return False
-        skripte = self.store[int(m.group(1))]       # `$((…))` hat keins, ein Heredoc zwei Einträge
+        skripte = self.store[int(m.group(1))]       # `$((…))` hat `[]`, ein Heredoc ist ein `Heredoc`
         return len(skripte) == 1 and mktemp_ohne_vorlage(tokens(skripte[0]))
 
     def setze(self, ctx, name, roh):

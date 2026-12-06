@@ -262,7 +262,8 @@ class PrBodyQuellen(PrTestBasis):
     def test_unlesbarer_body_blockt(self):
         """Ein Body, den der Hook nicht sicher kennt, darf nicht „geprüft“ durchgehen: ein ungeprüfter oder alter Body ginge
         sonst durch. Jeder Fall liefert sonst einen vollständigen, korrekten Body (die Datei, der Heredoc), damit nur der
-        Grund „unlesbar“ ihn sperrt."""
+        Grund „unlesbar“ ihn sperrt. Ein Optionswort, das der Hook nicht sicher kennt (`$FLAG` mit `FLAG=--draft`, `--$N`,
+        eine ungesetzte Variable), kann `--draft` oder `--fill` sein: es ginge sonst als Positionsargument durch."""
         voll = body()
         datei = self.body_datei(voll)
         self.body_datei(voll, self.repo, "-")                   # eine Datei „-“: `--body-file -` meint stdin, nicht sie
@@ -280,6 +281,9 @@ class PrBodyQuellen(PrTestBasis):
             "Heredoc nicht von cat": (
                 f"gh pr create --body \"$(sed 's/Herkunft/X/' <<'EOF'\n{voll}\nEOF\n)\"", "Expansion"),
             "Heredoc mit Pipe": (f"gh pr create --body \"$(cat <<'EOF' | tr a b\n{voll}\nEOF\n)\"", "Expansion"),
+            "Option aus Variable": (f"FLAG=--draft; gh pr create $FLAG --body-file {datei}", "nicht bestimmbar"),
+            "Option mit Variable im Namen": (f"N=draft; gh pr create --$N --body-file {datei}", "nicht bestimmbar"),
+            "unbestimmte Variable als Option": (f"gh pr create $NS_PR_UNGESETZT --body-file {datei}", "nicht bestimmbar"),
             "Variable im Pfad": ('gh pr create --body-file "$NS_PR_UNGESETZT/body.md"', "nicht bestimmbar"),
             "unbestimmter Unterbefehl": (f'gh pr "$NS_PR_UNGESETZT" --body-file {datei}', "nicht bestimmbar"),
             "cd mit $X": ('cd "$NS_PR_UNGESETZT" && gh pr create --body-file body.md', "Verzeichnis nicht bestimmbar"),
