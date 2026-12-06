@@ -299,6 +299,20 @@ class Schreibweise(EndstandBasis):
                 schreibe(os.path.join(self.echt, geaendert), "geändert\n")
                 self.gesperrt(self.uebergabe(agent=agent), real(pfad))
 
+    def test_falsch_geschriebene_repo_wurzel(self):
+        # Der Pfad liegt unter `ECHT/` statt `echt/`: Relativ zum `realpath` des Toplevels wäre er „outside repository“,
+        # `git status` scheiterte, und die Änderung ginge als Fehlerfall (Exit 0) durch. Zweiter Fall: Ein Ziffern-
+        # Ordner hat keine Schreibweise; den Namen `F.TXT` gegen `f.txt` erkennt nur `samefile`.
+        schreibe(os.path.join(self.echt, "2024", "f.txt"), "f\n")
+        self.commit()
+        faelle = (("w1", os.path.join(self.basis, "ECHT", "a.txt"), self.a),
+                  ("w2", os.path.join(self.echt, "2024", "F.TXT"), os.path.join(self.echt, "2024", "f.txt")))
+        for agent, pfad, geaendert in faelle:
+            with self.subTest(pfad=pfad):
+                self.edit(pfad, agent=agent)
+                schreibe(geaendert, "geändert\n")
+                self.gesperrt(self.uebergabe(agent=agent), real(pfad))
+
     def test_geloeschte_datei_in_anderer_schreibweise(self):
         # Zu einer gelöschten Datei gibt es kein `samefile`: der Ordner und der Name entscheiden.
         pfad = os.path.join(self.echt, "A.TXT")

@@ -592,7 +592,11 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
             merke_fehler(f)
             continue
         for pfad in mit_eintrag:
-            jetzt = _inhalt_hash(pfad)
+            try:                                          # eine unlesbare Datei verwirft keinen Fund einer anderen
+                jetzt = _inhalt_hash(pfad)
+            except OSError as f:
+                merke_fehler(f)
+                continue
             if jetzt != eintraege[pfad]:
                 zaehlend.append((pfad, "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"))
     return zaehlend, fehler
