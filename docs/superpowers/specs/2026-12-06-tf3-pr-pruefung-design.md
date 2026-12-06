@@ -26,7 +26,7 @@ Drei Prosa-Regeln der `auto-feature`-Hauptsession werden zu Code, weil sie sich 
 | `auto-feature/hooks/hauptsession.py` | Modi `bash`, `agent`, `edit`, `skill`, `once` (`:41-48`), Prüfer je (skill, modus) (`:853-861`) | neue Modi `pr` (Bash) und `worktree` (`EnterWorktree`) für `auto-feature`; `NS-BRANCH` zusätzlich im bestehenden `bash`-Prüfer von `auto-feature` |
 | `auto-feature/hooks/shellzerlegung.py` | `zerlege()` gibt nur `.befehle`; Heredoc-Körper liegt in `_Lauf.store` (`:368`, `:622`, `:827`), `Befehl` hat keine Referenz darauf (`:73-86`) | neuer öffentlicher Einstieg, der neben den Befehlen die Heredoc-Körper je Befehl liefert (§ 4.3); `zerlege()` bleibt unverändert |
 | `auto-feature/SKILL.md` Frontmatter (`:7-39`) | fünf Einträge, alle 10 s, `continue` | zwei neue Einträge (§ 4.1) |
-| `test_hookpfade.py` (`:38-39`, `:55-67`) | pinnt die fünf Einträge | pinnt die sieben; Ladeprüfung auch für `prpruefung.py` und `ast.parse` von `agent-stats.py` unter `/usr/bin/python3`. `frontmatter.py` bleibt unverändert |
+| `test_hookpfade.py` (`:38-39`, `:55-67`) | pinnt die fünf Einträge | pinnt die sieben (keine eigene Ladeprüfung, § 5). `frontmatter.py` bleibt unverändert |
 | `auto-feature/scripts/agent-stats.py` | Unterbefehle bis `tests-im-diff` (`:1286-1362`), `ROLLEN` `:400-403` | Unterbefehl `typ` (§ 4.6) |
 | `auto-feature/SKILL.md` Prosa | awk-Rezepte `:286-287`, `:304`; Effort-Tabellen `:174`, `:195-214`; Branch-Regel `:307` | Aufrufe von `pr-check.py` und `typ`, Sätze mit Regel-ID (TF3-D5) |
 | `auto-feature/hooks/test_hauptsession_befehle.py` (`:84-87`, `:114`), `test_briefing_befehle.py` (`:67-70`) | pinnen die awk-Rezepte | pinnen die neuen Aufrufe |
@@ -48,7 +48,7 @@ Zeitbudget (E1): Der Modus `pr` legt seinen `GitLaeufer` mit Budget **25 s** an 
 ### 4.2 Modus `pr`: wann geprüft wird
 
 - Nur mit aktiver `auto-feature`-Marke (wie TF2, § 4.3 der TF2-Spec); ohne Marke oder nach dem Endbefehl Exit 0 ohne Ausgabe, auch mit unvollständigem Body (etwa ein `feature-file`-PR nach dem Lauf). Mit `agent_id` (Subagent) keine Prüfung.
-- Reihenfolge: erst der Vorfilter (Zerlegung, Teilbefehl mit `gh` und Kopf `pr create`, `_gh_kopf`), dann `aktive_marke`. Ohne `gh pr create`: Exit 0 ohne Ausgabe, ohne Markenzugriff (Start- und Endbefehl bleiben damit frei, und eine kaputte Marke ergibt keine zweite `NS-HOOK`-Meldung je Bash-Aufruf).
+- Reihenfolge: erst der Vorfilter (Zerlegung, Teilbefehl mit `gh` und Kopf `pr create` oder `pr new`, `_gh_kopf`; ein Zerlegungsfehler endet hier mit Exit 0 ohne Ausgabe, `bash` sperrt `gh` dann über das Regelwort), dann `aktive_marke`. Ohne `gh pr create`: Exit 0 ohne Ausgabe, ohne Markenzugriff (Start- und Endbefehl bleiben damit frei, und eine kaputte Marke ergibt keine zweite `NS-HOOK`-Meldung je Bash-Aufruf).
 - Fail-closed ist ausdrücklich: `_fehler` (`hauptsession.py:941`) sperrt heute nur Modi aus `FAIL_CLOSED` oder `bash` mit Regelwort; der Modus `pr` bekommt eine eigene Regel „Fehler nach erkanntem `gh pr create` bei aktiver Marke → `NS-HOOK`“.
 - Fehlerverhalten: Mit aktiver Marke fail-closed für `gh pr create` (ein Fehler oder Budget-Überlauf der Prüfung ist ein Block `NS-HOOK` mit Hinweis auf den Handaufruf `pr-check.py pruefe`), sonst fail-open (TF2 E3). Hinweise ohne Block (E3) gehen als `systemMessage` mit Exit 0 hinaus.
 - Hook und CLI rufen dieselbe Funktion von `prpruefung` mit demselben `GitLaeufer` (`LC_ALL=C`, `errors="replace"`).
@@ -177,6 +177,8 @@ Vorhandene Ebenen vor neuen:
 - Pfade mit Tab, Zeilenumbruch, `"` oder `\` zählt `pr-check` anders als der awk-Befehl (git quotet sie auch mit `quotePath=false`, awk zählt sie dann nicht).
 - `NS-BRANCH` sieht nicht: DWIM-Anlage aus einem vorhandenen Remote-Branch (`git switch <x>`, `git checkout <x>`, `git switch --track origin/x`, `git worktree add <pfad> <x>`; der Name existiert dort schon), `git stash branch`, `git fetch origin a:b`.
 - `EnterWorktree` mit `/` im `name`: Ableitung nicht belegt; geprüft wird `worktree-<name>` wörtlich. Mit `worktree.baseRef: head` zweigt das Werkzeug vom aktuellen HEAD ab.
+- Ein `--body` mit `$` oder Backtick ist unlesbar (Expansion nicht statisch bestimmbar); der Skill schreibt Heredoc oder `--body-file` vor.
+- Der Alias `gh pr new` wird wie `gh pr create` geprüft; weitere Aliasse (`gh alias`) sieht der Hook nicht.
 - `--head` mit einem lokalen Branch außer dem aktuellen blockt als unbestimmbar, obwohl er sich rechnen ließe (der Lauf ruft aus dem Worktree auf).
 - Wiederholtes `NS-HOOK` vor `gh pr create`: Die Prosa schreibt vor, keinen Endbefehl zu nutzen, sondern den PR auszulassen und im Abschlussbericht zu melden (§ 4.9).
 - Gestapelte TFs legen ihre Worktrees per Bash an (`EnterWorktree` zweigt vom Default-Branch ab).

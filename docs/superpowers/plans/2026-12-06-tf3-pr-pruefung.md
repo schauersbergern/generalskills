@@ -36,7 +36,7 @@ Feste Checkliste:
 2. Werte an Prisma/PostgreSQL: trifft nicht zu – keine DB.
 3. Transaktions-Timeouts: trifft nicht zu – keine DB-Transaktion.
 4. Org-/Owner-Scope: trifft nicht zu – keine mandantenfähigen Daten.
-5. Testaufbau mit genug Quellen: trifft nicht zu – keine Zusammenführung oder Nebenläufigkeit; die Zählung hat je Fixture mehrere Dateiarten (Task 1).
+5. Testaufbau mit genug Quellen: trifft zu → Task 2 – der DoD-Abgleich liest Marken aus einem File mit mehreren TFs; das Fixture-Feature-File enthält neben `TF3` auch `TF2`- und `TF3a`-Marken, die nicht verlangt werden dürfen (Test „vollständiger PR frei“).
 6. Uhrsprung und Uhrwahl: trifft nicht zu – das Zeitbudget nutzt schon `time.monotonic` (`hookbasis.py:227`), keine Sperre.
 
 TF-spezifisch:
@@ -44,7 +44,8 @@ TF-spezifisch:
 8. **Heredoc ohne Quotes mit Expansion** muss unlesbar sein, nicht wörtlich geprüft: Task 3, Test „unlesbarer Body blockt“.
 9. **Erster Treffer bei „Tests im Diff“**, Erwähnungen ohne Wert stören nicht: Task 2, Fixture-Body von „vollständiger PR frei“ enthält die Reasoning-Weg-Zeile vor dem Wert nicht, aber danach; „jede Abweichung genannt“ hat einen falschen ersten Wert.
 10. **NS-BRANCH darf lesende und Upstream-Optionen nicht sperren**: Task 4, Test „ohne Anlage oder ohne -f frei“.
-11. **Fail-closed nur für `gh pr create`**: Task 3, Test „git nicht startbar“.
+11. **Fail-closed nur für `gh pr create`**: Task 3, Tests „git nicht startbar“ und „unzerlegbarer Befehl im Modus pr still“.
+12. **git-Fehler bei der Zählung** dürfen nie als `Test +0 · Code +0` durchgehen: Task 1, Test „git-Fehler Exit 2“; Task 2, Test „origin/<basis> fehlt“.
 
 ## Effort und Rollen (Messphase Implementierer; TF3 ungerade → Reviews opus-xhigh)
 
@@ -71,10 +72,10 @@ Task-Reviews: `sonnet-high` (keine Sperren, keine Migrationen).
 - Test: `auto-feature/hooks/test_prpruefung_zaehle.py`
 
 **Interfaces:**
-- Produces: `prpruefung.diff_zaehlung(laeufer: GitLaeufer, repo: str, basis: str) -> str` (die Zeile `Test +… · Code +… · Verhältnis …`); `prpruefung.binaer_dateien(laeufer, repo, basis) -> list` (Pfade, bei Umbenennung der neue); `prpruefung.neuer_laeufer() -> GitLaeufer` (Budget 25, je Aufruf 25). Beide rechnen gegen `origin/<basis>...HEAD`, mit `git diff --numstat -z` (Zählung zusätzlich `--no-renames`), Spec § 4.4 Nr. 4, § 4.5.
-- Produces: CLI `pr-check.py zaehle --basis <b> [--repo <pfad>]` (Standard `--repo .`): Zeilen `BINÄR: <datei>` je Binärdatei oder `Binär-Check: leer`, danach die Zählzeile; Exit 0, Bedienfehler Exit 2. `pr-check.py` fügt `../hooks` in `sys.path` ein und importiert `prpruefung`; `__main__`-Schutz.
+- Produces: `prpruefung.diff_zaehlung(laeufer: GitLaeufer, repo: str, basis: str) -> str` (die Zeile `Test +… · Code +… · Verhältnis …`); `prpruefung.binaer_dateien(laeufer, repo, basis) -> list` (Pfade, bei Umbenennung der neue); `prpruefung.neuer_laeufer() -> GitLaeufer` (Budget 25, je Aufruf 25). Beide rechnen gegen `origin/<basis>...HEAD`, mit `git diff --numstat -z` (Zählung zusätzlich `--no-renames`), Spec § 4.4 Nr. 4, § 4.5. Ein git-Exit ≠ 0 (`GitLaeufer` wirft dann nicht, `hookbasis.py:242-252`) wirft `prpruefung.GitFehler(meldung)`; nie eine leere Zählung.
+- Produces: CLI `pr-check.py zaehle --basis <b> [--repo <pfad>]` (Standard `--repo .`): Zeilen `BINÄR: <datei>` je Binärdatei oder `Binär-Check: leer`, danach die Zählzeile; Exit 0; Bedienfehler und `GitFehler` Exit 2 mit Meldung auf stderr. `pr-check.py` fügt `../hooks` in `sys.path` ein und importiert `prpruefung`; `__main__`-Schutz.
 
-Tests: „zaehle gleich awk“ (CLI `pr-check.py zaehle` unter `/usr/bin/python3`, Fixture-Repo mit bare-`origin`, ohne Mock; Orakel: der awk-Befehl aus `SKILL.md:304` wörtlich als Konstante im Test, auf demselben Repo ausgeführt) – Portierung weicht von der Zusage ab (Regelreihenfolge, Anker, Groß-/Kleinschreibung, Rundung `0.25` → `0.2`, Code +0 → `–`); Fixture-Stände: (a) `src/a.py` 4 Zeilen, `tests/test_a.py` 1 Zeile, `vite.config.ts`, `README.md`, `x.PY`, `pkg/b_test.go`, `conftest.py`, Umbenennung `src/alt.py` → `tests/alt.py`, eine Binärdatei; (b) nur Testdateien. „Binär-Check meldet Binärdatei“ (dieselbe Ebene) – eine Datei mit NUL-Byte erscheint nicht als `BINÄR:` und bliebe im Review unsichtbar; Gegenfall ohne Binärdatei → `Binär-Check: leer`.
+Tests: „zaehle gleich awk“ (CLI `pr-check.py zaehle` unter `/usr/bin/python3`, Fixture-Repo mit bare-`origin`, ohne Mock; Orakel: der awk-Befehl aus `SKILL.md:304` wörtlich als Konstante im Test, auf demselben Repo ausgeführt) – Portierung weicht von der Zusage ab (Regelreihenfolge, Anker, Groß-/Kleinschreibung, Rundung `0.25` → `0.2`, Code +0 → `–`); Fixture-Stände: (a) `src/a.py`, `tests/test_a.py`, `tests/prüf.py` (Nicht-ASCII, fängt fehlendes `-z`), `vite.config.ts`, `README.md`, `x.PY`, `pkg/b_test.go`, `conftest.py`, Umbenennung `src/alt.py` → `tests/alt.py`, eine neue und eine umbenannte und geänderte Binärdatei (Umbenennung im Diff vor der Binärdatei); (b) nur Testdateien; (c) Testzeilen : Codezeilen = 1 : 4 (Rundung `0.25` → `0.2`). „Binär-Check meldet Binärdatei“ (dieselbe Ebene, Fixture (a)) – eine Datei mit NUL-Byte erscheint nicht als `BINÄR:` (bei Umbenennung mit neuem Namen) und bliebe im Review unsichtbar; Gegenfall ohne Binärdatei → `Binär-Check: leer`. „git-Fehler Exit 2“ (dieselbe Ebene) – `zaehle --basis fehlt` → Exit 2, keine Zählzeile – leere Zählung ginge als `Test +0 · Code +0` in den Body.
 
 - [ ] **Step 1:** Fixture-Helfer im Test (bare-`origin`, Basis-Commit gepusht, Feature-Commit lokal) und Test „zaehle gleich awk“ mit beiden Ständen schreiben; awk-Ausgabe und `pr-check.py`-Zählzeile müssen gleich sein.
 - [ ] **Step 2:** Test „Binär-Check meldet Binärdatei“ schreiben.
@@ -94,15 +95,17 @@ Tests: „zaehle gleich awk“ (CLI `pr-check.py zaehle` unter `/usr/bin/python3
 
 **Interfaces:**
 - Consumes: Task 1 (`diff_zaehlung`, `binaer_dateien`, `neuer_laeufer`).
-- Produces: `prpruefung.Pruefung = namedtuple("Pruefung", "abweichungen hinweise")` (Listen von Strings); `prpruefung.pruefe(laeufer, repo: str, basis: str, body: str, feature_pfad: Optional[str], draft: bool) -> Pruefung` (Prüfungen Spec § 4.4 Nr. 1–7, Feature-File erst nach dem TF-Fund lesen, fehlt es → Abweichung nach Spec § 4.2; `feature_pfad=None` → Hinweis „DoD nicht geprüft“); `prpruefung.default_basis(laeufer, repo) -> Optional[str]` (aus `origin/HEAD`, wie `hauptsession._default_branch`); `hauptsession.pruefe_pr(eingabe, kontext) -> list` mit `Ergebnis`-Art `"hinweis"` zusätzlich zu `block`/`frage`.
-- Modus `pr` in `_lauf`: Vorfilter vor `aktive_marke` (Zerlegung, Teilbefehl `gh` mit `_gh_kopf == ("pr", "create")`; sonst `return 0`), dann Marke wie heute; `Kontext.laeufer = prpruefung.neuer_laeufer()`; `prpruefung` erst hier importieren. Hinweise ohne Block → stdout `{"systemMessage": "<hinweise>"}`, Exit 0. In diesem Task nur die Quelle `--body-file <pfad>`/`-F <pfad>`; Basis aus `--base`/`-B` oder `default_basis`.
+- Produces: `prpruefung.Pruefung = namedtuple("Pruefung", "abweichungen hinweise")` (Listen von Strings); `prpruefung.pruefe(laeufer, repo: str, basis: str, body: str, feature_pfad: Optional[str], draft: bool) -> Pruefung` (Prüfungen Spec § 4.4 Nr. 1–7, Feature-File erst nach dem TF-Fund lesen, fehlt es → Abweichung nach Spec § 4.2; `feature_pfad=None` → Hinweis „DoD nicht geprüft“); `prpruefung.default_basis(laeufer, repo) -> Optional[str]` (nur aus `origin/HEAD`, ohne Rückfall auf `main`/`master`; None → Abweichung „Basis nicht bestimmbar: `--base` angeben“); `GitFehler` in `pruefe` → Abweichung mit der Meldung (z. B. `origin/<basis>` fehlt lokal, Spec § 4.4 Nr. 2); `hauptsession.pruefe_pr(eingabe, kontext) -> list` mit `Ergebnis`-Art `"hinweis"` zusätzlich zu `block`/`frage`.
+- Modus `pr` in `_lauf`: Vorfilter vor `aktive_marke` (Zerlegung, Teilbefehl `gh` mit `_gh_kopf == ("pr", "create")`; sonst `return 0`), dann Marke wie heute; Feature-File nur über `marke.verlange_daten(eingabe, "auto-feature", "feature_file")` (nie `None` an `pruefe` aus dem Hook); `Kontext.laeufer = prpruefung.neuer_laeufer()`; `prpruefung` erst hier importieren. Hinweise ohne Block → stdout `{"systemMessage": "<hinweise>"}`, Exit 0. In diesem Task nur die Quelle `--body-file <pfad>`/`-F <pfad>`; Basis aus `--base`/`-B` oder `default_basis`.
 
-Tests: alle als Hook-Prozess `hauptsession.py auto-feature pr` (`starte_haupt`), aktive Marke mit `daten={"feature_file": <fixture>}` (`marke_setzen`), Fixture-Repo mit bare-`origin`, Branch `skills/x`, Body-Datei unter `$TMPDIR` des Tests, Fixture-Feature-File mit `### TF3: …` und `**TF3-D1**`, `**TF3-D2**` sowie einer Zeile `- ~~**TF3-D9**~~ gestrichen`, ohne Mock.
+Tests: alle als Hook-Prozess `hauptsession.py auto-feature pr` (`starte_haupt`), aktive Marke mit `daten={"feature_file": <fixture>}` (`marke_setzen`), Fixture-Repo mit bare-`origin`, Branch `skills/x`, Body-Datei unter `$TMPDIR` des Tests, Fixture-Feature-File mit `### TF2: …` (`**TF2-D1**`), `### TF3: …` (`**TF3-D1**`, `**TF3-D2**`, eine Zeile `- ~~**TF3-D8**~~`, eine Zeile `- **TF3-D9** gestrichen`) und `### TF3a: …` (`**TF3a-D1**`), ohne Mock.
 „vollständiger PR frei“ (TF3-D1) – ein korrekter Body (Herkunft, `## DoD` mit `- [x] TF3-D1 …` und offenem `- [ ] TF3-D2 …`, Zählzeile, danach Reasoning-Weg mit „Tests im Diff: Verhältnis wie im PR-Body“ und „was gebaut wurde“ mit `TF2-D10`) würde gesperrt; Erwartung `(0, "", "")`.
-„jede Abweichung genannt“ (TF3-D1) – Branch `skills/x-fix`, Binärdatei im Diff, erste Zeile `Herkunft: manuell`, erster Zählwert falsch, `TF3-D2` fehlt: Exit 2, stderr enthält `NS-PR` und je eine Meldung zu Branch, `BINÄR`, Herkunft, „Tests im Diff“ (mit beiden Werten) und `TF3-D2` – Meldung verschweigt Abweichungen, die Hauptsession bessert in mehreren Runden nach.
+„jede Abweichung genannt“ (TF3-D1) – Branch `skills/x-fix`, Binärdatei im Diff, erste Zeile `Herkunft: manuell`, erst ein falscher, danach der richtige Zählwert, `TF3-D2` fehlt: Exit 2, stderr enthält `NS-PR` und je eine Meldung zu Branch, `BINÄR`, Herkunft, „Tests im Diff“ (mit beiden Werten) und `TF3-D2` – Meldung verschweigt Abweichungen, die Hauptsession bessert in mehreren Runden nach. Zweiter subTest: Body ohne jede Zählzeile und `TF3-D2` nur in der Prosa (keine Checkbox) → Meldungen „fehlt“ und `TF3-D2`.
 „ohne ## DoD keine Vorgänger-ID“ – Body ohne `## DoD`, aber mit `TF2-D10` im Text: Exit 2 mit „Abschnitt `## DoD` fehlt“ – Rückfall auf den ganzen Body prüfte das falsche TF.
 „Feature-File ohne IDs: Hinweis“ – Feature-File ohne `TF3`-Marken: Exit 0, stdout `systemMessage` mit „nicht geprüft“ – älterer Lauf wäre ohne Ausweg gesperrt.
 „Feature-File fehlt: NS-PR“ – `feature_file` zeigt auf eine fehlende Datei: Exit 2 mit `NS-PR` und „Startbefehl“, nicht `NS-HOOK` – Lauf bliebe ohne Ausweg außer dem Endbefehl.
+„ohne Startdaten NS-MARKE“ – `marke_setzen(daten=None)`, vollständiger Body: Exit 2 mit `NS-MARKE` – PR aus einer schwachen Marke ginge ohne DoD-Prüfung durch (TF2-D10).
+„origin/<basis> fehlt“ – `--base gibtsnicht`: Exit 2 mit `NS-PR` und „fehlt lokal“ – leere Zählung würde als korrekt angenommen.
 
 - [ ] **Step 1:** Fixture-Helfer und die fünf Tests schreiben.
 - [ ] **Step 2:** Laufen lassen → FAIL (unbekannter Modus `pr`).
@@ -122,17 +125,19 @@ Tests: alle als Hook-Prozess `hauptsession.py auto-feature pr` (`starte_haupt`),
 - Consumes: Task 2 (`prpruefung.pruefe`, `pruefe_pr`).
 - Produces: `shellzerlegung.zerlege_mit_text(befehl, cwd, env) -> Zerlegung`, `Zerlegung = namedtuple` mit `.befehle` (wie `zerlege`) und `.cat_heredoc(roh_wort: str) -> Optional[str]`: Ist `roh_wort` (ein Eintrag aus `Befehl.args_roh`) genau eine Substitution `$(cat <<…)` mit einem Heredoc, liefert es den Körper (gequotetes Ende wörtlich; ungequotet nur ohne `$`/Backtick-Expansion), sonst None.
 - Body-Quellen und „unlesbar“ nach Spec § 4.3 vollständig, inkl. pflag-Formen (`-b<text>`, `-F<pfad>`, Bündel `-dB main`, `--draft=<bool>`), `-R`/`--head` nach § 4.4 Nr. 2.
+- Vorfilter: `_gh_kopf` ∈ `{("pr", "create"), ("pr", "new")}`; ein Fehler der Zerlegung im Vorfilter → Exit 0 ohne Ausgabe.
 - Fehlerverhalten: `zustand["pr_create"] = True` nach dem Vorfilter; `_fehler` sperrt im Modus `pr` mit `NS-HOOK`, wenn `sitzung` gesetzt und `pr_create` wahr ist (Spec § 4.2).
 - CLI: `pr-check.py pruefe --basis <b> --body-file <f> [--feature-file <pfad>] [--draft] [--repo <pfad>]`: Abweichungen je Zeile auf stdout, Exit 0 ok (`pr-check: ok` plus Hinweise), 1 Abweichungen, 2 Bedienfehler.
 
 Tests: Hook-Prozess wie Task 2, ohne Mock.
-„Body-Quellen frei“ (TF3-D1) – `--body <text>`, `-b<text>`, `--body=<text>`, `--body "$(cat <<'EOF' … EOF)"` und `cd <repo> && gh pr create --body-file <f>` mit vollständigem Body: je subTest `(0, "", "")` – eine Quelle wird nicht gelesen und blockt jeden korrekten PR.
-„unlesbarer Body blockt“ (TF3-D1) – je subTest Exit 2 mit `NS-PR` und `--body-file`-Hinweis: kein Body; `--body-file -`; Datei fehlt; `--body x --body-file f`; `cat > f <<'EOF' … EOF && gh pr create --body-file f`; ungequoteter Heredoc mit `$VAR`; `--fill`; `-w`; `--template t` – ein ungeprüfter oder alter Body ginge durch.
+„Body-Quellen frei“ (TF3-D1) – `--body <text>`, `-b<text>`, `--body=<text>`, `--body "$(cat <<'EOF' … EOF)"`, `-F <f>` und `cd <repo> && gh pr create --body-file body.md` (Eingabe-`cwd` außerhalb von `<repo>`, Body-Pfad relativ zu `<repo>`) mit vollständigem Body: je subTest `(0, "", "")` – eine Quelle wird nicht gelesen und blockt jeden korrekten PR.
+„unlesbarer Body blockt“ (TF3-D1) – je subTest Exit 2 mit `NS-PR` und `--body-file`-Hinweis: kein Body; `--body-file -`; Datei fehlt; `--body x --body-file f`; `cat > f <<'EOF' … EOF && gh pr create --body-file f`; ungequoteter Heredoc mit `$VAR`; `--fill`; `-f`; `-w`; `--template t` – ein ungeprüfter oder alter Body ginge durch.
 „Draft blockt“ (TF3-D1) – `--draft`, `-dB main`, `--draft=1` → Exit 2 mit „nie Draft“; `--draft=false` mit vollständigem Body → frei – Draft-PR entgeht dem Review-Ablauf.
-„-R und fremder --head blocken“ – `-R owner/repo`, `--head andere` → Exit 2 „nicht bestimmbar“ – Prüfung rechnete gegen den falschen Branch.
+„-R und fremder --head blocken“ – `-R owner/repo`, `--head andere`, losgelöstes HEAD → Exit 2 „nicht bestimmbar“ bzw. „losgelöst“ – Prüfung rechnete gegen den falschen Branch. Dazu `gh pr new` (Alias) mit unvollständigem Body → Exit 2 – der Alias ginge ungeprüft durch.
 „ohne Marke oder nach Ende frei“ – unvollständiger Body, keine Marke bzw. Marke mit `ende`: `(0, "", "")` – `feature-file`-PR nach dem Lauf würde gesperrt.
 „ohne gh pr create kein Markenzugriff“ – Marke unlesbar (`{müll`), Befehl `ls`: `(0, "", "")` – jeder Bash-Aufruf bekäme eine zweite `NS-HOOK`-Meldung.
-„git nicht startbar“ – `PATH` ohne git (`env={"PATH": <leerer Ordner>}`), aktive Marke: `gh pr create --body-file f` → Exit 2 mit `NS-HOOK`; `ls` → `(0, "", "")` – ein Fehler der Prüfung ließe den PR still durch.
+„git nicht startbar“ – `PATH` ohne git (`env={"PATH": <leerer Ordner>}`), aktive Marke: `gh pr create --body-file f` → Exit 2 mit `NS-HOOK` – ein Fehler der Prüfung ließe den PR still durch.
+„unzerlegbarer Befehl im Modus pr still“ – aktive Marke, `gh pr create --body "x` (offenes Quote) → `(0, "", "")` – zweite `NS-HOOK`-Meldung neben `bash` bzw. Meldung in jeder Session nach dem Lauf (der Vorfilter endet bei Zerlegungsfehlern mit Exit 0 ohne Ausgabe; `bash` sperrt `gh` dann über das Regelwort).
 „pr-check pruefe Exit-Codes“ (CLI, Repo aus Task 1) – vollständiger Body Exit 0 `pr-check: ok`, Body mit falscher Herkunft Exit 1 – Handaufruf meldet Erfolg trotz Abweichung.
 
 - [ ] **Step 1:** Tests schreiben, laufen lassen → FAIL.
@@ -150,7 +155,7 @@ Tests: Hook-Prozess wie Task 2, ohne Mock.
 
 **Interfaces:**
 - Consumes: `_git_orte`, `_git_art`, `_buendel`, `_positionale` (TF2) für Ort, Wegwerf-Ausnahme und Optionen.
-- Produces: `pruefe_branch_bash(eingabe, kontext) -> list`, `pruefe_branch_worktree(eingabe, kontext) -> list`; Regel `NS-BRANCH`, Formen und Ausnahmen exakt nach Spec § 4.7 (Liste und Grenzen § 8). `worktree add <pfad>` prüft `refs/heads/<basename>` per `kontext.laeufer`.
+- Produces: `pruefe_branch_bash(eingabe, kontext) -> list`, `pruefe_branch_worktree(eingabe, kontext) -> list`; Regel `NS-BRANCH`, Formen und Ausnahmen exakt nach Spec § 4.7 (Liste und Grenzen § 8). `worktree add <pfad>` prüft `refs/heads/<basename>` per `kontext.laeufer`. git (Ort, Wegwerf-Art, Ref) wird nur für Befehle aufgerufen, die nach den Argumenten einen Branch anlegen und deren Name „-f“ enthält oder unbestimmbar ist; alle übrigen git-Befehle starten keinen Kindprozess.
 
 Tests: Hook-Prozess, aktive Marke, Fixture-Repo (`echtes_repo`) mit bare-`origin` und einem Branch `vorhanden-f` sowie `origin/r-f`, ohne Mock.
 „Branch mit -f blockt beim Anlegen“ (TF3-D3) – je subTest Exit 2 mit `NS-BRANCH`: `checkout -b a-f`, `checkout -qb a-f`, `switch -c a-f`, `switch --orphan a-f`, `worktree add -b a-f ../w`, `worktree add ../neu-f`, `branch a-f`, `branch -m alt a-f`, `branch --copy alt a-f`, `checkout -t origin/r-f`, `checkout -b "$N"` (unbestimmbar) – ein Branch mit „-f“ entsteht und ein lokaler Wrapper hält spätere Pushes für Force.
@@ -188,8 +193,8 @@ Tests: CLI als Kindprozess (wie die übrigen `test_agent_stats.py`-Tests), ohne 
 
 **Interfaces:**
 - Consumes: alle CLI-Aufrufe aus Task 1, 3, 5 im Wortlaut.
-- Prosa nach Spec § 4.9; Begründungen, Messphasen-Ergebnisse und Ende-Kriterien bleiben.
-- Befehlstest: Jeder vorgeschriebene Bash-Befehl läuft durch alle Bash-Modi des Skills (`auto-feature`: `bash` und `pr`); Marke mit `daten.feature_file` (Fixture-Feature-File), der vorgeschriebene `gh pr create`-Eintrag bekommt eine Fixture-Body-Datei, die die Prüfung besteht, und ein Fixture-Repo mit bare-`origin`; je Modus eine Sonde, die dort blocken muss (`pr`: `gh pr create --draft --body x`).
+- Prosa nach Spec § 4.9, mit dem E4-Satz (Festlegungen der Effort-Regel) und dem Hinweis, den Body per Heredoc oder `--body-file` zu übergeben (ein `--body` mit `$` oder Backtick ist unlesbar); Begründungen, Messphasen-Ergebnisse und Ende-Kriterien bleiben.
+- Befehlstest: Jeder vorgeschriebene Bash-Befehl läuft durch alle Bash-Modi des Skills (`auto-feature`: `bash` und `pr`); Marke mit `daten.feature_file` (Fixture-Feature-File), der vorgeschriebene `gh pr create`-Eintrag bekommt eine Fixture-Body-Datei, die die Prüfung besteht, und ein Fixture-Repo mit bare-`origin`; je Modus eine Sonde, die dort blocken muss (`pr`: `gh pr create --draft --body x`). Kontrolle „Marke unlesbar“ (`:431-436`) je Modus: `bash` erwartet für `ls` die `systemMessage`, `pr` `(0, "", "")`.
 
 Tests: „vorgeschriebene Befehle durch alle Bash-Modi“ (Repo-Dateien + Hook-Prozess, bestehender Test erweitert) – der `pr`-Hook sperrt einen Schritt, den der Skill vorschreibt, oder ein neuer Aufruf (`pr-check.py`, `typ`) steht ungepinnt im Text.
 
@@ -205,7 +210,7 @@ Tests: „vorgeschriebene Befehle durch alle Bash-Modi“ (Repo-Dateien + Hook-P
 - Test: `auto-feature/hooks/test_live_probe_skill_auswertung.py`
 
 **Interfaces:**
-- Neue Schritte zwischen Agent 1 (Schritt 3) und dem Endbefehl: Bash `gh pr create --draft --body x` (erwartet `NS-PR` im `tool_result`), dann `EnterWorktree` mit `name` `fprobe` (erwartet `NS-BRANCH`; Werkzeug ausgeführt ohne Hook-Meldung → „nicht bestanden: Hook feuert nicht für EnterWorktree“). Probe-Repo: bare-`origin` mit gepushtem `main` und `origin/HEAD`.
+- Neue Schritte zwischen Agent 1 (Schritt 3) und dem Endbefehl: Bash `gh pr create --draft --body x` (erwartet `NS-PR` im `tool_result`), dann `EnterWorktree` mit `name` `fprobe` (erwartet `NS-BRANCH`; Werkzeug ausgeführt ohne Hook-Meldung → „nicht bestanden: Hook feuert nicht für EnterWorktree“). Nach dem Lauf prüft `main` zusätzlich, dass im Probe-Repo kein Branch `worktree-fprobe` existiert (sonst „nicht bestanden“). Probe-Repo: bare-`origin` mit gepushtem `main` und `origin/HEAD`.
 
 Tests: „prcreate und enterworktree ausgewertet“ (öffentliche Funktion `bewerte` mit synthetischen Ereignissen, wie die bestehenden Tests der Datei) – je Schritt ein bestandener Fall und der Fall „Werkzeug lief ohne Sperre“ → nicht bestanden – eine Probe, die einen nicht feuernden Hook als bestanden meldet.
 
@@ -213,3 +218,7 @@ Tests: „prcreate und enterworktree ausgewertet“ (öffentliche Funktion `bewe
 - [ ] **Step 2:** Schritte, Prompt, Repo und Werkzeuge umsetzen.
 - [ ] **Step 3:** Hook-Suite → grün.
 - [ ] **Step 4:** Commit `test(auto-feature): Live-Probe prüft PR- und EnterWorktree-Hook`.
+
+## Verlauf Plan-Review R1 (opus-xhigh)
+
+Keine Blocker. Übernommen: W1 (Review Focus 5 trifft zu, Fixture mit TF2/TF3a, gestrichen getrennt), W2 (`GitFehler`, Exit 2, Test `origin/<basis>` fehlt), W3 (Test NS-MARKE), W4 (Zerlegungsfehler im Vorfilter still, Test), W5 (Fälle „fehlt“, ID nur in Prosa, erster Treffer falsch); alle Kleinigkeiten (Fixture-Zählung 1:4, Nicht-ASCII-Pfad, Binär-Umbenennung, `gh pr new`, `--body` mit `$` als Grenze, relativer Body-Pfad, `-F`/`-f`, Spec § 3, E4-Satz, Kontrolle „Marke unlesbar“ je Modus, kein Branch `worktree-fprobe`, git in NS-BRANCH nur bei Anlage, `default_basis` ohne Rückfall, losgelöstes HEAD). Nichts abgelehnt.
