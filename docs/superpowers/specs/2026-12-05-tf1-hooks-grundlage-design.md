@@ -328,3 +328,9 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - Aus Re-Review T5 R1, als Grenze:
   - Eine gelöschte Datei in falscher Schreibweise wird nicht erkannt, wenn ihr Ordnername keinen Buchstaben hat oder der Ordner mitgelöscht ist. Dann gibt es keinen `samefile`, und der Vergleich läuft als Text.
   - Neben einem Block (Exit 2) erreicht die zusätzliche `systemMessage` den User womöglich nur über `hookfehler.log`.
+
+### 13.5 Nachtrag aus Task-Review T6
+
+- TF1-D9: Den Nachweis „jeder Modus liefert mit kleinster Eingabe Exit 0“ trägt der Bestandstest `KleinsteGueltigeEingabe.test_jeder_modus_laesst_durch`. Den Nachweis „Block in allen vier Typen gleich, Modi, Matcher, `onFailure`“ trägt `test_agent_typen_…`. Die Dubletten in `test_hookpfade.py` sind gestrichen.
+- Der Leser `frontmatter.lies_hooks` beendet den Block nur an einem Top-Level-Schlüssel. Kommentare im Block sind ein Fehler, also strenger als YAML.
+- Die Matcher-Zeichenprüfung für `*/SKILL.md` kommt mit dem ersten Skill-Hook (TF2).
