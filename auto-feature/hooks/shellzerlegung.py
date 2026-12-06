@@ -13,6 +13,8 @@ Subshell-Kontext. Weggelassen sind die SQL-, DB-, `rm`-Ziel- und git-Teile. Geä
 - Je Befehl `umleitungen`: die Ausgabe-Umleitungen `(operator, ziel, roh)` (TF2 Spec § 4.4). Eine Umleitung ohne Kommando
   (`> x.py`) oder nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) ergibt
   einen `Befehl` mit leerem Namen. Er zählt weder für `kette_erster` noch für `kette_mehrere` (TF1 unverändert).
+- Operator ist nur ein unquotiertes Operatorzeichen (`Operator` aus `tokens`): `'<'`, `"|"` und `\\;` sind Wörter und
+  verschlucken keine echte Umleitung dahinter.
 - `gesetzte_variablen` liefert die Namen, die irgendwo im Aufruf gesetzt werden (Spec § 4.5); `NAME=$(mktemp …)` ohne
   Pfadvorlage setzt `NAME` auf einen Platzhalter unter `$TMPDIR` oder `/tmp` (Spec § 9 W6, § 10).
 
@@ -391,6 +393,52 @@ AUSGABE = {"&>>", ">>", ">&", "&>", ">|", "<>", ">"}      # Umleitungen, die in 
 DESKRIPTOR = re.compile(r"^(?:\d+-?|-)$")           # `>&2`, `>&1-`, `>&-`: Dateideskriptor, kein Ziel
 
 
+OPERATORZEICHEN = ";&|()<>\n"
+# Quotierte und escapte Operatorzeichen stehen für shlex als private Zeichen im Text (wie `MARKE`, in keinem Befehl): Sie
+# gelten dort als Wortzeichen und kommen nach dem Zerlegen als die echten Zeichen in ein Wort zurück.
+MASKE = {c: chr(0xE100 + i) for i, c in enumerate(OPERATORZEICHEN)}
+ENTMASKE = {ord(v): k for k, v in MASKE.items()}
+
+
+class Operator(str):
+    """Ein unquotierter Operator aus `tokens`. Ein Wort mit demselben Text (`'<'`, `"|"`, `\\;`) ist ein einfaches `str`: Wer
+    ein Token als Operator liest, prüft vorher `ist_op`, sonst gälte das quotierte Zeichen als Umleitung oder Trenner."""
+    __slots__ = ()
+
+
+def ist_op(tok, *ops):
+    """True, wenn `tok` ein unquotierter Operator aus `ops` ist."""
+    return isinstance(tok, Operator) and tok in ops
+
+
+def maskiere(text):
+    """Ersetzt Operatorzeichen in einfachen und doppelten Quotes und hinter einem Backslash (außerhalb einfacher Quotes)
+    durch private Zeichen, wie die Shell sie als Wortzeichen liest. Die Quotes bleiben stehen, `shlex` entfernt sie."""
+    aus = []
+    quote = ""                                 # "" außerhalb, sonst das offene Quote-Zeichen
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+            aus.append(MASKE.get(c, c))
+        elif c == "\\" and i + 1 < n:           # escaptes Zeichen, auch in "…": nicht als Operator, nicht als Quote
+            aus.append(c + MASKE.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            aus.append(MASKE.get(c, c))
+        else:
+            if c in "'\"":
+                quote = c
+            aus.append(c)
+        i += 1
+    return "".join(aus)
+
+
 def operatoren_teilen(tok):
     aus = []
     i = 0
@@ -406,17 +454,18 @@ def operatoren_teilen(tok):
 
 
 def tokens(text):
-    text = text.replace("\\\n", " ")
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    """Wörter (`str`) und unquotierte Operatoren (`Operator`) des Texts."""
+    text = maskiere(text.replace("\\\n", " "))
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATORZEICHEN)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
     aus = []
     for t in lex:
-        if t and all(c in ";&|()<>\n" for c in t):
-            aus.extend(operatoren_teilen(t))
+        if t and all(c in OPERATORZEICHEN for c in t):
+            aus.extend(Operator(o) for o in operatoren_teilen(t))
         else:
-            aus.append(t)
+            aus.append(t.translate(ENTMASKE))
     return aus
 
 
@@ -438,7 +487,8 @@ def einfache_befehle(toks):
     `} > x`, `done > x`) ist ebenfalls ein Ereignis, mit leeren Wörtern.
 
     Die Muster eines `case` (`a|b)`) sind weder Befehle noch Subshell-Klammern; eine Array-Zuweisung
-    `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell.
+    `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell. Operator ist nur ein `Operator` aus `tokens`: ein
+    quotiertes oder escaptes Zeichen (`'<'`, `\\;`) ist ein Wort, auch wenn es wie ein Operator aussieht.
     """
     ereignisse = []
     woerter, here, ziele, ausgaben = [], [], [], []
@@ -454,46 +504,47 @@ def einfache_befehle(toks):
 
     while i < len(toks):
         t = toks[i]
+        op = t if isinstance(t, Operator) else ""
         if cases and cases[-1] == "muster":
-            if t == ")":
+            if op == ")":
                 cases[-1] = "rumpf"
             elif t == "esac":
                 cases.pop()
-        elif cases and t == ";;":
+        elif cases and op == ";;":
             abschliessen()
-            letzter = t
+            letzter = str(t)
             cases[-1] = "muster"
         elif cases and t == "esac" and not woerter:
             cases.pop()
         elif t == "in" and case_kopf(woerter):
             abschliessen()
             cases.append("muster")
-        elif t == "(" and woerter and ARRAY_ZUWEISUNG.match(woerter[-1]):
+        elif op == "(" and woerter and ARRAY_ZUWEISUNG.match(woerter[-1]):
             j = i + 1                              # Array-Zuweisung: bis zur schließenden Klammer ein Wort
-            while j < len(toks) and toks[j] != ")":
+            while j < len(toks) and not ist_op(toks[j], ")"):
                 j += 1
             innen = "".join(toks[i + 1:j])
             woerter[-1] += MARKE_AUF + MARKE_ZU + "".join(m.group(0) for m in MARKE.finditer(innen))
             i = j
-        elif t in ("(", ")"):
+        elif op in ("(", ")"):
             abschliessen()
-            ereignisse.append((t,))
-        elif t in TRENNER:
+            ereignisse.append((str(op),))
+        elif op in TRENNER:
             hatte_befehl = bool(woerter or here)
             abschliessen()
-            if not (t == "\n" and not hatte_befehl and letzter in FORTSETZUNG):
-                letzter = t
-        elif t in UMLEITUNG:
+            if not (op == "\n" and not hatte_befehl and letzter in FORTSETZUNG):
+                letzter = str(op)
+        elif op in UMLEITUNG:
             if woerter and woerter[-1].isdigit():
                 woerter.pop()                      # 2>&1: Dateideskriptor gehört zur Umleitung
-            if i + 1 < len(toks) and toks[i + 1] != "(":    # `<(cmd)`: Subshell, kein Umleitungsziel
-                if t == "<<<":
+            if i + 1 < len(toks) and not ist_op(toks[i + 1], "("):    # `<(cmd)`: Subshell, kein Umleitungsziel
+                if op == "<<<":
                     here.append(toks[i + 1])
                 else:
                     ziele.append(toks[i + 1])
-                    if t in AUSGABE and not (t == ">&" and DESKRIPTOR.match(toks[i + 1])) \
-                            and not all(c in ";&|()<>\n" for c in toks[i + 1]):
-                        ausgaben.append((t, toks[i + 1]))
+                    if op in AUSGABE and not (op == ">&" and DESKRIPTOR.match(toks[i + 1])) \
+                            and not isinstance(toks[i + 1], Operator):
+                        ausgaben.append((str(op), toks[i + 1]))
                 i += 1                             # Ziel der Umleitung überspringen
         else:
             woerter.append(t)

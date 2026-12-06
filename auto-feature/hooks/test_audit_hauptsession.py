@@ -381,7 +381,10 @@ class AuditBash(AuditBasis):
                 ("Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern x > {self.repo}/a.ts"),
                 ("Umleitung ohne Kommando", f"> {self.repo}/a.ts"),
                 ("Umleitungsziel unbestimmt", f"ls {a} > $UNSET"),
-                ("Lese-Schreib-Umleitung ins Repo", f"ls {a} <> {self.repo}/x"),
+                # Ein quotiertes Operatorzeichen ist ein Wort: Es darf das folgende `>` nicht als Ziel verschlucken.
+                ("quotiertes < vor der Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern '<' > {self.repo}/a.ts"),
+                ("quotiertes <> vor der Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern '<>' > {self.repo}/a.ts"),
+                ("quotiertes > vor der Umleitung ins Repo", f'python3 -I {s}/scripts/bericht.py rendern ">" > {self.repo}/a.ts'),
                 ("Lese-Schreib-Umleitung in die Arbeitskopie", f"ls {a} <> {self.kopie}/x"),
                 ("Lese-Schreib-Umleitung hinter bericht.py", f"python3 -I {s}/scripts/bericht.py rendern x <> {self.repo}/a.ts"),
                 ("agent-stats summarize", f"python3 {st} summarize {a}/s.md"),
