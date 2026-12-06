@@ -309,3 +309,6 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - git < 2.31 (`--path-format`) ist ungeprüft, die Annahme lautet fail-closed. Der Budget-Zweig `rest <= 0` und der Timeout von 5 s bleiben ohne Test: Ein Test bräuchte mehr als 7 s, und ein hängendes git endet über `onFailure: block` ohnehin im Block.
 - Tests unter einer Temp-Wurzel (ein CI-Klon unter `/tmp`) scheitern in `test_dynamische_temp_wurzeln` und `NsGitOhneNaht`. Das Repo hat keine CI.
 - Die Härtung der git-Aufrufe (fsmonitor, Filter, `LC_ALL`, Prompt) ist nur bei `git status` beobachtbar. Ihr Test kommt deshalb in Task 5 (NS-ENDSTAND, Marker-Datei), nicht in Task 4.
+- Aus Re-Review T4 R1, Grenzen:
+  - OLDPWD wird auch bei gescheitertem `cd` gesetzt (bash lässt ihn dann unverändert).
+  - Nicht exportierte Shell-Variablen gelten im Kindskript `bash -c '…'` weiter als bekannt (`d=W; bash -c 'cd "$d" && git stash'`). Das ist ein Fehldurchlass nur bei gebautem Befehl.
