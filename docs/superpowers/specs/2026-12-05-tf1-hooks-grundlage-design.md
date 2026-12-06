@@ -325,3 +325,6 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
   - `stop` überspringt nur bei `.handback` = `ok`. Das ist strenger als § 4.7.
   - `systemMessage` nur auf stdout.
   - `cwd=<toplevel>` statt `-C`.
+- Aus Re-Review T5 R1, als Grenze:
+  - Eine gelöschte Datei in falscher Schreibweise wird nicht erkannt, wenn ihr Ordnername keinen Buchstaben hat oder der Ordner mitgelöscht ist. Dann gibt es keinen `samefile`, und der Vergleich läuft als Text.
+  - Neben einem Block (Exit 2) erreicht die zusätzliche `systemMessage` den User womöglich nur über `hookfehler.log`.
