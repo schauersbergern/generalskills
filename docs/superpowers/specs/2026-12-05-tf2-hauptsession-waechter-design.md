@@ -26,7 +26,7 @@ Startdaten kommen über einen **Startbefehl**, den die Hauptsession als ersten S
 |---|---|---|
 | `auto-feature/hooks/marke.py` | fehlt | neu: Lauf-Marke (Bibliothek und CLI `start`/`ende`), § 4.2 |
 | `auto-feature/hooks/hauptsession.py` | fehlt | neu: Einstieg der Skill-Hooks, Argumente `<skill> <modus>`, Modi `bash`, `agent`, `edit`, `skill`, `once`, § 4.3–4.9 |
-| `auto-feature/hooks/shellzerlegung.py` | `Befehl` ohne Umleitungsziele (`:70-83`); `&>>` wird in `&>` und `>` geteilt (Operatorliste `:375`); Umleitungen nach `}`, `)`, `done`, `fi`, `esac` und ohne Kommando gehen verloren (`:434-438`, `:509-527`, `:716-724`) | `Befehl.umleitungen`: Liste `(operator, ziel)`, Ziel expandiert oder `None` (unbestimmt); § 4.4 |
+| `auto-feature/hooks/shellzerlegung.py` | `Befehl` ohne Umleitungsziele (`:70-83`); `&>>` wird in `&>` und `>` geteilt (Operatorliste `:375`); Umleitungen nach `}`, `)`, `done`, `fi`, `esac` und ohne Kommando gehen verloren (`:434-438`, `:509-527`, `:716-724`) | `Befehl.umleitungen`: Liste `(operator, ziel, roh)`, Ziel expandiert oder `None` (unbestimmt); § 4.4 |
 | `auto-feature/hooks/hookbasis.py` | Basis aus TF1 | wiederverwendet (Eingabe, Temp-Wurzeln, `GitLaeufer`, `repo_art`, Fehler-Log, `hook_fehler`); gemeinsame Teile beider Einstiege wandern hierher |
 | `auto-feature/hooks/frontmatter.py` | Hook-Felder `type`, `command`, `timeout`, `onFailure` (`:24`); `true` gesperrt (`:22`) | zusätzlich `once: true` (Ausnahme vom gesperrten `true` nur für dieses Feld); Matcher `"*"` gequotet |
 | `auto-feature/hooks/test_hookpfade.py` | prüft Hook-Befehle in `agents/*.md` und `*/SKILL.md` | prüft zusätzlich die Skill-Hooks (§ 4.11) und die Form von `ROLLEN` und `PRAEFIX` |
