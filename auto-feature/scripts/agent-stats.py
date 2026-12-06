@@ -395,6 +395,13 @@ def gruppe(rolle):
 PRUEFROLLEN = ("Spec-Review", "Plan-Review", "Task-Review", "Re-Review", "Review", "Delta-Review",
                "Härtung", "Builder-Check", "Druckprobe")
 
+# Erlaubte Rollen im Agent-Aufruf (erstes Wort nach dem Präfix). Einzige Quelle: Der Hook `hauptsession.py` (NS-ROLLE)
+# liest dieses Tupel per `ast`; es muss ein Literal aus Strings bleiben.
+ROLLEN = ("Spec-Review", "Plan-Review", "Spec-Review-H", "Plan-Review-H", "Impl", "Impl-M", "Impl-V",
+          "Task-Review", "Task-Review-M", "Re-Review", "Fix", "Härtung", "Design-Pass", "Builder-Check",
+          "Druckprobe", "Druckprobe-alt", "Review", "Delta-Review", "Repro", "Audit-Review", "Audit-Prüfer",
+          "Injection-Replay", "Pentest-Agent", "Rat-Pragmatiker", "Rat-Risiko", "Hook-Probe", "Recherche")
+
 
 def lies_zeilen(pfad, uebersprungen=None):
     """Datenzeilen mit Δ als Zahl; die übrigen landen als „#n“ in uebersprungen."""

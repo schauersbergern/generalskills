@@ -208,8 +208,11 @@ class Aktivitaet(MarkeTestBasis):
         frisch_vorher = os.stat(frisch).st_mtime
         abgelaufen = marke_setzen(self.home, SITZUNG, "fix-findings", alter_s=49 * STUNDE)
         abgelaufen_vorher = os.stat(abgelaufen).st_mtime
-        for skill in ("auto-feature", "pr-review-loop", "fix-findings"):
-            self.assertEqual(self.haupt(skill, "agent"), (0, "", ""))
+        # Gültige Agent-Aufrufe je Skill, damit der Prüfer (`NS-ROLLE`) nichts beanstandet; es geht hier nur um die Marke.
+        for skill, beschreibung in (("auto-feature", "TF2 Impl T1"), ("pr-review-loop", "PR12 Review R1"),
+                                    ("fix-findings", "PR12 Fix R1")):
+            agent = {"description": beschreibung, "subagent_type": "sonnet-high", "model": "sonnet"}
+            self.assertEqual(self.haupt(skill, "agent", tool_name="Agent", tool_input=agent), (0, "", ""))
         self.assertLess(time.time() - os.stat(lang).st_mtime, 60)
         self.assertEqual(os.stat(frisch).st_mtime, frisch_vorher)
         self.assertEqual(os.stat(abgelaufen).st_mtime, abgelaufen_vorher)

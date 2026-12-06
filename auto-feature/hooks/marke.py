@@ -73,6 +73,8 @@ def _jetzt() -> str:
 def _pruefe_inhalt(marke, pfad: str) -> None:
     if not isinstance(marke, dict):
         raise ValueError(f"Marke {pfad} ist kein Objekt")
+    if "ende" not in marke or "quelle" not in marke:
+        raise ValueError(f"Marke {pfad} hat nicht alle Pflichtfelder")
     if marke.get("quelle") not in QUELLEN:
         raise ValueError(f"Marke {pfad} hat keine gültige quelle")
     if marke.get("ende") is not None and not isinstance(marke["ende"], str):
@@ -298,7 +300,7 @@ def verlange_daten(eingabe: dict, skill: str, feld: str):
     wert = ((marke or {}).get("daten") or {}).get(feld)
     if wert is None or wert == "":
         raise Blockiert("NS-MARKE", f"Lauf-Marke von {skill} ohne {feld}. "
-                                    f"Stattdessen: den Startbefehl aus dem Skill ausführen: {startbefehl(skill, sitzung)}.")
+                                    f"Stattdessen: den Startbefehl aus dem Skill ausführen: `{startbefehl(skill, sitzung)}`.")
     return wert
 
 

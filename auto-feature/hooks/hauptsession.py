@@ -16,7 +16,10 @@ sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Roll
 """
 from __future__ import annotations
 
+import ast
 import collections
+import os
+import re
 import sys
 
 import hookbasis
@@ -44,14 +47,89 @@ def _kein_pruefer(eingabe: dict, kontext: Kontext) -> list:
     return []
 
 
-# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; die Tasks 2–5 ersetzen die leeren Einträge.
+# ---- NS-ROLLE: Agent-Aufrufe (Spec § 4.5) ----------------------------------------------------------------------
+
+STATISTIK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "agent-stats.py")
+# Welche Präfix-Arten je Skill gelten: `TF` (TF-Nummer), `PR` (PR-Nummer), `audit`.
+PRAEFIX_ARTEN = {"auto-feature": ("TF",), "pr-review-loop": ("PR",), "fix-findings": ("PR", "audit")}
+_STATISTIK_WERTE: dict = {}
+
+
+def _statistik_werte() -> tuple:
+    """`(PRAEFIX, ROLLEN)` aus `agent-stats.py`, per `ast` gelesen (die Datei muss unter `/usr/bin/python3` 3.9 nicht
+    lauffähig sein). `PRAEFIX` ist ein `re.compile("<muster>", …)`-Aufruf; `re.I` setzt der Hook fest."""
+    if not _STATISTIK_WERTE:
+        with open(STATISTIK, encoding="utf-8") as datei:
+            baum = ast.parse(datei.read())
+        zuweisungen = {ziel.id: knoten.value for knoten in baum.body if isinstance(knoten, ast.Assign)
+                       for ziel in knoten.targets if isinstance(ziel, ast.Name)}
+        muster = ast.literal_eval(zuweisungen["PRAEFIX"].args[0])
+        rollen = ast.literal_eval(zuweisungen["ROLLEN"])
+        _STATISTIK_WERTE["werte"] = (re.compile(muster, re.I), tuple(rollen))
+    return _STATISTIK_WERTE["werte"]
+
+
+def _praefix_art(treffer) -> str:
+    wort = treffer.group(1)
+    if treffer.group(2) is not None:
+        return "PR"
+    return "audit" if wort.lower() == "audit" else wort[:2].upper()
+
+
+def _modell_verstoss(werkzeug: dict) -> str:
+    """Passt `model` zu `subagent_type` (fehlt er, gilt `general-purpose`)? Sonst die Beschreibung des Fehlers."""
+    typ = werkzeug.get("subagent_type") or "general-purpose"
+    modell = werkzeug.get("model")
+    for vorsilbe, soll in (("opus-", "opus"), ("sonnet-", "sonnet")):
+        if typ.startswith(vorsilbe):
+            return "" if modell == soll else f"subagent_type {typ} braucht model \"{soll}\", gesetzt ist {modell!r}"
+    if typ == "general-purpose":
+        return "" if isinstance(modell, str) and modell else "general-purpose braucht ein gesetztes model"
+    return ""
+
+
+def pruefe_agent(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-ROLLE`: Präfix der Beschreibung (Art je Skill), Rolle aus `ROLLEN`, Modell zum Agententyp."""
+    werkzeug = eingabe.get("tool_input", {})
+    beschreibung = werkzeug.get("description")
+    praefix, rollen = _statistik_werte()
+    ergebnisse = []
+    treffer = praefix.match(beschreibung)           # kein String: TypeError, mit Marke gesperrt (`NS-HOOK`)
+    arten = PRAEFIX_ARTEN[kontext.skill]
+    if treffer is None or _praefix_art(treffer) not in arten:
+        erlaubt = " oder ".join({"TF": "`TF<n> `", "PR": "`PR<n> `", "audit": "`audit `"}[a] for a in arten)
+        ergebnisse.append(Ergebnis(
+            "block", "NS-ROLLE",
+            f"Agent-Beschreibung {beschreibung!r} ohne passendes Präfix (description). "
+            f"Stattdessen: {erlaubt}, Rolle und Rest voranstellen (z. B. {_BEISPIELE[arten[0]]})."))
+    else:
+        rolle = treffer.group(3).split()[0]
+        if rolle not in rollen:
+            ergebnisse.append(Ergebnis(
+                "block", "NS-ROLLE",
+                f"Rolle {rolle!r} steht nicht in ROLLEN von agent-stats.py (description). "
+                f"Stattdessen: eine Rolle aus ROLLEN als erstes Wort nach dem Präfix ({', '.join(rollen)})."))
+    verstoss = _modell_verstoss(werkzeug)
+    if verstoss:
+        ergebnisse.append(Ergebnis(
+            "block", "NS-ROLLE",
+            f"Agent mit unpassendem Modell: {verstoss} (model). "
+            "Stattdessen: bei opus-*/sonnet-* model \"opus\"/\"sonnet\" setzen, bei general-purpose ein model angeben."))
+    return ergebnisse
+
+
+_BEISPIELE = {"TF": "`TF2 Impl T1`", "PR": "`PR12 Review R1 Tests`", "audit": "`audit Fix R1`"}
+
+# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; die Tasks 3–5 ersetzen die leeren Einträge.
 PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() for modus in modi}
+for _skill in PRAEFIX_ARTEN:
+    PRUEFER[(_skill, "agent")] = pruefe_agent
 
 
 def ausweg(skill: str, sitzung: str) -> str:
     """Ende jeder Meldung: der Weg heraus, wenn gar kein Lauf läuft (Skill nur gelesen, Lauf beendet)."""
     return (f"Läuft kein {skill}-Lauf (Skill nur gelesen oder Lauf beendet): "
-            f"{marke.endbefehl(skill, sitzung)}.")
+            f"`{marke.endbefehl(skill, sitzung)}`.")
 
 
 def _melde(text: str) -> None:
