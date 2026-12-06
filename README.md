@@ -64,6 +64,7 @@ nikskills/
     evals/
       hooks/
         live_probe.py
+      testebenen/
     hooks/
       frontmatter.py
       hookbasis.py
@@ -444,22 +445,22 @@ bzw. ein „ja“ auf die Rückfrage, wenn der Merge automatisch deployt); die a
 
 ## Hooks der Agent-Typen (`auto-feature/hooks/`)
 
-Die vier Agent-Typen in `agents/*.md` tragen im Frontmatter Hooks, die `auto-feature/hooks/subagent.py` (`/usr/bin/python3`, nur Standardbibliothek) je Werkzeugaufruf des Subagenten ausführt. Ein Block meldet `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` mit Exit 2. Die Hooks gelten nur im Subagenten, nie in der Hauptsession. **Neue Hooks greifen erst nach dem Merge über die Symlinks `~/.claude/skills` und `~/.claude/agents`**; davor wirkt nur die Prosa im Rumpf der Agent-Typen und in den Skills.
+Die vier Agent-Typen in `agents/*.md` tragen im Frontmatter Hooks, die `auto-feature/hooks/subagent.py` (`/usr/bin/python3`, nur Standardbibliothek) je Werkzeugaufruf des Subagenten ausführt. Ein Block meldet `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` mit Exit 2. Die Hooks hängen am Agent-Typ: Sie greifen im Subagenten und in einer Sitzung, die einen Agent-Typ als Hauptthread startet (`claude --agent <typ>`); `agent`, `edit`, `handback` und `stop` tun ohne `agent_id` nichts, `bash` prüft die `agent_id` nicht. **Neue Hooks greifen erst nach dem Merge über die Symlinks `~/.claude/skills` und `~/.claude/agents`**; davor wirkt nur die Prosa im Rumpf der Agent-Typen und in den Skills.
 
 | Regel-ID | Gesperrt | Ersatz |
 |---|---|---|
-| `NS-GIT` | in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push` (auch `--dry-run`), `merge`, `pull`, `cherry-pick`, `clean`, `worktree add/remove/move/prune`, `branch` mit Löschen, Umbenennen oder `--force`. Frei sind `add`, `commit` und lesende Befehle sowie jedes Wegwerf-Repo unter einer Temp-Wurzel | von Hand zurücknehmen (Edit), alten Stand per `git show HEAD:<pfad>` nur lesen; Verlauf mit neuem Commit korrigieren; Push, Merge und Worktrees macht die Hauptsession |
+| `NS-GIT` | in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push` (auch `--dry-run`), `merge`, `pull`, `cherry-pick`, `clean`, `worktree add/remove/move/prune`, `branch` mit Löschen, Umbenennen oder `--force`. Frei sind `add`, `commit`, lesende Befehle, `stash list`/`stash show`, `restore --staged`, `reset -- <pfad>`, `worktree list` sowie jedes Wegwerf-Repo unter einer Temp-Wurzel | von Hand zurücknehmen (Edit), alten Stand per `git show HEAD:<pfad>` nur lesen; Verlauf mit neuem Commit korrigieren; Push, Merge und Worktrees macht die Hauptsession |
 | `NS-CD` | `cd`/`pushd` mit leerem Ziel oder ungesetzter Variable im Ziel | Pfad wörtlich einsetzen (Variablen gelten nur im selben Bash-Aufruf) |
 | `NS-RM` | `rm` mit ungesetzter Variable im Ziel; `rm -r` als erster Befehl einer Kette | Pfad wörtlich, erst `cd <absoluter Pfad> &&` oder `rm -r` als eigener Aufruf mit absolutem Pfad |
 | `NS-AGENT` | jeder `Agent`-/`Task`-Aufruf | Aufgabe selbst erledigen oder im Bericht als offen melden |
 | `NS-ENDSTAND` | Übergabe (Bericht) mit uncommitteten eigenen Edits (Edit, Write, MultiEdit, NotebookEdit) in einem echten Repo | committen, wenn das Briefing Commits erlaubt, sonst von Hand zurücknehmen (neue Datei: `rm <absoluter Pfad>`), dann erneut übergeben |
 | `NS-HOOK` | Fehler des Hooks selbst (git-Timeout, ungültige Eingabe, nicht zerlegbarer Befehl mit `git`, `cd`, `pushd` oder `rm`, unbekannter Modus) | Befehl vereinfachen; bei `edit`, `handback` und `stop` sperrt der Fehler nie, die Meldung steht dann in `~/.claude/state/generalskills/hookfehler.log` |
 
-Wegwerf-Repos und Messskripte laufen in `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen mit dem Pfad wörtlich statt `$d`. Der Hook-Befehl liegt unter `$HOME/.claude/skills/auto-feature/hooks/`; ohne den Symlink `~/.claude/skills/auto-feature` blockt `bash` in den Agent-Typen, weil das Skript fehlt.
+Wegwerf-Repos und Messskripte laufen in `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen mit dem Pfad wörtlich statt `$d`. Der Hook-Befehl liegt unter `$HOME/.claude/skills/auto-feature/hooks/`; ohne den Symlink `~/.claude/skills/auto-feature` endet jeder Modus mit Exit 2 (Skript fehlt): `bash`, `agent`, `edit` und `handback` blocken jeden Aufruf, `stop` blockt bis zum Cap (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`, Standard 8).
 
 Grenzen, die Betreiber und Agenten kennen müssen:
 
-- Nicht erkannt: Schreiben per Bash (`sed -i`, Umleitung, Skripte; zählt für `NS-ENDSTAND` nie), git-Aliasse, `xargs git`, `find -exec git`, git in Skriptdateien, `python -c` oder `… | bash`, Agentenstart per `claude -p` in Bash, `git apply -R`, `checkout-index` und `read-tree -u`.
+- Nicht erkannt: Schreiben per Bash (`sed -i`, Umleitung, Skripte; zählt für `NS-ENDSTAND` nie), git-Aliasse, `xargs git`, `find -exec git`, git in Skriptdateien, `python -c` oder `… | bash`, Agentenstart per `claude -p` in Bash, `git apply -R`, `checkout-index`, `read-tree -u`, `update-ref -d`, `gh pr checkout`, ein Push aus einem Wegwerf-Klon des echten Repos und ein unbestimmter Kommandoname (`$(echo git) stash`).
 - `general-purpose` als Ersatztyp hat keine Hooks. Dort gelten die Regeln nur als Prosa im Briefing, das deshalb die Befehle nennt.
 - Ein Subagent, der ohne Bericht endet (Hinweis der CLI), gilt als abgebrochen; vor jeder Weiterarbeit in seinem Worktree `git status` prüfen. Ein Auftrag „ändern, aber nicht committen“ endet mit Zurücknehmen oder ohne Bericht.
 - Prüfer, deren `SECURITY_AUDIT_AUSGABE` in einem git-Repo liegt, bekommen `NS-ENDSTAND`: den Ausgabeordner außerhalb von Repos legen.
@@ -498,4 +499,4 @@ insbesondere Pfade und Ausgabehandling anpassen.
 - `SKILL.md` ist jeweils die kanonische Quelle fuer Trigger und Workflow.
 - Support-Dateien in `references/` und Scripts muessen zur `SKILL.md` passen.
 - **Keine Retro-Regeln.** Die Retro, die aus Review-Befunden Fehlerklassen-Kandidaten für neue Prüfpunkte ableitete, ist seit 2026-11-12 abgeschaltet. Ihr Material waren Fehler, die Reviews und Härtung schon gefangen hatten. Mehr Regeln in den Skills kosten in jedem Lauf Aufmerksamkeit und Tokens, ohne nachweisbar zu helfen. Gelernt wird nur noch aus Ausreißern, also Produktionsbugs und Kundenrückmeldungen, die auf einen Fehler zurückgehen. Daraus folgt bevorzugt eine deterministische Prüfung im betroffenen Repo (Regressionstest, Lint-Regel, CI-Schritt), keine neue Prosa-Regel im Skill. Die bisherigen Kandidaten liegen als Archiv in `~/.claude/fehlerklassen/kandidaten.md`.
-- **Prüfung vor Prosa.** Neue Regeln, die sich ohne Urteil am Werkzeugaufruf, am Repo-Zustand oder an einer Datei entscheiden lassen, entstehen zuerst als Prüfung (Hook oder Skript), Prosa nur für Urteile. Eine neue Regel-ID braucht Zeile in der Tabelle „Hooks der Agent-Typen“, Test in `auto-feature/hooks/` und, wenn sie ein Briefing betrifft, den Satz in den Agent-Typen.
+- **Prüfung vor Prosa.** Neue Regeln, die sich ohne Urteil am Werkzeugaufruf, am Repo-Zustand oder an einer Datei entscheiden lassen, entstehen zuerst als Prüfung (Hook oder Skript), Prosa nur für Urteile. Eine neue Regel-ID braucht einen Test in `auto-feature/hooks/`. Bei einer neuen Regel-ID oder einer Änderung der git-Liste sind alle Stellen mitzuziehen: die vier `agents/*.md`, `auto-feature/SKILL.md` (beide Briefings, Spec-/Plan-Review und Task-Review), `pr-review-loop/SKILL.md` Punkt 4 und die Tabelle im README.
