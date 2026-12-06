@@ -464,6 +464,7 @@ Grenzen, die Betreiber und Agenten kennen müssen:
 - `general-purpose` als Ersatztyp hat keine Hooks. Dort gelten die Regeln nur als Prosa im Briefing, das deshalb die Befehle nennt.
 - Ein Subagent, der ohne Bericht endet (Hinweis der CLI), gilt als abgebrochen; vor jeder Weiterarbeit in seinem Worktree `git status` prüfen. Ein Auftrag „ändern, aber nicht committen“ endet mit Zurücknehmen oder ohne Bericht.
 - Prüfer, deren `SECURITY_AUDIT_AUSGABE` in einem git-Repo liegt, bekommen `NS-ENDSTAND`: den Ausgabeordner außerhalb von Repos legen.
+- Allgemein: Berichts- und Arbeitsdateien von Subagenten gehören in einen ignorierten Pfad (etwa den SDD-Ordner `.superpowers/`, dessen Ausschluss `sdd-workspace` prüft) oder außerhalb des Repos, sonst sperrt `NS-ENDSTAND` die Übergabe.
 - Repos mit inhaltsändernden Filtern (git-lfs, git-crypt) können `NS-ENDSTAND` fälschlich auslösen; der Agent führt dann einmal `git status` aus.
 - Alles unter `$TMPDIR` gilt als Wegwerf; ein breites `$TMPDIR` öffnet die Sperren. Die Hook-Umgebung verantwortet der Betreiber. git vor 2.31 ist ungeprüft (die Annahme lautet sperren); ein lokalisiertes git erkennt „not a git repository“ nicht.
 
