@@ -20,6 +20,7 @@ import shlex
 import shutil
 import sys
 import time
+import unicodedata
 
 import hookbasis
 import shellzerlegung
@@ -471,54 +472,130 @@ def _modus_edit(eingabe: dict) -> int:
     return 0
 
 
-def _toplevel_echter_repos(eltern: str, eingabe: dict, laeufer: GitLaeufer):
-    """Toplevel des echten Repos, in dem der (existierende) Ordner liegt; None bei Wegwerf-Repo oder ohne Repo."""
-    if hookbasis.repo_art(eltern, [], {}, eingabe, laeufer) != "echt":
+def _git_ort(eltern: str, laeufer: GitLaeufer):
+    """(Toplevel, Präfix) des Work-Trees, in dem der existierende Ordner liegt; None im Git-Verzeichnis (`.git/…`,
+    auch das Worktree-gitdir) oder ohne Repo. Toplevel und Präfix kommen von git, nie aus dem Text des Pfads:
+    Schreibweise (APFS) und `..` im relativen Pfad ließen `git status` sonst scheitern."""
+    lauf = laeufer.git(["rev-parse", "--is-inside-git-dir", "--show-toplevel", "--show-prefix"], eltern)
+    zeilen = lauf.stdout.split("\n")
+    if zeilen[0] == "true":                        # `--show-toplevel` scheitert dort, die erste Zeile steht schon da
         return None
-    lauf = laeufer.git(["rev-parse", "--show-toplevel"], eltern)
-    toplevel = lauf.stdout.rstrip("\n")
-    if lauf.returncode != 0 or not toplevel:
+    if lauf.returncode != 0:
+        if "not a git repository" in lauf.stderr:
+            return None
         zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
-        raise hookbasis.hook_fehler(f"git rev-parse --show-toplevel in {eltern}: {zeile}")
-    return os.path.realpath(toplevel)
+        raise hookbasis.hook_fehler(f"git rev-parse in {eltern}: {zeile}")
+    if len(zeilen) < 3 or not zeilen[1]:
+        raise hookbasis.hook_fehler(f"git rev-parse in {eltern}: leere Ausgabe")
+    return os.path.realpath(zeilen[1]), zeilen[2]
 
 
-def _mit_eintrag(toplevel: str, pfade: list, laeufer: GitLaeufer) -> list:
-    """Die Pfade, zu denen `git status` einen Eintrag hat (geändert, gelöscht, neu; nicht: sauber oder ignoriert)."""
-    relativ = [os.path.relpath(p, toplevel) for p in pfade]
-    lauf = laeufer.git(["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--no-renames",
-                        "--untracked-files=all", "--", *relativ], toplevel)      # `--literal-pathspecs` ist global
+def _gross_klein_egal(ordner: str) -> bool:
+    """Das Dateisystem unterscheidet Groß- und Kleinschreibung im Ordner nicht (APFS-Standard)."""
+    eltern, name = os.path.split(ordner)
+    getauscht = name.swapcase()
+    if not name or getauscht == name:
+        return False
+    try:
+        return os.path.samefile(ordner, os.path.join(eltern, getauscht))
+    except OSError:
+        return False
+
+
+def _gleiche_datei(toplevel: str, eintrag: str, pfad: str) -> bool:
+    """Meint der status-Eintrag (relativ zum Toplevel) die vorgemerkte Datei? Über die Datei, nicht über den Text:
+    `samefile` kennt Groß-/Kleinschreibung und Unicode-Normalisierung des Dateisystems. Fehlt eine der Dateien
+    (gelöscht), zählt derselbe Ordner und ein Name gleich nach NFC (ohne Groß-/Kleinschreibung, wo das Dateisystem sie
+    nicht unterscheidet)."""
+    kandidat = os.path.join(toplevel, eintrag)
+    try:
+        return os.path.samefile(kandidat, pfad)
+    except OSError:
+        pass
+    k_ordner, k_name = os.path.split(kandidat)
+    p_ordner, p_name = os.path.split(pfad)
+    try:
+        gleicher_ordner = os.path.samefile(k_ordner, p_ordner)
+    except OSError:
+        gleicher_ordner = os.path.realpath(k_ordner) == os.path.realpath(p_ordner)
+    if not gleicher_ordner:
+        return False
+    k_name, p_name = (unicodedata.normalize("NFC", n) for n in (k_name, p_name))
+    if _gross_klein_egal(p_ordner):
+        k_name, p_name = k_name.casefold(), p_name.casefold()
+    return k_name == p_name
+
+
+def _mit_eintrag(toplevel: str, dateien: list, laeufer: GitLaeufer) -> list:
+    """Die vorgemerkten Pfade, zu denen `git status` einen Eintrag hat (geändert, gelöscht, neu; nicht: sauber oder
+    ignoriert). `dateien`: (Pfad, Pfadfilter relativ zum Toplevel). Der Filter ist `literal` (kein Glob, keine Magie
+    im Dateinamen) und `icase` (APFS); zugeordnet wird über die Datei."""
+    lauf = laeufer.git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--",
+                        *(f":(literal,icase){relativ}" for _pfad, relativ in dateien)], toplevel)
     if lauf.returncode != 0:
         zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
         raise hookbasis.hook_fehler(f"git status in {toplevel}: {zeile}")
-    gemeldet = {e[3:] for e in lauf.stdout.split("\0") if len(e) > 3}
-    return [p for p, rel in zip(pfade, relativ) if rel in gemeldet]
+    eintraege = [e[3:] for e in lauf.stdout.split("\0") if len(e) > 3]
+    return [pfad for pfad, _relativ in dateien if any(_gleiche_datei(toplevel, e, pfad) for e in eintraege)]
 
 
-def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict) -> list:
-    """Vorgemerkte Dateien in echten Repos mit uncommitteter Änderung gegenüber dem Stand vor dem ersten Edit,
-    als (Pfad, Art) mit Art `neu`, `gelöscht` oder `geändert`.
+def _fehler_art(fehler: Exception) -> str:
+    if isinstance(fehler, Blockiert):
+        return fehler.art or fehler.text
+    if isinstance(fehler, EingabeFehler):
+        return str(fehler)
+    return f"{type(fehler).__name__}: {fehler}"[:200]
+
+
+def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
+    """(zaehlend, fehler): Vorgemerkte Dateien in echten Repos mit uncommitteter Änderung gegenüber dem Stand vor dem
+    ersten Edit, als (Pfad, Art) mit Art `neu`, `gelöscht` oder `geändert`, und die Arten der Fehler.
 
     Gruppiert nach `realpath` und `--show-toplevel`: Ein gemeinsames `git status` über Dateien aus zwei Worktrees
-    scheitert mit „outside repository“.
+    scheitert mit „outside repository“. Ein Fehler in einer Gruppe verwirft die übrigen Funde nicht (Spec § 13.4).
     """
     eintraege = zustand.eintraege()
     laeufer = GitLaeufer()
-    toplevel_je_ordner = {}
+    fehler = []
+    orte = {}                    # existierender Elternordner -> (Toplevel, Präfix) oder None
+    echt = {}                    # Toplevel -> gilt als echtes Repo?
     je_toplevel = {}
+
+    def merke_fehler(f: Exception) -> None:
+        art = _fehler_art(f)
+        if art not in fehler:
+            fehler.append(art)
+
     for pfad in eintraege:
         eltern = hookbasis.existierender_vorfahre(os.path.dirname(pfad))
-        if eltern not in toplevel_je_ordner:
-            toplevel_je_ordner[eltern] = _toplevel_echter_repos(eltern, eingabe, laeufer)
-        if toplevel_je_ordner[eltern] is not None:
-            je_toplevel.setdefault(toplevel_je_ordner[eltern], []).append(pfad)
+        try:
+            if eltern not in orte:
+                orte[eltern] = None
+                orte[eltern] = _git_ort(eltern, laeufer)
+            if orte[eltern] is None:
+                continue
+            toplevel, praefix = orte[eltern]
+            if toplevel not in echt:
+                echt[toplevel] = False
+                echt[toplevel] = hookbasis.repo_art(toplevel, [], {}, eingabe, laeufer) == "echt"
+        except Exception as f:
+            merke_fehler(f)
+            continue
+        if echt[toplevel]:
+            relativ = praefix + os.path.relpath(pfad, eltern)
+            je_toplevel.setdefault(toplevel, []).append((pfad, relativ))
     zaehlend = []
-    for toplevel, pfade in je_toplevel.items():
-        for pfad in _mit_eintrag(toplevel, pfade, laeufer):
+    for toplevel, dateien in je_toplevel.items():
+        try:
+            mit_eintrag = _mit_eintrag(toplevel, dateien, laeufer)
+        except Exception as f:
+            merke_fehler(f)
+            continue
+        for pfad in mit_eintrag:
             jetzt = _inhalt_hash(pfad)
             if jetzt != eintraege[pfad]:
                 zaehlend.append((pfad, "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"))
-    return zaehlend
+    return zaehlend, fehler
 
 
 def _endstand_block(zaehlend: list, stop: bool) -> Blockiert:
@@ -536,13 +613,15 @@ def _modus_handback(eingabe: dict) -> int:
     if ids is None:
         return 0
     zustand = AgentenZustand(*ids)
-    zaehlend = _zaehlende_dateien(zustand, eingabe)
+    zaehlend, fehler = _zaehlende_dateien(zustand, eingabe)
+    if fehler:
+        _melde_fehler("handback", fehler)
     if zaehlend:
         with contextlib.suppress(OSError):            # die Sperre geht vor einem Fehler beim Merken
             zustand.setze_handback("abgelehnt")
         raise _endstand_block(zaehlend, stop=False)
-    if os.path.exists(zustand.vormerkung):
-        zustand.setze_handback("ok")
+    if not fehler and os.path.exists(zustand.vormerkung):
+        zustand.setze_handback("ok")                  # nach einer teilweisen Prüfung prüft `stop` noch einmal
     return 0
 
 
@@ -554,10 +633,13 @@ def _modus_stop(eingabe: dict) -> int:
     zustand = AgentenZustand(*ids)
     if zustand.handback_wert() == "ok" or eingabe.get("stop_hook_active"):
         return 0
-    zaehlend = _zaehlende_dateien(zustand, eingabe)
+    zaehlend, fehler = _zaehlende_dateien(zustand, eingabe)
+    if fehler:
+        _melde_fehler("stop", fehler)
     if zaehlend:
         raise _endstand_block(zaehlend, stop=True)
-    zustand.loesche_alles()
+    if not fehler:
+        zustand.loesche_alles()
     return 0
 
 
@@ -569,20 +651,21 @@ def _melde(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+def _melde_fehler(modus: str, arten: list) -> None:
+    """Eigener Fehler eines nie sperrenden Modus. Die `systemMessage` sieht nur der User, nicht der Subagent."""
+    hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({'; '.join(arten)}); die Prüfung entfällt "
+                            "(für die betroffenen Dateien), der Aufruf läuft weiter.")
+
+
 def _schonender_modus(modus: str) -> int:
     """`edit`, `handback`, `stop`: nur `NS-ENDSTAND` sperrt (Exit 2); jeder eigene Fehler wird gemeldet, Exit 0."""
     try:
         return SCHONENDE_MODI[modus](hookbasis.lies_eingabe(_stdin_text()))
-    except Blockiert as block:
-        if block.regel == "NS-ENDSTAND":
-            _melde(str(block))
-            return 2
-        hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({block.art}); die Prüfung entfällt, der Aufruf läuft "
-                                "weiter. Melde das im Bericht.")
     except Exception as fehler:
-        art = str(fehler) if isinstance(fehler, EingabeFehler) else f"{type(fehler).__name__}: {fehler}"
-        hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({art[:200]}); die Prüfung entfällt, der Aufruf läuft "
-                                "weiter. Melde das im Bericht.")
+        if isinstance(fehler, Blockiert) and fehler.regel == "NS-ENDSTAND":
+            _melde(str(fehler))
+            return 2
+        _melde_fehler(modus, [_fehler_art(fehler)])
     return 0
 
 

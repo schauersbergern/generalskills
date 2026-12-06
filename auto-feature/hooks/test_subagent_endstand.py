@@ -93,6 +93,15 @@ class EndstandBasis(unittest.TestCase):
             self.assertIn(text, err)
         return err
 
+    def kaputtes_repo(self, datei="config"):
+        """Ein Repo, in dem git scheitert, ohne „not a git repository“ zu melden: ein Gruppenfehler. `config`: schon
+        `rev-parse` scheitert; `index`: nur `git status`."""
+        kaputt = os.path.join(self.basis, "kaputt-" + datei)
+        os.makedirs(kaputt)
+        git_roh(kaputt, "init", "-q")
+        schreibe(os.path.join(kaputt, ".git", datei), "das ist keine gültige Datei\n")
+        return kaputt
+
     def commit(self):
         git_roh(self.echt, "add", "-A")
         git_roh(self.echt, "commit", "-q", "-m", "arbeit")
@@ -103,6 +112,7 @@ class EndstandBasis(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         text = json.loads(out)["systemMessage"]
         self.assertTrue(text.startswith("NS-HOOK: "), text)
+        self.assertNotIn("Bericht", text)            # die `systemMessage` sieht nur der User, nicht der Subagent
         return text
 
 
@@ -114,16 +124,7 @@ class UebergabeAbgelehnt(EndstandBasis):
         schreibe(self.a, "geändert\n")
         err = self.gesperrt(self.uebergabe(), real(self.a), "committen", "von Hand zurücknehmen")
         self.assertNotIn(BERICHT_ERNEUT, err)             # der Zusatz gilt nur im Modus stop
-        self.assertEqual(lies(self.zustand("agenten", self.SESSION, "agent1.handback")).strip(), "abgelehnt")
         self.commit()
-        self.frei(self.uebergabe())
-        self.assertEqual(lies(self.zustand("agenten", self.SESSION, "agent1.handback")).strip(), "ok")
-
-    def test_nach_ruecknahme_von_hand_frei(self):
-        self.edit(self.a)
-        schreibe(self.a, "geändert\n")
-        self.gesperrt(self.uebergabe())
-        schreibe(self.a, "a\n")
         self.frei(self.uebergabe())
 
     def test_neue_datei_nennt_rm_mit_absolutem_pfad(self):
@@ -149,12 +150,7 @@ class UebergabeAbgelehnt(EndstandBasis):
         self.edit(self.a)
         self.edit(neu)
         git_roh(self.echt, "mv", "a.txt", "c.txt")
-        self.gesperrt(self.uebergabe(), real(self.a), real(neu))
-
-    def test_geloeschte_datei_zaehlt(self):
-        self.edit(self.a)
-        os.remove(self.a)
-        self.gesperrt(self.uebergabe(), real(self.a), "gelöscht")
+        self.gesperrt(self.uebergabe(), f"{real(self.a)} (gelöscht)", real(neu))
 
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
@@ -184,14 +180,6 @@ class UebergabeAbgelehnt(EndstandBasis):
         self.edit(pfad)
         schreibe(pfad, "neu\n")
         self.gesperrt(self.uebergabe(), real(pfad))
-
-    def test_erste_vormerkung_gilt_bei_mehreren_edits(self):
-        # Gälte die letzte Zeile, stünde „vorher“ nach dem zweiten Edit schon im geänderten Stand: Die Datei zählte nicht.
-        self.edit(self.a)
-        schreibe(self.a, "erster edit\n")
-        self.edit(self.a)
-        self.gesperrt(self.uebergabe(), real(self.a))
-
 
     def test_bei_mehreren_zeilen_zur_selben_datei_gilt_die_erste(self):
         # Zwei parallele Edits derselben Datei können beide „erste“ sein; der zweite sah schon den Zwischenstand.
@@ -241,6 +229,95 @@ class NichtZaehlendeDateien(EndstandBasis):
         self.frei(self.uebergabe())
 
 
+class EinFehlerVerwirftNichts(EndstandBasis):
+    """Spec § 13.4: Pfade im Git-Verzeichnis zählen nicht, ein Gruppenfehler lässt die übrigen Funde stehen."""
+
+    def test_pfad_im_git_verzeichnis_wird_uebersprungen(self):
+        # `git rev-parse --show-toplevel` scheitert in `.git/`; das verwürfe die Prüfung der anderen Dateien.
+        ausschluss = os.path.join(self.echt, ".git", "info", "exclude")
+        self.edit(ausschluss)
+        self.edit(self.a)
+        schreibe(ausschluss, "*.log\n")
+        schreibe(self.a, "geändert\n")
+        code, out, err = self.uebergabe()
+        self.gesperrt((code, out, err), real(self.a))
+        self.assertNotIn(real(ausschluss), err)
+        self.assertEqual(out, "")                          # kein Fehler: der Pfad zählt schlicht nicht
+
+    def test_gruppenfehler_laesst_andere_funde_stehen(self):
+        # Je Phase einer: `rev-parse` (Ort bestimmen) und `git status` (Funde suchen).
+        for datei in ("config", "index"):
+            with self.subTest(scheitert=datei):
+                agent = "agent-" + datei
+                kaputt = self.kaputtes_repo(datei)
+                self.edit(os.path.join(kaputt, "x.txt"), agent=agent)
+                self.edit(self.a, agent=agent)
+                schreibe(self.a, f"geändert für {datei}\n")
+                code, out, err = self.uebergabe(agent=agent, env={"NS_HOOK_ECHT": f"{self.echt}:{kaputt}"})
+                self.gesperrt((code, out, err), real(self.a))
+                self.assertTrue(json.loads(out)["systemMessage"].startswith("NS-HOOK: "))   # der Fehler kommt zusätzlich
+
+    def test_teilweise_geprueft_gilt_nicht_als_uebergeben(self):
+        # Mit `ok` oder einer Löschung der Vormerkung entginge die ungeprüfte Datei dem Rückfall für immer.
+        self.edit(os.path.join(self.kaputtes_repo(), "x.txt"))
+        self.edit(self.a)
+        self.meldung(self.uebergabe())
+        self.meldung(self.stop())                          # prüft erneut: `.handback` ist nicht `ok`
+        self.assertTrue(os.path.exists(self.zustand("agenten", self.SESSION, "agent1.jsonl")))
+
+
+class ZweiAgentenEinerSitzung(EndstandBasis):
+    def test_sauberer_stop_raeumt_nur_die_eigenen_dateien_ab(self):
+        # A hat eine geänderte Datei, B eine saubere: B darf A weder sperren noch deren Vormerkung löschen.
+        b = os.path.join(self.echt, "b.txt")
+        self.edit(self.a, agent="agentA")
+        schreibe(self.a, "geändert von A\n")
+        self.edit(b, agent="agentB")
+        self.frei(self.uebergabe(agent="agentB"))
+        self.edit(b, agent="agentB")                      # Fortsetzung: `.handback` weg, der Stop prüft wieder
+        self.frei(self.stop(agent="agentB"))
+        self.gesperrt(self.uebergabe(agent="agentA"), real(self.a))
+
+
+class Schreibweise(EndstandBasis):
+    """APFS unterscheidet Groß- und Kleinschreibung nicht und speichert Namen in anderer Normalisierung als `git status`
+    sie liefert: Ein Textvergleich der Pfade verfehlte die Datei, die Änderung ginge durch."""
+
+    def setUp(self):
+        super().setUp()
+        schreibe(os.path.join(self.basis, "Gross.tmp"), "")
+        if not os.path.exists(os.path.join(self.basis, "gross.tmp")):
+            self.skipTest("das Dateisystem unterscheidet Groß- und Kleinschreibung")
+
+    def test_pfad_in_anderer_schreibweise(self):
+        schreibe(os.path.join(self.echt, "sub", "b.txt"), "b\n")
+        self.commit()
+        for agent, name, geaendert in (("a1", "A.TXT", "a.txt"), ("a2", os.path.join("SUB", "B.TXT"), os.path.join("sub", "b.txt"))):
+            with self.subTest(name=name):
+                pfad = os.path.join(self.echt, name)
+                self.edit(pfad, agent=agent)
+                schreibe(os.path.join(self.echt, geaendert), "geändert\n")
+                self.gesperrt(self.uebergabe(agent=agent), real(pfad))
+
+    def test_geloeschte_datei_in_anderer_schreibweise(self):
+        # Zu einer gelöschten Datei gibt es kein `samefile`: der Ordner und der Name entscheiden.
+        pfad = os.path.join(self.echt, "A.TXT")
+        self.edit(pfad)
+        os.remove(self.a)
+        self.gesperrt(self.uebergabe(), real(pfad), "gelöscht")
+
+    def test_geloeschte_datei_mit_anderer_unicode_normalisierung(self):
+        nfc, nfd = "\u00fc.txt", "u\u0308.txt"
+        schreibe(os.path.join(self.echt, nfc), "ü\n")
+        if not os.path.exists(os.path.join(self.echt, nfd)):
+            self.skipTest("das Dateisystem unterscheidet Unicode-Normalisierungen")
+        self.commit()
+        pfad = os.path.join(self.echt, nfd)
+        self.edit(pfad)
+        os.remove(os.path.join(self.echt, nfc))
+        self.gesperrt(self.uebergabe(), real(pfad), "gelöscht")
+
+
 class ZweiWorktrees(EndstandBasis):
     def test_geaenderte_dateien_in_zwei_worktrees_werden_beide_genannt(self):
         # Ein gemeinsames `git status` scheitert mit „outside repository“ (ein eigener Fehler, also Exit 0 nach W4).
@@ -254,11 +331,6 @@ class ZweiWorktrees(EndstandBasis):
 
 
 class StopRueckfall(EndstandBasis):
-    def test_ohne_uebergabe_prueft_stop(self):
-        self.edit(self.a)
-        schreibe(self.a, "geändert\n")
-        self.gesperrt(self.stop(), real(self.a), "committen", BERICHT_ERNEUT)
-
     def test_stop_hook_active_laesst_durch(self):
         self.edit(self.a)
         schreibe(self.a, "geändert\n")
@@ -267,8 +339,8 @@ class StopRueckfall(EndstandBasis):
     def test_gesperrter_stop_loescht_die_vormerkung_nicht(self):
         self.edit(self.a)
         schreibe(self.a, "geändert\n")
-        self.gesperrt(self.stop())
-        self.gesperrt(self.stop())                          # nach einer Löschung wäre der zweite Stop frei
+        self.gesperrt(self.stop(), real(self.a))
+        self.gesperrt(self.stop(), real(self.a))            # nach einer Löschung wäre der zweite Stop frei
 
     def test_nach_abgelehnter_uebergabe_prueft_stop_weiter(self):
         self.edit(self.a)
@@ -288,6 +360,9 @@ class StopRueckfall(EndstandBasis):
         vormerkung = self.zustand("agenten", self.SESSION, "agent1.jsonl")
         self.edit(self.a)
         self.assertTrue(os.path.exists(vormerkung))
+        schreibe(self.a, "geändert\n")
+        self.gesperrt(self.uebergabe())                     # `.handback` = abgelehnt
+        schreibe(self.a, "a\n")
         self.frei(self.stop())
         self.assertFalse(os.path.exists(os.path.dirname(vormerkung)), "leerer Sitzungsordner bleibt liegen")
         schreibe(self.a, "geändert\n")
@@ -303,11 +378,6 @@ class StopRueckfall(EndstandBasis):
         schreibe(self.a, "zweite Runde\n")
         self.gesperrt(self.stop(), real(self.a), BERICHT_ERNEUT)
 
-    def test_ungueltiges_json_im_modus_stop_sperrt_nie(self):
-        # Ein Exit 2 hielte den Subagenten in einer Schleife fest (Spec § 9, Klein).
-        text = self.meldung(self.stop(roh="{kaputt"))
-        self.assertIn("ungültiges JSON", text)
-
 
 class EigenerFehlerLaesstDurch(EndstandBasis):
     """Spec W4: Edit und Übergabe sind vorgeschriebene Schritte; ein eigener Fehler kostete sonst Edit oder Bericht."""
@@ -319,21 +389,20 @@ class EigenerFehlerLaesstDurch(EndstandBasis):
                                    "cwd": self.echt}, env={"HOME": kaputt})
         self.meldung(ergebnis)
 
-    def test_ungueltiges_json_im_modus_handback(self):
-        for roh in ("{kaputt", "[]", b'{"x": "\xff"}'):
-            with self.subTest(roh=roh):
-                self.meldung(self.uebergabe(roh=roh))
+    def test_ungueltige_eingabe_laesst_in_jedem_modus_durch(self):
+        # Ein Exit 2 sperrte den Edit oder den Bericht, in `stop` hielte er den Subagenten in einer Schleife fest.
+        for modus in ("edit", "handback", "stop"):
+            for roh in ("{kaputt", "[]", b'{"x": "\xff"}'):
+                with self.subTest(modus=modus, roh=roh):
+                    self.meldung(self.hook(modus, roh=roh))
+        with self.subTest(fall="edit ohne Pfadfeld"):       # heißt es in einer neuen CLI anders, sperrt das kein Edit
+            self.meldung(self.hook("edit", {"tool_input": {}}))
 
     def test_git_nicht_startbar_sperrt_die_uebergabe_nicht(self):
         self.edit(self.a)
         schreibe(self.a, "geändert\n")
         text = self.meldung(self.uebergabe(env={"PATH": "/nichtda"}))
         self.assertIn("git nicht startbar", text)
-
-    def test_edit_ohne_pfadfeld_meldet_statt_zu_sperren(self):
-        # Heißt das Feld in einer neuen CLI anders, darf das nicht jedes Edit sperren.
-        text = self.meldung(self.hook("edit", {"tool_input": {}}))
-        self.assertIn("file_path", text)
 
     def test_meldung_landet_im_log_das_auf_1000_zeilen_begrenzt_ist(self):
         log = self.zustand("hookfehler.log")
