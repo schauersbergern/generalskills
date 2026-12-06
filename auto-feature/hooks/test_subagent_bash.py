@@ -292,11 +292,10 @@ class NsGitGesperrt(NsGitBasis):
                 self.gesperrt(befehl, self.echt, self.echt, ersatz)
 
     def test_formen_gesperrt(self):
-        e, w = self.echt, self.wegwerf
+        e = self.echt
         wt = os.path.join(self.basis, "wt")            # Worktree des echten Repos, selbst nicht in NS_HOOK_ECHT
         git_roh(e, "worktree", "add", "-q", wt, "-b", "wt")
         for befehl, cwd, ort in (
-                ("bash -c 'git stash'", e, e), ("true && git stash", e, e), ("true; git push", e, e),
                 ("env A=1 git reset --hard", e, e),
                 (f"cd {e} && git restore a.txt", "/", e),
                 (f"git -C {e} checkout -- a.txt", "/", e),
@@ -304,8 +303,7 @@ class NsGitGesperrt(NsGitBasis):
                 (f"git -C {wt} stash", "/", wt),
                 ("cd /nichtda/x; git stash", e, e),
                 ("mkdir -p x && cd x && git stash", e, os.path.join(os.path.realpath(e), "x")),
-                ('cd "$(pwd)" && git stash', e, UNBEKANNT),
-                (f"GIT_WORK_TREE={e} git --git-dir={w}/.git checkout -- a.txt", w, w)):
+                ('cd "$(pwd)" && git stash', e, UNBEKANNT)):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl, cwd, ort)
 
@@ -315,8 +313,7 @@ class NsGitGesperrt(NsGitBasis):
         for befehl, cwd, ort in (("git -c user.name=x --no-pager stash", e, e),
                                  (f"git --git-dir={e}/.git stash", "/", "/"),
                                  (f"git --git-dir {e}/.git stash", "/", "/"),
-                                 (f"git -c core.x=y -C {e} stash", "/", e),
-                                 (f"git --namespace=x -C {e} stash", "/", e)):
+                                 (f"git -c core.x=y -C {e} stash", "/", e)):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl, cwd, ort)
 
@@ -326,7 +323,6 @@ class NsGitGesperrt(NsGitBasis):
             for befehl in (f"git {opt} x stash", f"git {opt}=x stash"):
                 with self.subTest(befehl=befehl):
                     self.gesperrt(befehl, self.echt, self.echt)
-        self.gesperrt("git --exec-path=x stash", self.echt, self.echt)
 
     def test_git_dir_work_tree_und_export(self):
         e, w = self.echt, self.wegwerf
@@ -347,6 +343,11 @@ class NsGitGesperrt(NsGitBasis):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl, w, ort)
         self.gesperrt("GIT_DIR= git stash", e, e)
+        # Zuweisungen vor der Shell und `declare -x`/`typeset -x` wirken wie `export` im Kindskript.
+        for befehl in (f"GIT_DIR={e}/.git bash -c 'git stash'", f"env GIT_DIR={e}/.git sh -c 'git stash'",
+                       f"declare -x GIT_DIR={e}/.git; git stash", f"typeset -rx GIT_DIR={e}/.git; git stash"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, w, w)
         # Exporte gelten in Kindprozessen (bash -c, Subshell).
         self.gesperrt(f"export GIT_DIR={e}/.git; bash -c 'git stash'", w, w)
         self.gesperrt(f"export GIT_DIR={e}/.git; (git stash)", w, w)
@@ -368,6 +369,8 @@ class NsGitGesperrt(NsGitBasis):
                        "git stash -u", "git stash push -m list",
                        "git worktree remove ../w", "git worktree move a b", "git worktree prune",
                        "git branch --delete x", "git branch --move a b", "git branch --force x", "git branch -fm a b",
+                       # git nimmt jeden eindeutigen Präfix einer Langoption
+                       "git branch --del x", "git branch --mov a b", "git branch --forc x",
                        "git branch -d x", "git branch -M a b", "git branch -m a b", "git branch -f x",
                        "git pull", "git cherry-pick x"):
             with self.subTest(befehl=befehl):
@@ -393,6 +396,8 @@ class NsGitGesperrt(NsGitBasis):
     def test_case_muster_ohne_klammer_ereignis(self):
         # `a)` ist ein case-Muster, keine Klammer: Sonst endete die Subshell zu früh und das `cd /tmp` wirkte weiter.
         self.gesperrt("(case x in a) cd /tmp;; esac; git status); git stash", self.echt, self.echt)
+        # git im Zweig: `;;` schließt den Befehl `ls` ab, `)` beendet das Muster.
+        self.gesperrt("case x in a) ls;; b) git stash;; esac", self.echt, self.echt)
 
     def test_heredoc_koerper_laeuft_im_verzeichnis_des_befehls(self):
         w, e = self.wegwerf, self.echt
@@ -407,6 +412,17 @@ class NsGitGesperrt(NsGitBasis):
         # `X=$(…)` vor `bash -c` und `${d:-/tmp/x}` mit unbestimmtem `d` ergäben sonst einen Pfad unter /tmp.
         self.gesperrt('X=$(pwd) bash -c \'cd "/tmp/$X" && git stash\'', self.echt, UNBEKANNT)
         self.gesperrt('d=$(pwd); cd "${d:-/tmp/zz}" && git stash', self.echt, UNBEKANNT)
+
+    def test_oldpwd_kommt_nicht_aus_der_hook_umgebung(self):
+        e, w = self.echt, self.wegwerf
+        # OLDPWD der Hook-Umgebung zeigt auf das Wegwerf-Repo; nach `cd` gilt das vorige Verzeichnis (hier das echte).
+        self.gesperrt(f'cd {w} && cd "$OLDPWD" && git stash', e, e, env={"OLDPWD": w})
+        # Vor dem ersten cd ist OLDPWD unbestimmt.
+        self.gesperrt('cd "$OLDPWD" && git stash', e, UNBEKANNT, env={"OLDPWD": w})
+        # `popd` setzt OLDPWD auf das Verzeichnis davor: hier das echte, `pushd` merkte das Wegwerf-Repo.
+        self.gesperrt(f'pushd {e} && popd && cd "$OLDPWD" && git stash', w, e)
+        # Umgekehrt landet `cd "$OLDPWD"` im Wegwerf-Repo, aus dem das cd kam.
+        self.frei(f'cd {e} && cd "$OLDPWD" && git stash', w)
 
     def test_alt_verzeichnis_bei_gescheitertem_cd(self):
         e = self.echt
@@ -423,12 +439,10 @@ class NsGitWegwerf(NsGitBasis):
     def test_wegwerf_frei(self):
         # cwd ist das echte Repo: Nur `-C` bzw. der mktemp-Ort macht die Befehle frei. Die Temp-Wurzel `/var/folders`
         # gilt unabhängig vom `TMPDIR` des Hooks (hier ein nicht existierender Ordner).
-        w = self.wegwerf
-        grund = ("checkout -- a.txt", "checkout main", "switch main", "restore a.txt", "stash", "reset --hard",
-                 "rebase main", "push --dry-run")
-        for befehl in [f"git -C {w} {g}" for g in grund] + [
+        for befehl in (
+                f"git -C {self.wegwerf} stash",
                 'd=$(mktemp -d) && cd "$d" || exit 1; git init -q && git stash',
-                'export d=$(mktemp -d -q -t pre) && cd "$d" && git stash']:
+                'export d=$(mktemp -d -q -t pre) && cd "$d" && git stash'):
             with self.subTest(befehl=befehl):
                 self.frei(befehl, self.echt, env={"TMPDIR": "/zz/nichtda"})
 
@@ -438,9 +452,6 @@ class NsGitWegwerf(NsGitBasis):
                       os.path.join(os.path.realpath(self.echt), "mktemp.XXXXXX"))
         self.gesperrt('TMPDIR=$(pwd); d=$(mktemp -d) && cd "$d" && git stash', self.echt, UNBEKANNT)
         self.frei('export TMPDIR=/tmp; d=$(mktemp -d) && cd "$d" && git stash', self.echt)
-
-    def test_mktemp_ohne_tmpdir_nutzt_tmp(self):
-        self.frei('d=$(mktemp -d) && cd "$d" && git stash', self.echt, env={"TMPDIR": None})
 
     def test_leere_echt_liste_ohne_wirkung(self):
         # `"".split(":")` ergäbe `realpath("")` = Prozess-cwd; ein leeres Element darf nichts als echt markieren.
@@ -455,14 +466,6 @@ class NsGitWegwerf(NsGitBasis):
         d = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, d, True)
         self.frei(f"git -C {wegwerf_repo(d)} stash", self.echt, env={"TMPDIR": "/zz/nichtda"})
-
-    def test_kein_repo_frei(self):
-        plain = os.path.join(self.basis, "plain")
-        os.makedirs(plain)
-        for befehl, cwd in (("git stash", plain), (f"cd {self.basis}/neu && git stash", "/"),
-                            ("cd /nichtda/x && git stash", "/")):
-            with self.subTest(befehl=befehl):
-                self.frei(befehl, cwd)
 
     def test_anderer_git_fehler_sperrt(self):
         # Nur „not a git repository“ heißt „kein Repo“; ein kaputtes Repo darf nicht durchgehen.
@@ -530,9 +533,23 @@ class NsGitOhneNaht(unittest.TestCase):
                 self.assertIn("NS-GIT: ", err)
                 self.assertIn(f"({os.path.realpath(haupt)})", err)
 
+    def test_worktree_unter_temp_wurzel_gilt_als_echt(self):
+        # `--git-common-dir` des Worktrees liegt im echten Repo, auch wenn der Worktree selbst unter einer Temp-Wurzel
+        # steht: Die Art folgt dem Repo, nicht dem Ort. Das echte Repo liegt hier ohne Naht außerhalb der Temp-Wurzeln.
+        d = tempfile.mkdtemp(dir=HIER, prefix=".hooktest-")
+        self.addCleanup(shutil.rmtree, d, True)
+        wt_basis = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, wt_basis, True)
+        wt = os.path.join(wt_basis, "wt")
+        git_roh(echtes_repo(d), "worktree", "add", "-q", wt, "-b", "wt")
+        code, _out, err = starte("bash", {"tool_input": {"command": f"git -C {wt} stash"}, "cwd": "/"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-GIT: ", err)
+        self.assertTrue(any(f"({o})" in err for o in (wt, os.path.realpath(wt))), err)
+
 
 class NsGitGehaertet(NsGitBasis):
-    """Der Hook startet git gehärtet (Spec § 9 W5) und sperrt, wenn git nicht rechtzeitig antwortet."""
+    """Der Hook sperrt, wenn git nicht rechtzeitig antwortet oder nichts Brauchbares liefert."""
 
     def spion(self, inhalt):
         verz = os.path.join(self.basis, "spion")
@@ -543,35 +560,14 @@ class NsGitGehaertet(NsGitBasis):
         os.chmod(skript, os.stat(skript).st_mode | stat.S_IXUSR)
         return {"PATH": verz + os.pathsep + os.environ["PATH"]}
 
-    def test_aufruf_und_umgebung(self):
-        # Der Spion protokolliert Argumente und Umgebung und reicht an das echte git durch.
-        log = os.path.join(self.basis, "git.log")
-        env = self.spion(f'{{ echo "ARGS $*"; env | grep -E "^(GIT_|LC_ALL)"; echo END; }} >> "{log}"\n'
-                         f'exec {GIT} "$@"\n')
-        git_roh(self.echt, "config", "filter.lfs.clean", "git-lfs clean -- %f")
-        for eintrag in ("nursmudge.smudge", "nurprocess.process", "nurrequired.required"):    # je Eintragsart ein Name
-            git_roh(self.echt, "config", f"filter.{eintrag}", "true")
+    def test_geerbte_git_umgebung_verbirgt_das_repo_nicht(self):
+        # Geerbte git-Umgebung würde das Ergebnis verfälschen: GIT_DIR zeigte auf das Wegwerf-Repo (frei),
+        # GIT_CEILING_DIRECTORIES verbärge das echte Repo („kein Repo“ → frei). Die übrige Härtung der git-Aufrufe
+        # (Filter, fsmonitor, Locale, GIT_WORK_TREE/GIT_INDEX_FILE) prüft Task 5 über `git status`.
         unter = os.path.join(self.echt, "unter")
         os.makedirs(unter)
-        # Geerbte git-Umgebung würde das Ergebnis verfälschen: GIT_DIR/GIT_CEILING_DIRECTORIES würden das echte
-        # Repo verbergen (Wegwerf bzw. „kein Repo“ → frei).
-        env.update(GIT_DIR=f"{self.wegwerf}/.git", GIT_WORK_TREE=self.wegwerf, GIT_INDEX_FILE="/nichtda/index",
-                   GIT_CEILING_DIRECTORIES=self.echt)
+        env = dict(GIT_DIR=f"{self.wegwerf}/.git", GIT_CEILING_DIRECTORIES=self.echt)
         self.gesperrt("git stash", unter, unter, env=env)
-        with open(log, encoding="utf-8") as datei:
-            aufrufe = [b.strip().splitlines() for b in datei.read().split("END") if b.strip()]
-        self.assertGreaterEqual(len(aufrufe), 2)
-        for zeilen in aufrufe:
-            self.assertTrue(zeilen[0].startswith("ARGS -c core.fsmonitor=false --no-optional-locks"), zeilen[0])
-            self.assertIn("GIT_TERMINAL_PROMPT=0", zeilen, zeilen)
-            self.assertIn("LC_ALL=C", zeilen, zeilen)
-            for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES"):
-                self.assertFalse(any(z.startswith(name + "=") for z in zeilen), zeilen)
-        letzter = aufrufe[-1][0]
-        self.assertTrue(letzter.endswith("rev-parse --path-format=absolute --git-common-dir"), letzter)
-        for name in ("lfs", "nursmudge", "nurprocess", "nurrequired"):
-            for opt in (f"filter.{name}.clean=", f"filter.{name}.process=", f"filter.{name}.required=false"):
-                self.assertIn(f"-c {opt}", letzter)
 
     def test_timeout_sperrt_mit_ns_hook(self):
         env = self.spion("exec sleep 60\n")

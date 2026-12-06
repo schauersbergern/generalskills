@@ -114,7 +114,7 @@ UNBESTIMMT_WORT = "\0"          # ersetzt ein nicht bestimmbares Argument (kein 
 
 # Globale git-Optionen mit eigenem Argument (`-C x`, `--git-dir x` oder `--git-dir=x`).
 GLOBAL_MIT_ARGUMENT = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
-BRANCH_AENDERT = {"--delete", "--move", "--force"}      # Kurzformen (`-d -D -m -M -f`, auch gebündelt): `_kurz`
+BRANCH_AENDERT = ("--delete", "--move", "--force")      # Kurzformen (`-d -D -m -M -f`, auch gebündelt): `_kurz`
 GIT_OPTION_MIT_WERT = re.compile(r"^--(git-dir|work-tree)=")      # die übrigen `--opt=wert` sind ein Wort wie jede Option
 
 
@@ -146,8 +146,9 @@ def _reset_nur_pfade(rest: list) -> bool:
 
 
 def _branch_aendert(rest: list) -> bool:
+    """Git nimmt jeden eindeutigen Präfix einer Langoption (`--del`, `--mov`); `--format` ist kein Präfix davon."""
     for a in _vor_doppelstrich(rest):
-        if a in BRANCH_AENDERT or _kurz(a, "dDmMf"):
+        if _kurz(a, "dDmMf") or (a.startswith("--") and len(a) > 2 and any(o.startswith(a) for o in BRANCH_AENDERT)):
             return True
     return False
 
@@ -269,7 +270,6 @@ def _git_umgebung(b, git_dir, work_tree, verz):
 
 def _pruefe_git(befehle: list, eingabe: dict, laeufer: GitLaeufer) -> None:
     """`NS-GIT`: gesperrte Unterbefehle in echten Repos und bei unbestimmbarem Verzeichnis. Freie Aufrufe brauchen kein git."""
-    gemerkt = {}
     for b in befehle:
         if b.name != "git":
             continue
@@ -284,13 +284,7 @@ def _pruefe_git(befehle: list, eingabe: dict, laeufer: GitLaeufer) -> None:
             orte.append(_wirksam(b.alt_verz, c_pfade))
         for ort in dict.fromkeys(orte):
             umgebung = ([], {}) if ort is None else _git_umgebung(b, git_dir, work_tree, ort)
-            if umgebung is None:
-                art = "unbestimmt"
-            else:
-                schluessel = (ort, tuple(umgebung[0]), tuple(sorted(umgebung[1].items())))
-                if schluessel not in gemerkt:
-                    gemerkt[schluessel] = hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
-                art = gemerkt[schluessel]
+            art = "unbestimmt" if umgebung is None else hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
             if art == "echt":
                 raise Blockiert("NS-GIT", f"git {sub} ist in einem echten Repo gesperrt ({_ort(ort)}). "
                                           f"Stattdessen: {ersatz}. {GIT_FREI}")

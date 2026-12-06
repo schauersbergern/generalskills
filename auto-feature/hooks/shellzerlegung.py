@@ -50,6 +50,7 @@ WRAPPER = {
 # Bash-eigene Variablen: gelten immer als gesetzt (Spec § 10).
 BASH_EIGENE = frozenset({"RANDOM", "PPID", "UID", "EUID", "OLDPWD", "PWD", "HOSTNAME", "SECONDS", "LINENO", "BASHPID",
                          "SHLVL", "HOME", "USER"})
+KURZ_X = re.compile(r"^-[A-Za-z]*x")             # `declare -x`, `-gx`, `-xr`: exportiert wie `export`
 DEKLARIERER = {"export", "local", "declare", "typeset", "readonly"}
 BEZEICHNER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MKTEMP_PRAEFIX = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
@@ -88,7 +89,7 @@ class Kontext:
         self.cwd = cwd              # str oder None (unbekannt)
         self.home = home
         self.env = env              # Umgebung des Hooks (für $TMPDIR, $USER …)
-        self.vars = {}              # Zuweisungen im selben Befehl
+        self.vars = {"OLDPWD": None}    # Zuweisungen im selben Befehl; OLDPWD ist bis zum ersten cd unbestimmt (nicht der Wert des Hooks)
         self.alt = None             # Verzeichnis vor einem `cd` auf ein nicht existierendes Ziel
         self.alt_aktiv = False      # zwischen diesem `cd` und dem aktuellen Befehl stand mehr als `&&`
         self.nach_cd = False        # der vorige Befehl war dieses `cd`
@@ -711,7 +712,7 @@ class _Lauf:
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert)))
 
-        if name == "export":
+        if name == "export" or (name in ("declare", "typeset") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_roh:
                 m = ZUWEISUNG.match(a)
                 if m:
@@ -722,6 +723,7 @@ class _Lauf:
         elif name in ("cd", "pushd"):
             self.wechsle_verzeichnis(args_roh, trenner, ctx)
         elif name == "popd":
+            ctx.vars["OLDPWD"] = ctx.cwd            # das Verzeichnis vor `popd`
             ctx.cwd, ctx.alt = None, None
         elif name in SHELLS:
             skript = shell_skript(args_roh)
@@ -736,6 +738,7 @@ class _Lauf:
         vor dem Kommando (X=a bash -c '… "$X"'). Die Argumente der äußeren Zeile sehen sie nicht."""
         k = ctx.kopie()
         k.vars.update(env_zuw)
+        k.exportiert.update(env_zuw)                # die Umgebung des Kindprozesses, wie ein `export` davor
         return k
 
     @staticmethod
@@ -764,6 +767,7 @@ class _Lauf:
                     ctx.alt = absolut(ziele[0], alt)
         elif neu is not None and not os.path.isdir(neu):
             ctx.alt, ctx.alt_aktiv, ctx.nach_cd = vorher, False, True
+        ctx.vars["OLDPWD"] = vorher                 # erst jetzt: `cd "$OLDPWD"` expandiert den alten Wert
         ctx.cwd = neu
 
 
