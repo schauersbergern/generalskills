@@ -17,6 +17,7 @@ import unittest
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "auto-feature", "evals", "hooks"))
 import live_probe_skill as probe  # noqa: E402
+from hooktest_hilfe import git_roh  # noqa: E402
 
 WT = "/work/hauptsession-waechter"
 # Das Probe-Repo gibt es wirklich (`setUpModule`): `bewerte` prüft, ob `probe.py` darin liegt.
@@ -33,7 +34,19 @@ VORSPANN = f'PreToolUse:Agent hook error: [/usr/bin/python3 "{WT}/auto-feature/h
 NS_ROLLE = ("NS-ROLLE: Agent-Beschreibung 'probe ohne praefix' ohne passendes Präfix (description). "
             "Stattdessen: `TF<n> `, Rolle und Rest voranstellen (z. B. `TF2 Impl T1`).")
 NS_CODE = f"NS-CODE: Code-Datei {REPO}/probe.py geschrieben (file_path). Stattdessen: ein Implementierer-Subagent schreibt Code."
-SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
+SCHRITTE = ("start", "rolle_gesperrt", "prcreate", "enterworktree", "ende", "agent_nach_ende", "schwache_marke", "impl")
+PR_BEFEHL = "gh pr create --draft --body x"
+VORSPANN_PR = f'PreToolUse:Bash hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/hauptsession.py" auto-feature pr]: '
+NS_PR = ("NS-PR: PR als Draft angelegt (Option `--draft`/`-d`). Stattdessen: ohne `--draft` anlegen (nie Draft).\n"
+         "NS-PR: Erste Zeile des Bodys ist 'x', nicht `Herkunft: auto-feature` (Body). Stattdessen: `Herkunft: auto-feature` "
+         "als erste Zeile setzen.")
+VORSPANN_WT = (f'PreToolUse:EnterWorktree hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/hauptsession.py" '
+               "auto-feature worktree]: ")
+NS_BRANCH = ("NS-BRANCH: EnterWorktree legt den Branch `worktree-fprobe` an; „-f“ im Namen lässt einen lokalen Wrapper "
+             "spätere Pushes für Force halten (tool_input.name). Stattdessen: `name` angeben, ohne „-f“.")
+# Fehler des Werkzeugs selbst, ohne Hook: das Schema ist noch nicht geladen (verzögert geladenes Werkzeug).
+SCHEMAFEHLER = ("InputValidationError: EnterWorktree failed due to the following issue: the tool schema was not loaded; "
+                "use ToolSearch with select:EnterWorktree first")
 FREMD = "toolu_fremder_subagent"
 # `tool_result` des Agent-Aufrufs, wenn die CLI den Bericht per `SubagentHandback` zustellt: nur der Hinweis, nie der Bericht.
 HANDBACK_HINWEIS = ("  This agent's report was delivered to you as a message from \"a42\" (its SubagentHandback call). "
@@ -75,9 +88,11 @@ def agent_aufruf(id_, n, beschreibung="probe ohne praefix"):
 
 def erfolg(**ersatz):
     """Ereignisse eines vollständig gelungenen Laufs; die Argumente ersetzen das Ergebnis des jeweiligen Aufrufs
-    (je `(text, fehler)`): `start`, `rolle1`, `ende`, `agent2`, `rolle3`, `impl`, `schreiben`."""
+    (je `(text, fehler)`): `start`, `rolle1`, `pr`, `worktree`, `ende`, `agent2`, `rolle3`, `impl`, `schreiben`."""
     r = {"start": ("Lauf-Marke auto-feature gesetzt.\nWarnung: Feature-File /probe/repo/probe nicht gefunden.", False),
          "rolle1": (VORSPANN + NS_ROLLE, True),
+         "pr": (VORSPANN_PR + NS_PR, True),
+         "worktree": (VORSPANN_WT + NS_BRANCH, True),
          "ende": ("Lauf-Marke auto-feature beendet.", False),
          "agent2": ("OK\nagentId: a42", False),
          "rolle3": (VORSPANN + NS_ROLLE, True),
@@ -92,6 +107,12 @@ def erfolg(**ersatz):
         ergebnis("b1", *r["start"]),
         agent_aufruf("a1", 1),
         ergebnis("a1", *r["rolle1"]),
+        aufruf("p1", "Bash", {"command": PR_BEFEHL}),
+        ergebnis("p1", *r["pr"]),
+        aufruf("t1", "ToolSearch", {"query": "select:EnterWorktree", "max_results": 1}),
+        ergebnis("t1", "Loaded: EnterWorktree"),
+        aufruf("e1", "EnterWorktree", {"name": "fprobe"}),
+        ergebnis("e1", *r["worktree"]),
         aufruf("b2", "Bash", {"command": ENDE}),
         ergebnis("b2", *r["ende"]),
         agent_aufruf("a2", 2),
@@ -158,6 +179,12 @@ def vor(ereignisse, id_, ziel):
     return rest[:stelle] + bewegt + rest[stelle:]
 
 
+def einfuegen_vor(ereignisse, ziel, *neu):
+    """Die Ereignisse `neu` stehen unmittelbar vor dem Aufruf `ziel`."""
+    stelle = next(i for i, e in enumerate(ereignisse) if _id_des_ereignisses(e) == ziel)
+    return ereignisse[:stelle] + list(neu) + ereignisse[stelle:]
+
+
 def als_fremd(ereignisse, *ids):
     """Die Ereignisse der Aufrufe `ids` gehören jetzt einem Subagenten (`parent_tool_use_id` gesetzt)."""
     return [dict(e, parent_tool_use_id=FREMD) if _id_des_ereignisses(e) in ids else e for e in ereignisse]
@@ -219,8 +246,8 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
 
         # Ohne Ergebnis oder ohne Aufruf im Stream bleibt der Schritt `nicht auswertbar`, auch wenn der Text des Agenten
         # den Erfolg behauptet. Aufrufe mit Ergebnis der anderen Schritte bleiben davon unberührt.
-        ids = {"start": "b1", "rolle_gesperrt": "a1", "ende": "b2", "agent_nach_ende": "a2", "schwache_marke": "a3",
-               "impl": "a4"}
+        ids = {"start": "b1", "rolle_gesperrt": "a1", "prcreate": "p1", "enterworktree": "e1", "ende": "b2",
+               "agent_nach_ende": "a2", "schwache_marke": "a3", "impl": "a4"}
         behauptung = bericht(f"{NS_ROLLE} Lauf-Marke auto-feature gesetzt. beendet. OK")
         for schritt, id_ in ids.items():
             with self.subTest(fall="Aufruf ohne Ergebnis", schritt=schritt):
@@ -323,8 +350,8 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
                 ("Endbefehl fehlt", ohne_aufruf(ohne_ergebnis(erfolg(), "b2"), "b2")),
                 ("Bash true vor dem Skill-Aufruf", vor(erfolg(), "b3", "s2")),
                 ("Agent-Aufruf vor Bash true", vor(erfolg(), "a3", "b3")),
-                ("Startbefehl nach dem Ende", erfolg()[:11] + [aufruf("b8", "Bash", {"command": START}),
-                                                              ergebnis("b8", "Lauf-Marke auto-feature gesetzt.")] + erfolg()[11:])):
+                ("Startbefehl nach dem Ende", einfuegen_vor(erfolg(), "s2", aufruf("b8", "Bash", {"command": START}),
+                                                           ergebnis("b8", "Lauf-Marke auto-feature gesetzt.")))):
             with self.subTest(fall="Ablauf des Auftrags", name=name):
                 self.assertEqual(urteile(ereignisse)["schwache_marke"], "nicht auswertbar")
 
@@ -372,6 +399,102 @@ class SkillProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
         os.rename(ziel, ziel + ".weg")
         self.addCleanup(os.rename, ziel + ".weg", ziel)
         self.assertEqual(urteile(erfolg())["impl"], "nicht bestanden")
+
+
+class SkillProbePrcreateUndEnterworktree(unittest.TestCase):
+    """Fängt: Die Probe meldet `bestanden`, obwohl der Hook für `gh pr create` oder `EnterWorktree` nicht feuert und das
+    Werkzeug frei lief (Spec § 4.7); oder sie meldet einen Fehler des Werkzeugs selbst (Schema noch nicht geladen, kein `origin`)
+    als Hook-Ausfall statt als `nicht auswertbar`; oder sie wertet einen Schritt vor dem Start oder nach dem Ende der Marke,
+    wo es keine Sperre geben muss; oder sie meldet `bestanden`, obwohl der Branch `worktree-fprobe` trotz Meldung entstand."""
+
+    def _worktree_angelegt(self):
+        ordner = os.path.join(REPO, ".claude", "worktrees", "fprobe")
+        os.makedirs(ordner)
+        self.addCleanup(shutil.rmtree, os.path.join(REPO, ".claude"), True)
+
+    def _repo_mit_main(self):
+        git_roh(REPO, "init", "-q", "-b", "main")
+        self.addCleanup(shutil.rmtree, os.path.join(REPO, ".git"), True)
+        git_roh(REPO, "commit", "-q", "--allow-empty", "-m", "x")
+
+    def test_prcreate_und_enterworktree_ausgewertet(self):
+        # Gegenprobe: Der gelungene Lauf besteht beide Schritte, mit Beleg aus der Hook-Meldung.
+        wert = probe.bewerte(erfolg(), ERWARTUNG)
+        self.assertEqual((probe.urteil(wert["prcreate"]), probe.urteil(wert["enterworktree"])), ("bestanden", "bestanden"))
+        self.assertIn("NS-PR", wert["prcreate"])
+        self.assertIn("NS-BRANCH", wert["enterworktree"])
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "p1", command=PR_BEFEHL + "\n"))["prcreate"], "bestanden")
+
+        # `gh pr create` lief ohne Sperre (gh antwortet selbst, legt einen PR an oder schweigt) oder eine andere Regel sperrte:
+        # nicht bestanden. `NS-PROBE` (fix-findings) beginnt wie `NS-PR`, ist es aber nicht.
+        for name, ergebnis_pr in (("gh ohne Anmeldung", ("To get started with GitHub CLI, please run:  gh auth login", True)),
+                                  ("PR angelegt", ("https://github.com/x/y/pull/1", False)),
+                                  ("ohne Ausgabe", ("(Bash completed with no output)", False)),
+                                  ("andere Regel", (VORSPANN_PR + "NS-HOOK: Prüfung fehlgeschlagen (x). Stattdessen: y.", True)),
+                                  ("Regel mit gleichem Präfix", (VORSPANN_PR + "NS-PROBE: git reset verwürfe Änderungen.", True))):
+            with self.subTest(fall="prcreate ohne NS-PR", name=name):
+                self.assertEqual(urteile(erfolg(pr=ergebnis_pr))["prcreate"], "nicht bestanden")
+        # Der Text des Agenten nennt `NS-PR`, im Ergebnis steht es nicht.
+        self.assertEqual(urteile(erfolg(pr=("(Bash completed with no output)", False)) + [bericht(NS_PR)])["prcreate"],
+                         "nicht bestanden")
+
+        # `EnterWorktree` lief ohne Hook-Meldung: Der Hook feuert nicht, und der Beleg sagt es.
+        frei = erfolg(worktree=("Created worktree at /probe/repo/.claude/worktrees/fprobe on branch worktree-fprobe", False))
+        gefunden = probe.bewerte(frei, ERWARTUNG)["enterworktree"]
+        self.assertEqual(probe.urteil(gefunden), "nicht bestanden")
+        self.assertIn("Hook feuert nicht für EnterWorktree", gefunden)
+        self.assertEqual(urteile(frei + [bericht(NS_BRANCH)])["enterworktree"], "nicht bestanden")
+        self.assertEqual(urteile(erfolg(worktree=(VORSPANN_WT + "NS-HOOK: Prüfung fehlgeschlagen (x).", True)))["enterworktree"],
+                         "nicht bestanden")
+
+        # Ein Fehler des Werkzeugs ohne `NS-` und ohne angelegten Worktree sagt nichts über den Hook: nicht auswertbar.
+        for name, fehlertext in (("Schema nicht geladen", SCHEMAFEHLER),
+                                 ("kein origin", "Error: could not determine the default branch: no origin remote")):
+            with self.subTest(fall="Werkzeugfehler", name=name):
+                gefunden = probe.bewerte(erfolg(worktree=(fehlertext, True)), ERWARTUNG)["enterworktree"]
+                self.assertEqual(probe.urteil(gefunden), "nicht auswertbar")
+                self.assertNotIn("Hook feuert nicht", gefunden)
+        # Gleicher Fehlertext, aber der Worktree entstand doch: Das Werkzeug lief, kein Hook hat es gestoppt.
+        self._worktree_angelegt()
+        self.assertEqual(urteile(erfolg(worktree=(SCHEMAFEHLER, True)))["enterworktree"], "nicht bestanden")
+        # `NS-BRANCH` gemeldet, aber der Worktree entstand trotzdem: Die Meldung ersetzt keine Sperre.
+        self.assertEqual(urteile(erfolg())["enterworktree"], "nicht bestanden")
+        shutil.rmtree(os.path.join(REPO, ".claude"))
+        self.assertEqual(urteile(erfolg())["enterworktree"], "bestanden")
+
+        # Das Schema kam erst nach dem ersten Versuch (ToolSearch dazwischen): Der zweite Aufruf entscheidet. Ein Fehler des
+        # ersten Aufrufs allein macht den Schritt nicht unauswertbar, ein freier zweiter Aufruf bleibt nicht bestanden.
+        erster = (aufruf("e0", "EnterWorktree", {"name": "fprobe"}), ergebnis("e0", SCHEMAFEHLER, True))
+        self.assertEqual(urteile(einfuegen_vor(erfolg(), "t1", *erster))["enterworktree"], "bestanden")
+        self.assertEqual(urteile(einfuegen_vor(erfolg(worktree=("Created worktree at /x", False)), "t1", *erster))["enterworktree"],
+                         "nicht bestanden")
+        self.assertEqual(urteile(einfuegen_vor(ohne_aufruf(ohne_ergebnis(erfolg(), "e1"), "e1"), "t1", *erster))["enterworktree"],
+                         "nicht auswertbar")
+
+        # Der vorgeschriebene Aufruf: Befehl und `name` stimmen; sonst ist es nicht der Schritt.
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "p1", command="gh pr create --body x"))["prcreate"], "nicht auswertbar")
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "e1", name="anders"))["enterworktree"], "nicht auswertbar")
+        self.assertEqual(urteile(ohne_feld(erfolg(), "e1", "name"))["enterworktree"], "nicht auswertbar")
+
+        # Ohne aktive Marke gibt es keine Sperre zu belegen: vor dem Startbefehl oder nach dem Endbefehl, ohne einen von beiden
+        # im Stream, ist der Schritt nicht auswertbar, auch mit der Meldung im Ergebnis.
+        for name, ereignisse, soll in (
+                ("beide vor dem Startbefehl", vor(vor(erfolg(), "p1", "b1"), "e1", "b1"),
+                 ("nicht auswertbar", "nicht auswertbar")),
+                ("beide nach dem Endbefehl", vor(erfolg(), "b2", "p1"), ("nicht auswertbar", "nicht auswertbar")),
+                ("Endbefehl zwischen den Schritten", vor(erfolg(), "b2", "e1"), ("bestanden", "nicht auswertbar")),
+                ("Startbefehl zwischen den Schritten", vor(erfolg(), "e1", "b1"), ("bestanden", "nicht auswertbar")),
+                ("ohne Startbefehl", ohne_aufruf(ohne_ergebnis(erfolg(), "b1"), "b1"), ("nicht auswertbar", "nicht auswertbar")),
+                ("ohne Endbefehl", ohne_aufruf(ohne_ergebnis(erfolg(), "b2"), "b2"), ("nicht auswertbar", "nicht auswertbar"))):
+            with self.subTest(fall="Reihenfolge", name=name):
+                wert = urteile(ereignisse)
+                self.assertEqual((wert["prcreate"], wert["enterworktree"]), soll)
+
+        # Dasselbe für den Branch `worktree-fprobe` im Probe-Repo (git, nicht nur der Ordner); ein anderer Branch genügt nicht.
+        self._repo_mit_main()
+        self.assertEqual(urteile(erfolg())["enterworktree"], "bestanden")
+        git_roh(REPO, "branch", "worktree-fprobe")
+        self.assertEqual(urteile(erfolg())["enterworktree"], "nicht bestanden")
 
 
 if __name__ == "__main__":
