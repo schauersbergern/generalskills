@@ -88,8 +88,8 @@ ENDE_FF = MARKE + " ende feature-file ${CLAUDE_SESSION_ID}"
 
 PRC = "/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py"
 ZAEHLE = PRC + " zaehle --basis <basis>"
-PR_ANLEGEN = 'gh pr create --base <basis> --title "<Titel>" --body-file <datei>'
-PR_PRUEFE = "pr-check.py pruefe --basis <basis> --body-file <datei> --feature-file <feature-file>"
+PR_ANLEGEN = "gh pr create --base <basis> --title '<Titel>' --body-file <datei>"
+PR_PRUEFE = PRC + " pruefe --basis <basis> --body-file <datei> --feature-file <feature-file>"
 TYP = (f"{STAT} typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche <liste>] [--mechanisch] "
        "[--impl <Impl-M|Impl-V> | --impl-typ <typ>] [--kontext <tokens>] [--neue-logik]")
 
@@ -124,7 +124,7 @@ EINSTUFUNG: dict = {
         # Prüfung und Zählung vor dem PR: `pr-check.py` (der Modus `pr` prüft `gh pr create` mit der Fixture-Body-Datei).
         ZAEHLE: frei(None, {"<basis>": "main"}),
         "pr-check.py zaehle": frei(f"{PRC} zaehle --basis main"),
-        PR_ANLEGEN: frei('gh pr create --base main --title "Titel" --body-file docs/body.md'),
+        PR_ANLEGEN: frei("gh pr create --base main --title 'Titel' --body-file docs/body.md"),
         PR_PRUEFE: frei(f"{PRC} pruefe --basis main --body-file docs/body.md --feature-file {{FEATURE}}"),
         # Agent-Typ je Aufruf (Effort-Regel): ein Fix mit allen Optionen, die der Text nennt.
         TYP: frei(f"{STAT} typ fix --tf TF1 --task T2 --bereiche sperre,db --impl Impl-M --kontext 120000 --neue-logik"),

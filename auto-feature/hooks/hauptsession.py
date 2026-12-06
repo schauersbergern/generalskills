@@ -1133,8 +1133,12 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
         return None, "Pfad von --body-file nicht bestimmbar"
     if wert == "-":
         return None, "--body-file - liest stdin"
-    if any(x is not b and x.name != "cd" for x in zerlegung.befehle):
-        return None, "--body-file in einem Aufruf mit weiteren Teilbefehlen (die Datei kann erst dort entstehen)"
+    weitere = [x for x in zerlegung.befehle if x is not b and x.name != "cd"]
+    if weitere:
+        # Der erste weitere Teilbefehl macht die Ursache sichtbar (oft eine Substitution `$(…)` oder Backtick in einem Argument).
+        erster = weitere[0].name
+        welcher = f"`{erster}`" if erster else "Substitution `$(…)`/Backtick in einem Argument"
+        return None, f"--body-file in einem Aufruf mit weiteren Teilbefehlen, erster: {welcher} (die Datei kann erst dort entstehen)"
     pfad = os.path.normpath(os.path.join(b.verz, wert))
     echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
     if any(ziel is None or os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
