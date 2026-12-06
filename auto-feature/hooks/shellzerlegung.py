@@ -141,9 +141,18 @@ def expandiere(wort, ctx):
     return wort
 
 
+GLOB = re.compile(r"[*?\[]")
+
+
+def hat_glob(pfad):
+    """True, wenn der Pfad Glob-Zeichen (`*`, `?`, `[`) trägt: Welchen Ordner die Shell trifft, steht dann nicht fest.
+    Ein Pfad in Anführungszeichen mit diesen Zeichen gilt ebenfalls als unbestimmt (die Quote-Entfernung kommt vorher)."""
+    return GLOB.search(pfad) is not None
+
+
 def absolut(pfad, ctx):
     p = expandiere(pfad, ctx)
-    if p is None:
+    if p is None or hat_glob(p):
         return None
     if not os.path.isabs(p):
         if ctx.cwd is None:
@@ -215,6 +224,13 @@ def arithmetik_ende(text, j):
             else:
                 return None
     return None
+
+
+def in_arithmetik(text, i):
+    """True, wenn in der Zeile vor `i` ein `((` ohne passendes `))` offen ist: In `(( m = 1 << n ))` ist `<<` die
+    Verschiebung, kein Heredoc (dessen Trennwort `n` verschlänge sonst die folgenden Zeilen)."""
+    zeile = text[text.rfind("\n", 0, i) + 1:i]
+    return zeile.count("((") > zeile.count("))")
 
 
 def zerlege_roh(text, store, anfang="T"):
@@ -316,7 +332,11 @@ def zerlege_roh(text, store, anfang="T"):
             if schliessen():
                 i += 1
                 continue
-        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+        elif text.startswith("<<<", i):           # Here-String: das Wort dahinter ist kein Heredoc-Trennwort
+            aus.append("<<<")
+            i += 3
+            continue
+        elif text.startswith("<<", i) and not in_arithmetik(text, i):
             m = HEREDOC.match(text, i)
             if m:
                 store.append(None)              # füllt sich, sobald der Körper gelesen ist

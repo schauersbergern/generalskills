@@ -111,13 +111,16 @@ ERSATZ_REV_DATEI = ("eine gelöschte oder fehlende Datei stellt `git show <rev>:
 ERSATZ_BRANCH = "Branch nicht wechseln, die Hauptsession legt Worktrees an"
 ERSATZ_STASH = "von Hand zurücknehmen oder alten Stand per `git show HEAD:<pfad>` lesen (nur lesen, nie in die Datei umleiten)"
 ERSATZ_REBASE = "Verlauf nicht umschreiben, Fehler mit neuem Commit korrigieren"
-ERSATZ_RESET = "Verlauf nicht umschreiben; Prüfer nehmen von Hand zurück, Implementierer korrigieren mit neuem Commit"
+ERSATZ_RESET = ("Verlauf nicht umschreiben; Prüfer nehmen von Hand zurück, Implementierer korrigieren mit neuem Commit; "
+                "nur Dateien aus dem Index nehmen geht mit `git reset -- <pfad>`")
 ERSATZ_PUSH = "nicht pushen, das macht die Hauptsession"
 ERSATZ_EINSPIELEN = "nicht einspielen, das entscheidet die Hauptsession"
-ERSATZ_CLEAN = "nichts Unversioniertes löschen; eigene Dateien einzeln entfernen"
+ERSATZ_CLEAN = "nichts Unversioniertes löschen; eigene Dateien einzeln entfernen, Unversioniertes ansehen mit `git status --short`"
 ERSATZ_WORKTREE = "Worktrees legt die Hauptsession an"
 ERSATZ_BRANCHES = "Branches verwaltet die Hauptsession"
-ERSATZ_VERZEICHNIS = "absoluten Pfad mit `git -C <pfad>` angeben"
+ERSATZ_VERZEICHNIS = ("den Pfad wörtlich als `git -C <absoluter Pfad>` angeben, ohne Variable, `$(…)` oder Glob; ein Wegwerf-Repo legt "
+                      "`d=$(mktemp -d) && cd \"$d\" || exit 1` an (ohne `-p` und Vorlage)")
+ERSATZ_CD_PRUEFEN = "das `cd` prüfen: `cd <pfad> && …` oder `cd <pfad> || exit 1`"
 GIT_FREI = "In einem Wegwerf-Repo unter `mktemp -d` sind diese Befehle erlaubt."
 UNBESTIMMT_WORT = "\0"          # ersetzt ein nicht bestimmbares Argument (kein Optionszeichen, kein Pfad)
 
@@ -225,8 +228,8 @@ def _git_aufruf(args: list):
 
 
 def _aufloesen(pfad, basis):
-    """Absoluter Pfad von `pfad` (relativ zu `basis`); None, wenn nicht bestimmbar."""
-    if pfad is None:
+    """Absoluter Pfad von `pfad` (relativ zu `basis`); None, wenn nicht bestimmbar (auch mit Glob-Zeichen)."""
+    if pfad is None or shellzerlegung.hat_glob(pfad):
         return None
     if os.path.isabs(pfad):
         return os.path.normpath(pfad)
@@ -292,8 +295,12 @@ def _pruefe_git(befehle: list, eingabe: dict, laeufer: GitLaeufer) -> None:
         if b.alt_verz is not None:                  # ein gescheitertes cd davor: der Befehl läuft dort
             orte.append(_wirksam(b.alt_verz, c_pfade))
         for ort in dict.fromkeys(orte):
+            nur_falls_cd_scheitert = ort != orte[0]
             umgebung = ([], {}) if ort is None else _git_umgebung(b, git_dir, work_tree, ort)
             art = "unbestimmt" if umgebung is None else hookbasis.repo_art(ort, umgebung[0], umgebung[1], eingabe, laeufer)
+            if art == "echt" and nur_falls_cd_scheitert:
+                raise Blockiert("NS-GIT", f"git {sub} liefe in einem echten Repo ({_ort(ort)}), falls das `cd` davor "
+                                          f"scheitert. Stattdessen: {ERSATZ_CD_PRUEFEN}. {GIT_FREI}")
             if art == "echt":
                 raise Blockiert("NS-GIT", f"git {sub} ist in einem echten Repo gesperrt ({_ort(ort)}). "
                                           f"Stattdessen: {ersatz}. {GIT_FREI}")

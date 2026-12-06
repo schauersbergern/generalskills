@@ -11,6 +11,9 @@ Quellen (Spec § 4.10 plus `pr-review-loop` Schritt 2 und 5, ohne `agenten-brief
 - `auto-feature/SKILL.md`: von „Reviews (B und D)“ bis vor „PR (F) und Stapel“ (also bis „Härtungsdurchgang (E2)“ einschließlich),
 - `pr-review-loop/SKILL.md`: Reviewer-Briefing, Ablauf Schritt 2 und Schritt 5,
 - `architektur-rat/SKILL.md`: Ablauf,
+- `security-audit/references/agenten-briefings.md` und `feature-file/SKILL.md` ganz (Prüfer-Briefings und Builder-Check
+  laufen als `opus-xhigh` unter denselben Hooks; beide enthalten heute kein Stück mit `git`, `cd`, `rm`, die Quellen
+  melden sich erst, wenn ein neuer Befehl dort steht),
 - der Rumpf aller `agents/*.md`.
 """
 from __future__ import annotations
@@ -105,6 +108,8 @@ def quellen() -> list:
         ("pr-review-loop: Ablauf Schritt 2", abschnitt(pr, "2. **Runde starten.**", "3. **Befunde selbst")),
         ("pr-review-loop: Ablauf Schritt 5", abschnitt(pr, "5. **Re-Review nur", "6. **Ende:**")),
         ("architektur-rat: Ablauf", abschnitt(ar, "## Ablauf", "## Modellwahl")),
+        ("security-audit: Prüfer-Briefings", lies("security-audit/references/agenten-briefings.md")),
+        ("feature-file: Builder-Check", lies("feature-file/SKILL.md")),
     ]
     for pfad in sorted(glob.glob(os.path.join(WURZEL, "agents", "*.md"))):
         name = os.path.relpath(pfad, WURZEL)

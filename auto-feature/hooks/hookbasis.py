@@ -28,14 +28,16 @@ class EingabeFehler(Exception):
     """Die Hook-Eingabe ist unbrauchbar; der Text nennt die Art des Fehlers für die Meldung `NS-HOOK`."""
 
 
-def hook_fehler(art: str) -> Blockiert:
-    """Block wegen eines eigenen Fehlers des Hooks (TF1-D6): ein kaputter Hook darf nicht still alles durchlassen."""
-    return Blockiert(
-        "NS-HOOK",
-        f"Prüfung fehlgeschlagen ({art}). Der Aufruf bleibt gesperrt, bis der Hook läuft; "
-        "melde das im Bericht.",
-        art,
-    )
+def hook_fehler(art: str, wiederholbar: bool = False) -> Blockiert:
+    """Block wegen eines eigenen Fehlers des Hooks (TF1-D6): ein kaputter Hook darf nicht still alles durchlassen.
+
+    `wiederholbar`: Der Fehler kann beim nächsten Versuch ausbleiben (git zu langsam, Zeitbudget aufgebraucht). Der Rat
+    lautet dann „noch einmal“; bei allen anderen Fehlern („bleibt gesperrt“) hilft ein Wiederholen nicht.
+    """
+    folge = ("Der Aufruf wurde nicht ausgeführt. Versuche ihn noch einmal; scheitert er erneut, melde das im Bericht."
+             if wiederholbar else
+             "Der Aufruf bleibt gesperrt, bis der Hook läuft; melde das im Bericht.")
+    return Blockiert("NS-HOOK", f"Prüfung fehlgeschlagen ({art}). {folge}", art)
 
 
 def lies_eingabe(text: str) -> dict:
@@ -180,12 +182,12 @@ class GitLaeufer:
     def _lauf(self, argv: list, cwd: str, env: dict) -> subprocess.CompletedProcess:
         rest = min(5.0, self._ende - time.monotonic())
         if rest <= 0:
-            raise hook_fehler("git: Zeitbudget des Hooks erschöpft")
+            raise hook_fehler("git: Zeitbudget des Hooks erschöpft", wiederholbar=True)
         try:
             return subprocess.run(["git", *argv], cwd=cwd, env=env, capture_output=True, encoding="utf-8",
                                   errors="replace", stdin=subprocess.DEVNULL, timeout=rest)
         except subprocess.TimeoutExpired:
-            raise hook_fehler("git nicht rechtzeitig fertig") from None
+            raise hook_fehler("git nicht rechtzeitig fertig", wiederholbar=True) from None
         except OSError as fehler:
             raise hook_fehler(f"git nicht startbar: {type(fehler).__name__}") from fehler
 

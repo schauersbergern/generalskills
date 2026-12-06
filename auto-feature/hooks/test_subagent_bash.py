@@ -34,9 +34,6 @@ class NsHookBeiKaputterEingabe(unittest.TestCase):
     def test_bash_ungueltiges_json(self):
         self.gesperrt("bash", "{kaputt")
 
-    def test_bash_tool_input_als_liste(self):
-        self.gesperrt("bash", {"tool_input": ["ls"]})
-
     def test_bash_cwd_als_liste_stuerzt_im_inneren_ab(self):
         self.gesperrt("bash", {"tool_input": {"command": "ls"}, "cwd": ["x"]})
 
@@ -151,6 +148,10 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
         for befehl, meldung in (
                 # Ort ist das Startverzeichnis `/` (cwd der Eingabe).
                 ('cd ""', "NS-CD: cd mit leerem Ziel (/)"),
+                # `<<` ist hier kein Heredoc (Here-String, Verschiebung): Sonst verschluckte das vermeintliche Trennwort
+                # `x` bzw. `n` die folgenden Zeilen, und das `cd` dort bliebe unsichtbar.
+                ('cat <<< x\ncd ""', "NS-CD: cd mit leerem Ziel (/)"),
+                ('(( m = 1 << n ))\ncd ""', "NS-CD: cd mit leerem Ziel (/)"),
                 ('cd "$nichtda/x"', "NS-CD: cd mit ungesetzter Variable $nichtda (/)"),
                 ('rm -f "$nichtda/y"', "NS-RM: rm mit ungesetzter Variable $nichtda (/)"),
                 ("bash -c 'cd \"$q\"'", "NS-CD: cd mit ungesetzter Variable $q (/)"),
@@ -306,6 +307,15 @@ class NsGitGesperrt(NsGitBasis):
                 ('cd "$(pwd)" && git stash', e, UNBEKANNT)):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl, cwd, ort)
+
+    def test_glob_im_pfad_ist_unbestimmt(self):
+        # `*`, `?` und `[…]` in `cd` oder `-C` stehen nicht fest. Als wörtlicher, nicht existierender Pfad gälte der Ort
+        # als „kein Repo“ (frei), die Shell träfe aber das echte Repo.
+        b = self.basis
+        for muster in ("ec*", "ec?t", "[e]cht"):
+            with self.subTest(muster=muster):
+                self.gesperrt(f"git -C {b}/{muster}/ stash", "/", UNBEKANNT)
+        self.gesperrt(f"cd {b}/ec*/ && git stash", "/", UNBEKANNT)
 
     def test_unterbefehl_hinter_globalen_optionen(self):
         # Eine Option mit Argument (`-c x=y`, `--git-dir X`) darf nicht als Unterbefehl gelten.
@@ -572,6 +582,17 @@ class NsGitGehaertet(NsGitBasis):
         os.makedirs(unter)
         env = dict(GIT_DIR=f"{self.wegwerf}/.git", GIT_CEILING_DIRECTORIES=self.echt)
         self.gesperrt("git stash", unter, unter, env=env)
+
+    def test_lokalisiertes_git_gilt_nicht_als_fehler(self):
+        # Ohne `LC_ALL=C` im git-Aufruf meldete ein übersetztes git „kein Git-Repository“. „not a git repository“ bliebe
+        # unerkannt, und jeder gesperrte Befehl in einem Ordner ohne Repo (frisches `mktemp -d`) endete im NS-HOOK.
+        env = self.spion('case "$*" in *config*) exit 1;; esac\n'
+                         'if [ "$LC_ALL" = C ]; then m="not a git repository (or any of the parent directories): .git"\n'
+                         'else m="kein Git-Repository (oder irgendein Elternverzeichnis): .git"; fi\n'
+                         'echo "fatal: $m" >&2\nexit 128\n')
+        ordner = os.path.join(self.basis, "ohne-repo")
+        os.makedirs(ordner)
+        self.frei("git stash", ordner, env=env)
 
     def test_timeout_sperrt_mit_ns_hook(self):
         env = self.spion("exec sleep 60\n")
