@@ -82,7 +82,7 @@ class Befehl:
     env_zuw: dict                   # `NAME=wert` vor dem Kommando
     exportiert: dict = field(default_factory=dict)   # vorher exportierte Variablen; None = Wert unbestimmbar
     # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
-    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
+    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `n<>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
     umleitungen: list = field(default_factory=list)
     # Erstes Kommando- oder Wrapper-Wort unverändert (nach der Quote-Entfernung, mit Pfad, vor der Wrapper-Auflösung; `name` ist
     # der Basisname danach): `./bin/python3` und `env python3` sind hier nicht `python3` (TF4 Spec § 4.3). Leer ohne Kommando.
@@ -382,12 +382,12 @@ def zerlege_roh(text, store, anfang="T"):
     return "".join(aus)
 
 
-OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
+OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", "<>", ";", "&", "|", "(",
               ")", "<", ">", "\n"]
 TRENNER = {"&&", "||", ";;", "|&", ";", "&", "|", "\n"}
 FORTSETZUNG = {"&&", "||", "|", "|&"}      # nach diesen Operatoren setzt ein Zeilenumbruch den Befehl fort
-UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
-AUSGABE = {"&>>", ">>", ">&", "&>", ">|", ">"}      # Umleitungen, die in eine Datei schreiben
+UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<>", "<", ">"}
+AUSGABE = {"&>>", ">>", ">&", "&>", ">|", "<>", ">"}      # Umleitungen, die in eine Datei schreiben (`<>` legt sie an)
 DESKRIPTOR = re.compile(r"^(?:\d+-?|-)$")           # `>&2`, `>&1-`, `>&-`: Dateideskriptor, kein Ziel
 
 

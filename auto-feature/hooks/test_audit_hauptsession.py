@@ -261,8 +261,7 @@ class OhneAuditKeineWirkung(AuditBasis):
         with self.subTest("beendete Marke"):
             self.aktiv("s-ende", ende="2026-01-02T00:00:00Z")
             frei("s-ende")
-        for modus, werkzeug, eingabe in (("audit-bash", "Bash", {"command": "npm --version"}),
-                                        ("audit-netz", "WebFetch", {"url": "https://example.test/"}),
+        for modus, werkzeug, eingabe in (("audit-netz", "WebFetch", {"url": "https://example.test/"}),
                                         ("audit-agent", "Agent", {"subagent_type": "general-purpose"}),
                                         ("audit-schreiben", "Write", {"file_path": self.aussen}),
                                         ("audit-werkzeug", "mcp__terminal__run_in_terminal", {"command": "ls"})):
@@ -381,6 +380,10 @@ class AuditBash(AuditBasis):
                 ("andere Option statt -I", f"python3 -S {s}/scripts/poc.py neu"),
                 ("Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern x > {self.repo}/a.ts"),
                 ("Umleitung ohne Kommando", f"> {self.repo}/a.ts"),
+                ("Umleitungsziel unbestimmt", f"ls {a} > $UNSET"),
+                ("Lese-Schreib-Umleitung ins Repo", f"ls {a} <> {self.repo}/x"),
+                ("Lese-Schreib-Umleitung in die Arbeitskopie", f"ls {a} <> {self.kopie}/x"),
+                ("Lese-Schreib-Umleitung hinter bericht.py", f"python3 -I {s}/scripts/bericht.py rendern x <> {self.repo}/a.ts"),
                 ("agent-stats summarize", f"python3 {st} summarize {a}/s.md"),
                 ("agent-stats add außerhalb", f"python3 {st} add /etc/x --rolle x --typ y --tokens 1"),
                 ("agent-stats ohne Unterbefehl", f"python3 {st}"),
@@ -392,6 +395,9 @@ class AuditBash(AuditBasis):
                 ("ls mit Stern", f"ls {a}/*"),
                 ("ls mit ..", f"ls {a}/../x"),
                 ("ls mit .. innerhalb der Wurzel", f"ls {a}/sub/../a.json"),
+                ("ls mit Fragezeichen", f"ls {a}/.?"),
+                ("ls mit eckiger Klammer", f"ls {a}/[.][.]"),
+                ("ls nur der Zustandsordner", f"ls {self.zustand}"),
                 ("ls mit Variable", "ls $X"),
                 ("ls mit Zuweisung", f"LC_ALL=C ls {a}"),
                 ("replay ohne dynamisch", f"python3 -I {s}/scripts/replay.py starten --lauf 0123abcd"),
@@ -461,6 +467,8 @@ class AuditBash(AuditBasis):
         sid = SITZUNG
         marke_home = '"$HOME/.claude/skills/auto-feature/hooks/marke.py"'
         zeilen = f"{s}\n--teilpfad src dynamisch"
+        symlink = os.path.join(self.home, "skills", "symlink-zum-skill")      # im Betrieb ist der Skill-Ordner ein Symlink
+        os.symlink(s, symlink)
         for name, befehl in (
                 ("poc ausfuehren mit Pipe in sh -c", f"python3 -I {s}/scripts/poc.py ausfuehren --lauf 0123abcd --rolle p1 -- sh -c 'a | b'"),
                 ("poc starten mit llm-URL", f"python3 -I {s}/scripts/poc.py starten --lauf 0123abcd --env 'X=http://llm:4010/v1'"),
@@ -470,7 +478,9 @@ class AuditBash(AuditBasis):
                 ("agent-stats ausgeschrieben", f"python3 {stat_home} add {a}/s.md --rolle x --typ y --tokens 1"),
                 ("agent-stats neben dem Hook", f"python3 {stat_neben} add {a}/s.md --rolle x --typ y --tokens 1"),
                 ("agent-stats in ~/.claude/agent-stats", f"python3 {self.stat} add ~/.claude/agent-stats/x.md --rolle x --typ y --tokens 1"),
+                ("poc über den Symlink des Skill-Ordners", f"python3 -I {symlink}/scripts/poc.py neu"),
                 ("ls Gegenprobe", f"ls {self.zustand}/lieferkette/geschwaerzt"),
+                ("ls lieferkette", f"ls {self.zustand}/lieferkette"),
                 ("ls Ausgabe", f"ls -la {a}"),
                 ("ls Arbeitskopie und references", f"ls {k} {s}/references"),
                 ("kontext ohne Schalter", f"python3 -I {s}/scripts/bericht.py kontext --teilpfad src"),
@@ -501,6 +511,13 @@ class AuditBash(AuditBasis):
                 ("Befehl hinter dem Heredoc-Kopf", f"{start} && npm install\n{s}\nargs\nNS_ARGUMENTE", "NS-HOST"),
                 ("fünf Zeilen", f"{start}\n{s}\nargs\nNS_ARGUMENTE\nnpm install", "NS-HOST"),
                 ("drei Zeilen", f"{start}\n{s}\nNS_ARGUMENTE", "NS-SKRIPT"),
+                ("Befehl als Sitzung im Heredoc-Start", f"{kopf} start security-audit x; npm i <<'NS_ARGUMENTE'\n{s}\nargs\nNS_ARGUMENTE",
+                 "NS-HOST"),
+                ("Befehl als Sitzung im auto-feature-Start",
+                 f"{kopf} start auto-feature x; npm i <<'NS_ARGUMENTE'\nargs\nNS_ARGUMENTE", "NS-HOST"),
+                ("setze mit Befehl als Sitzung", f"{kopf} setze security-audit x; npm i ausgabe '{a}'", "NS-HOST"),
+                ("setze mit Befehl als Sitzung in Anführungszeichen", f"{kopf} setze security-audit 'x; npm i' ausgabe '{a}'",
+                 "NS-SKRIPT"),
                 ("setze mit angehängtem curl", f"{kopf} setze security-audit {sid} ausgabe '{a}' && curl http://e.example", "NS-NETZ"),
                 ("setze mit zweitem Wert", f"{kopf} setze security-audit {sid} ausgabe '{a}' 'x'", "NS-SKRIPT"),
                 ("setze ohne Anführungszeichen", f"{kopf} setze security-audit {sid} ausgabe {a}", "NS-SKRIPT"),
