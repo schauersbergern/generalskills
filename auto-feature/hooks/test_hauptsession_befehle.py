@@ -116,6 +116,7 @@ EINSTUFUNG: dict = {
         "git diff": frei(),
         "git diff --stat": frei(),
         "git fetch": frei(),
+        TMP_REPO: frei("git -C {WEGWERF} stash"),         # Briefing für Reviewer und Härtung: Wegwerf-Repo im Temp-Verzeichnis
         BINAER_CHECK: frei(None, {"<basis>": "main"}),
         TESTS_IM_DIFF: frei(None, {"<basis>": "main"}),
         "agent-stats.py import <datei> <alte-ID> --tf TF<n>": frei(
@@ -139,8 +140,6 @@ EINSTUFUNG: dict = {
             f"{STAT} tests-im-diff --owner acme:konto --stichtag 2026-12-01"),
         # --- kein Auftrag an die Hauptsession ---
         "superpowers:using-git-worktrees": nicht("Name eines Skills (Skill-Werkzeug), kein Shell-Befehl"),
-        TMP_REPO: nicht("Briefing-Text für Reviewer und Härtung: nur Subagenten bauen dort Wegwerf-Repos (TF1-Hooks, "
-                        "`test_briefing_befehle.py`)"),
         "~/.claude/skills/auto-feature/scripts/agent-stats.py": nicht("Pfad des Skripts in der Prosa, kein Aufruf"),
         "gh search prs": nicht("Beschreibung: `tests-im-diff` ruft es selbst auf, die Hauptsession startet es nicht"),
         "gh search prs --json": nicht("Beschreibung: `tests-im-diff` ruft es selbst auf, die Hauptsession startet es nicht"),
@@ -425,9 +424,10 @@ class VorgeschriebeneBefehle(unittest.TestCase):
                     with self.subTest(skill=skill, stueck=stueck, befehl=befehl):
                         self.assertErgebnis(self.lauf(skill, befehl), eintrag.erwartet, f"{skill}: {stueck} → {befehl}")
 
-            # Start und Ende müssen auch bei unlesbarer Marke frei sein, sonst ließe sich ein Lauf mit kaputter Marke weder
-            # beenden noch neu starten. Mit lesbarer Marke gingen sie auch durch die Regeln, hier hilft nur die freie Form
-            # aus Spec § 4.2: Weicht der Text von ihr ab (Pfad, Option, Zeile), ist sie nicht mehr frei.
+            # Start und Ende gehen auch bei unlesbarer Marke ohne Meldung durch (Exit 0, keine Ausgabe), während jeder andere
+            # Befehl dann mit der `NS-HOOK`-Meldung durchgelassen wird (Kontrolle oben). Das gilt nur für die freie Form aus
+            # Spec § 4.2: Weicht der Text von ihr ab (Pfad, Option, Zeile), ist sie nicht mehr frei und löst die Meldung aus.
+            # Der Block fängt also, dass Start oder Ende ohne `NS-HOOK`-Meldung durchgehen.
             with open(marken_pfad(self.home, sitzung(skill), skill), "w", encoding="utf-8") as datei:
                 datei.write("{müll")
             with self.subTest(skill=skill, kontrolle="Marke unlesbar"):
