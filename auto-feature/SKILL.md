@@ -18,6 +18,12 @@ hooks:
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature pr'
           timeout: 30
           onFailure: continue
+    - matcher: "EnterWorktree"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature worktree'
+          timeout: 10
+          onFailure: continue
     - matcher: "Agent|Task"
       hooks:
         - type: command

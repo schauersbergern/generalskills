@@ -39,10 +39,10 @@ Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-MODI = ("bash", "agent", "edit", "skill", "once", "pr")
+MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree")
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
-    "auto-feature": ("bash", "agent", "edit", "pr"),
+    "auto-feature": ("bash", "agent", "edit", "pr", "worktree"),
     "pr-review-loop": ("bash", "agent", "edit"),
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
@@ -850,6 +850,151 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
+# ---- NS-BRANCH: Branch-Namen ohne „-f“ (TF3-D3, Spec § 4.7) --------------------------------------------------------------
+
+ERSATZ_BRANCH = "einen Branch-Namen ohne „-f“ wählen"
+ERSATZ_BRANCH_NAME = "den Branch-Namen wörtlich angeben, ohne Variable oder `$(…)`, und ohne „-f“"
+ERSATZ_WORKTREE_NAME = ("`name` angeben, ohne „-f“; der Branch heißt `worktree-<name>`, damit ist jeder Name gesperrt, der mit „f“ "
+                        "beginnt")
+BRANCH_ANLEGEN_KURZ = {"checkout": "bB", "switch": "cC", "worktree": "bB"}   # Kurzoptionen, deren Wert ein neuer Branch ist
+BRANCH_ANLEGEN_LANG = {"checkout": ("--orphan",), "switch": ("--create", "--force-create", "--orphan"), "worktree": ()}
+# Optionen mit Wert, die Positionsangaben verfälschen (`--conflict merge`); Lang-Optionen mit optionalem Wert (`--track`) nehmen
+# nur den angehängten.
+BRANCH_LANG_MIT_WERT = {"checkout": ("--conflict", "--pathspec-from-file", "--unified"), "switch": ("--conflict",),
+                        "worktree": ("--reason",)}
+BRANCH_KEIN_ANLEGEN_KURZ = frozenset("dDlarvu")        # Lösch-, Lese- und Upstream-Optionen von `git branch`
+BRANCH_KEIN_ANLEGEN_LANG = frozenset({"--delete", "--list", "--all", "--remotes", "--verbose", "--contains", "--no-contains",
+                                      "--merged", "--no-merged", "--points-at", "--show-current", "--set-upstream-to",
+                                      "--unset-upstream", "--edit-description"})
+BRANCH_VERSCHIEBEN = (frozenset("mMcC"), frozenset({"--move", "--copy"}))
+
+
+def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ()) -> tuple:
+    """`(optionen, positionale)` der Argumente eines git-Unterbefehls. `optionen` sind `(name, wert)`: `name` ist der Buchstabe
+    einer Kurzoption (auch gebündelt, `-qb x`, `-bx`) oder die Langoption mit `--`; `wert` kommt aus `--name=wert`, dem Rest
+    des Bündels hinter einer Kurzoption mit Wert oder dem nächsten Argument (nur bei `kurz_mit_wert`/`lang_mit_wert`), sonst
+    None. Nach `--` sind alle Argumente Positionsangaben."""
+    optionen, positionale, nur_pfade, i = [], [], False, 0
+    while i < len(rest):
+        arg = rest[i]
+        i += 1
+        if nur_pfade:
+            positionale.append(arg)
+        elif arg == "--":
+            nur_pfade = True
+        elif arg.startswith("--"):
+            name, gleich, wert = arg.partition("=")
+            if not gleich:
+                wert = None
+                if name in lang_mit_wert and i < len(rest):
+                    wert, i = rest[i], i + 1
+            optionen.append((name, wert))
+        elif arg.startswith("-") and len(arg) > 1:
+            for j, zeichen in enumerate(arg[1:]):
+                if zeichen not in kurz_mit_wert:
+                    optionen.append((zeichen, None))
+                    continue
+                wert = arg[j + 2:]
+                if not wert and i < len(rest):
+                    wert, i = rest[i], i + 1
+                optionen.append((zeichen, wert or None))
+                break
+        else:
+            positionale.append(arg)
+    return optionen, positionale
+
+
+def _branch_anlegen(sub: str, rest: list) -> tuple:
+    """`(namen, nur_ohne_ref)`: die Namen der Branches, die der Aufruf anlegt oder umbenennt (Spec § 4.7); `nur_ohne_ref` heißt:
+    der Name entsteht nur, wenn `refs/heads/<name>` noch fehlt (`worktree add <pfad>`, sonst checkt git den vorhandenen Branch
+    aus). Ein nicht bestimmbarer Name enthält `\0`."""
+    if sub == "branch":
+        optionen, positionale = _optionen(rest, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"))
+        namen = {n for n, _ in optionen}
+        if namen & BRANCH_KEIN_ANLEGEN_KURZ or namen & BRANCH_KEIN_ANLEGEN_LANG:
+            return [], False
+        verschieben = bool(namen & BRANCH_VERSCHIEBEN[0] or namen & BRANCH_VERSCHIEBEN[1])
+        return (positionale[-1:] if verschieben else positionale[:1]), False
+    if sub == "worktree":
+        if rest[:1] != ["add"]:
+            return [], False
+        rest = rest[1:]
+    elif sub not in BRANCH_ANLEGEN_KURZ:
+        return [], False
+    optionen, positionale = _optionen(rest, BRANCH_ANLEGEN_KURZ[sub], BRANCH_ANLEGEN_LANG[sub] + BRANCH_LANG_MIT_WERT[sub])
+    namen = [w for n, w in optionen if w is not None and (n in BRANCH_ANLEGEN_KURZ[sub] or n in BRANCH_ANLEGEN_LANG[sub])]
+    gesetzt = {n for n, _ in optionen}
+    if sub == "worktree" and not namen and not gesetzt & {"d", "--detach"} and len(positionale) == 1:
+        return [positionale[0].rstrip("/").rsplit("/", 1)[-1]], True
+    if sub == "checkout" and not namen and gesetzt & {"t", "--track"} and positionale:
+        return [positionale[0].split("/", 1)[-1]], False                  # DWIM: `<remote>/<x>` legt `<x>` an
+    return namen, False
+
+
+def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-BRANCH` für Bash (Spec § 4.7): ein Aufruf, der einen Branch anlegt, kopiert oder umbenennt, dessen Name „-f“ enthält
+    oder nicht bestimmbar ist; frei im Wegwerf-Repo. Aufrufe ohne solchen Namen starten kein git. Ein nicht zerlegbarer Befehl
+    wirft."""
+    befehl = eingabe.get("tool_input", {}).get("command")
+    if not isinstance(befehl, str):
+        raise hookbasis.EingabeFehler("command ist kein String")
+    ergebnisse = []
+    for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
+        if b.name != "git":
+            continue
+        c_pfade, git_dir, work_tree, sub, rest = subagent._git_aufruf(b.args)
+        if sub is None:
+            continue
+        namen, nur_ohne_ref = _branch_anlegen(sub, rest)
+        namen = [n for n in namen if "-f" in n or subagent.UNBESTIMMT_WORT in n]
+        if not namen:
+            continue
+        name = namen[0]
+        for ort, spaeter in _git_orte(b, c_pfade):
+            art, umgebung = _git_art(b, ort, git_dir, work_tree, eingabe, kontext.laeufer)
+            if art in ("wegwerf", "kein"):
+                continue
+            if art == "echt" and nur_ohne_ref and subagent.UNBESTIMMT_WORT not in name:
+                git_opts, env_extra = umgebung
+                ref = kontext.laeufer.git([*git_opts, "show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
+                                          hookbasis.existierender_vorfahre(ort), env_extra)
+                if ref.returncode == 0:                 # der Branch gibt es schon: git checkt ihn aus
+                    continue
+            if "-f" in name:
+                was = (f"git {sub} legt den Branch {name.replace(subagent.UNBESTIMMT_WORT, '…')!r} an; „-f“ im Namen lässt "
+                       f"einen lokalen Wrapper spätere Pushes für Force halten")
+                ersatz = ERSATZ_BRANCH
+            else:
+                was, ersatz = f"git {sub} legt einen Branch mit nicht bestimmbarem Namen an", ERSATZ_BRANCH_NAME
+            ergebnisse.append(Ergebnis("block", "NS-BRANCH", _text(was, ort, ersatz, spaeter)))
+    return ergebnisse
+
+
+def pruefe_branch_worktree(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-BRANCH` für `EnterWorktree` (Spec § 4.7): der Branch heißt `worktree-<name>`; ohne `name` und `path` wählt das
+    Werkzeug einen Zufallsnamen aus Wörtern. Mit `path` (vorhandener Worktree) entsteht kein Branch."""
+    werkzeug = eingabe.get("tool_input", {})
+    if not isinstance(werkzeug, dict):
+        raise hookbasis.EingabeFehler("tool_input ist kein Objekt")
+    name, pfad = werkzeug.get("name"), werkzeug.get("path")
+    if isinstance(name, str) and name:
+        if "-f" not in f"worktree-{name}":
+            return []
+        return [Ergebnis("block", "NS-BRANCH",
+                         f"EnterWorktree legt den Branch `worktree-{name}` an; „-f“ im Namen lässt einen lokalen Wrapper "
+                         f"spätere Pushes für Force halten (tool_input.name). Stattdessen: {ERSATZ_WORKTREE_NAME}.")]
+    if isinstance(pfad, str) and pfad:
+        return []
+    return [Ergebnis("block", "NS-BRANCH",
+                     "EnterWorktree ohne `name` wählt einen Zufallsnamen, der „-f“ enthalten kann (tool_input). "
+                     f"Stattdessen: {ERSATZ_WORKTREE_NAME}.")]
+
+
+def pruefe_auto_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`auto-feature`, Bash: `NS-CODE` und `NS-BRANCH`."""
+    return pruefe_code_bash(eingabe, kontext) + pruefe_branch_bash(eingabe, kontext)
+
+
 # ---- NS-PR: `gh pr create` im auto-feature-Lauf (Spec § 4.2 bis § 4.4) ------------------------------------------------
 
 ERSATZ_BODY = "den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen"
@@ -1041,8 +1186,9 @@ PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() fo
 for _skill in PRAEFIX_ARTEN:
     PRUEFER[(_skill, "agent")] = pruefe_agent
 PRUEFER[("auto-feature", "edit")] = pruefe_code_edit
-PRUEFER[("auto-feature", "bash")] = pruefe_code_bash
+PRUEFER[("auto-feature", "bash")] = pruefe_auto_bash
 PRUEFER[("auto-feature", "pr")] = pruefe_pr
+PRUEFER[("auto-feature", "worktree")] = pruefe_branch_worktree
 PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
 PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 PRUEFER[("fix-findings", "bash")] = pruefe_fixer_bash

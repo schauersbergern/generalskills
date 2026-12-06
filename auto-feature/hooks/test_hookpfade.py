@@ -41,13 +41,14 @@ PRE_TOOL_USE = {
 SKILL_MATCHER = (
     ("Bash", "bash"),
     ("Bash", "pr"),
+    ("EnterWorktree", "worktree"),
     ("Agent|Task", "agent"),
     ("Edit|Write|MultiEdit|NotebookEdit", "edit"),
     ("Skill", "skill"),
     ("*", "once"),
 )
 SKILL_MODI = {
-    "auto-feature": {"bash", "pr", "agent", "edit", "skill", "once"},
+    "auto-feature": {"bash", "pr", "worktree", "agent", "edit", "skill", "once"},
     "pr-review-loop": {"bash", "agent", "edit", "skill", "once"},
     "fix-findings": {"bash", "agent", "skill", "once"},
     "feature-file": {"bash", "skill", "once"},
