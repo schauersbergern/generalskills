@@ -334,3 +334,13 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - TF1-D9: Den Nachweis „jeder Modus liefert mit kleinster Eingabe Exit 0“ trägt der Bestandstest `KleinsteGueltigeEingabe.test_jeder_modus_laesst_durch`. Den Nachweis „Block in allen vier Typen gleich, Modi, Matcher, `onFailure`“ trägt `test_agent_typen_…`. Die Dubletten in `test_hookpfade.py` sind gestrichen.
 - Der Leser `frontmatter.lies_hooks` beendet den Block nur an einem Top-Level-Schlüssel. Kommentare im Block sind ein Fehler, also strenger als YAML.
 - Die Matcher-Zeichenprüfung für `*/SKILL.md` kommt mit dem ersten Skill-Hook (TF2).
+
+### 13.6 Nachtrag aus der Härtung (Teil Bash)
+
+- Glob in `cd`, `-C` oder `--git-dir` gilt als unbestimmt. `<<<` und `(( x << y ))` gelten nicht als Heredoc. Die Meldungstexte sind genauer, NS-HOOK bei Timeout und Budget gilt jetzt als wiederholbar.
+- `test_briefing_befehle.py` liest zusätzlich `security-audit/references/agenten-briefings.md` und `feature-file/SKILL.md`. Das weicht vom Plan ab („ohne `agenten-briefings.md`“) und deckt mehr ab, weil dort Agent-Typen mit Hooks Befehle bekommen.
+- § 8 ergänzt:
+  - Nicht erkannte Wrapper (`arch`, `xcrun`, `setsid`) verbergen den Kommandonamen. Der Befehl ist dann frei.
+  - Ein Symlink in `git -C <symlink>/..` wird lexikalisch aufgelöst.
+  - `git rm` ist nicht gesperrt. Was es löscht, lässt sich aus Index und HEAD zurückholen.
+  - Der Modus `agent` prüft `tool_name` nicht und verlässt sich auf den Matcher `Agent|Task`. Die Live-Probe prüft das.
