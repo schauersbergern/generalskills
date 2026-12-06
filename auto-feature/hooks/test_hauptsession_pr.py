@@ -263,7 +263,8 @@ class PrBodyQuellen(PrTestBasis):
         """Ein Body, den der Hook nicht sicher kennt, darf nicht „geprüft“ durchgehen: ein ungeprüfter oder alter Body ginge
         sonst durch. Jeder Fall liefert sonst einen vollständigen, korrekten Body (die Datei, der Heredoc), damit nur der
         Grund „unlesbar“ ihn sperrt. Ein Optionswort, das der Hook nicht sicher kennt (`$FLAG` mit `FLAG=--draft`, `--$N`,
-        eine ungesetzte Variable), kann `--draft` oder `--fill` sein: es ginge sonst als Positionsargument durch."""
+        eine ungesetzte Variable, `--{draft,x}`, `{--draft,--title}`), kann `--draft` oder `--fill` sein: es ginge sonst als
+        Positionsargument durch."""
         voll = body()
         datei = self.body_datei(voll)
         self.body_datei(voll, self.repo, "-")                   # eine Datei „-“: `--body-file -` meint stdin, nicht sie
@@ -283,6 +284,9 @@ class PrBodyQuellen(PrTestBasis):
             "Heredoc mit Pipe": (f"gh pr create --body \"$(cat <<'EOF' | tr a b\n{voll}\nEOF\n)\"", "Expansion"),
             "Option aus Variable": (f"FLAG=--draft; gh pr create $FLAG --body-file {datei}", "nicht bestimmbar"),
             "Option mit Variable im Namen": (f"N=draft; gh pr create --$N --body-file {datei}", "nicht bestimmbar"),
+            "Option aus Brace-Expansion": (f"gh pr create --{{draft,x}} --body-file {datei}", "nicht bestimmbar"),
+            "Brace-Expansion über den Optionsnamen": (f"gh pr create {{--draft,--title}} --body-file {datei}", "nicht bestimmbar"),
+            "Brace-Sequenz im Optionswort": (f"gh pr create --{{a..b}} --body-file {datei}", "nicht bestimmbar"),
             "unbestimmte Variable als Option": (f"gh pr create $NS_PR_UNGESETZT --body-file {datei}", "nicht bestimmbar"),
             "Variable im Pfad": ('gh pr create --body-file "$NS_PR_UNGESETZT/body.md"', "nicht bestimmbar"),
             "unbestimmter Unterbefehl": (f'gh pr "$NS_PR_UNGESETZT" --body-file {datei}', "nicht bestimmbar"),
@@ -299,6 +303,14 @@ class PrBodyQuellen(PrTestBasis):
                 self.assertEqual(len(zeilen), 1, zeilen)
                 self.assertIn("--body-file", zeilen[0])          # der Ausweg
                 self.assertIn(teil, zeilen[0])
+
+    def test_werte_mit_expansion_frei(self):
+        """Der Wert einer Option (Titel, Label) geht den Hook nichts an: ein Titel wie `"Fix $X"` ist üblich, und die Prüfung der
+        Optionswörter auf Expansion darf ihn nicht mitlesen, sonst sperrte der Hook korrekte PRs („Option … nicht bestimmbar“).
+        Der Wert steht in drei Formen: `--name=wert`, `-xwert` und als eigenes Wort hinter `--name`/`-x`."""
+        for option in ('--title="Fix $X"', '-t"$T"', '--title "$T"', '-t "$T"', '--label "bug,$X"', "--title=$X"):
+            with self.subTest(option=option):
+                self.assertEqual(self.pr(body(), option), (0, "", ""))
 
     def test_draft_blockt(self):
         """Ein Draft-PR entgeht dem Review-Ablauf. `-dB main` (Bündel), `--draft=1` und `--draft=true` sind Drafts; `--draft=false`

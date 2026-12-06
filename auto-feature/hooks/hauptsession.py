@@ -878,9 +878,25 @@ def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
     return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args)]
 
 
+_MARKE_LESBAR = re.compile(shellzerlegung.MARKE_AUF + r"\d*" + shellzerlegung.MARKE_ZU)
+
+
+def _brace(text: str) -> bool:
+    """Brace-Expansion (`{a,b}`, `{1..3}`, verschachtelt): zwischen dem ersten `{` und dem letzten `}` steht `,` oder `..`."""
+    auf, zu = text.find("{"), text.rfind("}")
+    return 0 <= auf < zu and ("," in text[auf + 1:zu] or ".." in text[auf + 1:zu])
+
+
 def _expandiert(text: str) -> bool:
-    """Steht in `text` eine Expansion (`$`, Backtick, Substitution)? Dann kennt der Hook das Wort nicht sicher."""
-    return any(z in text for z in ("$", "`", shellzerlegung.MARKE_AUF))
+    """Steht in `text` eine Expansion (`$`, Backtick, Substitution, Brace-Expansion `{a,b}`/`{1..3}`)? Dann kennt der Hook das
+    Wort nicht sicher. Ob die Klammern in Anführungszeichen stehen (dann wörtlich), weiß er nicht: `args_roh` hat sie schon
+    entfernt, ein Optionswort `"--{a,b}"` zählt wie `$` in Hochkommas als unklar."""
+    return any(z in text for z in ("$", "`", shellzerlegung.MARKE_AUF)) or _brace(text)
+
+
+def _lesbar(wort: str) -> str:
+    """Das Rohwort für eine Meldung: die Marke einer Substitution (private Zeichen, Index) als `$(…)`."""
+    return _MARKE_LESBAR.sub("$(…)", wort)
 
 
 def _pr_optionswoerter(args: list, args_roh: list) -> tuple:
@@ -913,7 +929,7 @@ def _pr_optionswoerter(args: list, args_roh: list) -> tuple:
         else:
             schritte = []
         if _expandiert(teil):
-            unklar.append(roh)
+            unklar.append(_lesbar(roh))
         for name, ab in schritte:
             if ab is not None:
                 aus.append((name, roh[ab:], None if wort is None else wort[ab:]))
@@ -975,9 +991,12 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
     if any(x is not b and x.name != "cd" for x in zerlegung.befehle):
         return None, "--body-file in einem Aufruf mit weiteren Teilbefehlen (die Datei kann erst dort entstehen)"
     pfad = os.path.normpath(os.path.join(b.verz, wert))
-    if any(ziel is None or os.path.normpath(os.path.join(b.verz, ziel)) == pfad for _, ziel, _ in b.umleitungen):
+    echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
+    if any(ziel is None or os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
         return None, f"{pfad} ist Ausgabe-Ziel desselben Aufrufs (`gh … > datei`)"
     try:
+        if not os.path.exists(pfad):
+            return None, f"{pfad} (Datei fehlt)"
         if not os.path.isfile(pfad):                                            # FIFO oder `/dev/zero`: Größe 0, nie zu Ende
             return None, f"{pfad} (keine reguläre Datei)"
         with open(pfad, "rb") as datei:
