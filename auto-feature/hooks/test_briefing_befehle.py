@@ -60,11 +60,13 @@ EINSTUFUNG: dict = {
     "`git show`": (VORGESCHRIEBEN, "git show {SHA2}"),
     "`git show --remerge-diff <merge-sha>`": (VORGESCHRIEBEN, "git show --remerge-diff {SHA2}"),
 
+    # --- Binär-Check am Ende von E2: der Text lässt offen, ob ein E2-Subagent ihn ausführt, also vorgeschrieben ---
+    "`git fetch`": (VORGESCHRIEBEN, "git fetch"),
+    "`git diff --numstat origin/<basis>...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'`": (
+        VORGESCHRIEBEN, "git diff --numstat origin/main...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'"),
+
     # --- Befehle der Hauptsession bzw. des Reviewer-Threads, nie eines Subagenten mit Hooks ---
     "`git diff --stat`": (NICHT, "Hauptsession prüft den Fix-Diff gegen die Befundliste (auto-feature, Task-Reviews)"),
-    "`git fetch`": (NICHT, "Hauptsession vor dem PR (Binär-Check am Ende von E2)"),
-    "`git diff --numstat origin/<basis>...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'`": (
-        NICHT, "Binär-Check der Hauptsession vor dem PR (Ende von E2)"),
     "`git worktree add --detach <scratchpad>/rev-<runde>-<i> <head-sha>`": (
         NICHT, "legt nur die Hauptsession an (\"nur du legst ihn an\"); NS-GIT sperrt es für Subagenten bewusst"),
     "`git worktree remove --force`": (
