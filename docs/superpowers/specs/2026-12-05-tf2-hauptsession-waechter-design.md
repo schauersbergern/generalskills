@@ -60,7 +60,7 @@ Befehle wie TF1: `/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/haup
 - **Ablage:** `~/.claude/state/generalskills/marken/<session_id>/<skill>.json` (TF1 `zustand_ordner()`), Ordner `0o700`. `session_id` und `skill` müssen `[A-Za-z0-9_-]+` sein.
 - **Inhalt:** `{"skill", "sitzung", "start", "ende", "quelle", "daten"}`. Zeiten als UTC-ISO-Text; `ende` = `null`, solange nicht beendet; `quelle` = `"start"` (Startbefehl) oder `"once"` (Rückfall); `daten` = Startdaten oder `null`.
 - **Letzte Aktivität** = mtime der Datei. Jeder Lauf von `hauptsession.py`, der eine aktive Marke findet, setzt sie per `os.utime` auf jetzt (höchstens einmal je 60 s). Kein Neuschreiben, also kann ein paralleles Auffrischen kein gerade gesetztes `ende` überschreiben.
-- **Aktiv** ist eine Marke, wenn `ende` `null` ist, die letzte Aktivität höchstens 48 h zurückliegt und, bei `quelle` = `"once"`, keine Marke eines anderen Workflow-Skills derselben Session mit `quelle` = `"start"` aktiv ist (**schwache Marke**). Ausnahme: Eine schwache Marke von `auto-feature` setzt sich gegen eine Startmarke von `feature-file` durch, die älter ist als sie (Folge-Skill, § 11 W2). `start` zählt für das Alter nicht (TF2-D2: Lauf vor 72 h begonnen, vor 1 h aktiv → wirkt). Eine Marke, die sich nicht lesen oder parsen lässt, ist ein Fehler (§ 4.3), keine fehlende Marke.
+- **Aktiv** ist eine Marke, wenn `ende` `null` ist, die letzte Aktivität höchstens 48 h zurückliegt und, bei `quelle` = `"once"`, keine Marke eines anderen Workflow-Skills derselben Session mit `quelle` = `"start"` aktiv ist (**schwache Marke**). `start` zählt für das Alter nicht (TF2-D2: Lauf vor 72 h begonnen, vor 1 h aktiv → wirkt). Eine Marke, die sich nicht lesen oder parsen lässt, ist ein Fehler (§ 4.3), keine fehlende Marke.
 - **Workflow-Skills:** `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file`, `security-audit`.
 - **Startbefehl** (schreibt die Marke neu mit `quelle` = `"start"`, `start` = jetzt, `ende` = `null`; setzt `ende` aller Marken anderer Workflow-Skills derselben Session; Ausgabe `Lauf-Marke <skill> gesetzt.`, Exit 0):
   - `auto-feature`, mit den Argumenten als gequotetem Heredoc (keine Shell-Auswertung):
@@ -77,7 +77,7 @@ Befehle wie TF1: `/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/haup
   - `pr-review-loop`: an der Abschlussmeldung (sauber, Stillstand, Rundengrenze); führt der Thread mehrere PRs, erst nach der letzten.
   - `fix-findings`: Kam die Liste aus einem Reviewer-Thread (Zeile „Antwort an:“ im Kopf), nur nach dem Merge; sonst bleibt die Marke für Folgelisten stehen, bis 48 h ohne Aktivität vergehen, ein anderer Workflow-Skill startet oder der User den Lauf beendet (§ 11 W8). Ohne „Antwort an:“ (vom User eingefügt): mit der Abschlusstabelle bzw. nach dem Merge.
   - `feature-file`: bei Freigabe und bei Abbruch.
-- **`once`-Modus:** Besteht für Skill und Session keine Marke mit `ende` = `null` (gleich welcher Quelle), legt er eine mit `quelle` = `"once"`, `daten` = `null` an. Er beendet keine anderen Marken und endet immer mit Exit 0 ohne Ausgabe (nur dann gilt der Lauf als erfolgreich und der Hook wird entfernt, § 9).
+- **`once`-Modus:** Besteht für Skill und Session keine aktive Marke (fehlend, beendet oder älter als 48 h; eine schwache Marke, die nur wegen einer fremden Startmarke ruht, zählt als vorhanden), schreibt er eine neue mit `quelle` = `"once"`, `start` = jetzt, `daten` = `null` (temporäre Datei + `os.replace`; unmittelbar davor liest er erneut und schreibt nicht, wenn inzwischen eine Startmarke mit `ende` = `null` liegt). Er beendet keine anderen Marken und endet immer mit Exit 0 ohne Ausgabe (nur dann gilt der Lauf als erfolgreich und der Hook wird entfernt, § 9).
 - **`skill`-Modus** (PreToolUse auf das Skill-Werkzeug): Ist `tool_input.skill` `security-audit` (ohne Plugin-Präfix), setzt er `ende` der eigenen Marke; nie Block, Exit 0. Andere Ziele lassen die Marke unverändert: Ein per Werkzeug geladener `auto-feature` kann auch nur zum Lesen geladen sein (§ 11 B1), sein Startbefehl beendet die anderen Marken.
 - **Aufräumen:** Beim Anlegen eines Sitzungsordners löscht `marke.py` Sitzungsordner, deren jüngste Datei älter als 7 Tage ist (wie TF1 `_aufraeumen`; Fehler dabei sind Nebensache).
 - **Bibliothek für TF3/TF4:** `aktive_marke(skill, session_id) -> dict | None` und `verlange_daten(eingabe, skill, feld)`: liefert `daten[feld]`; fehlt es (schwache Marke oder Start ohne Argument), wirft es `Blockiert` mit `NS-MARKE: Lauf-Marke von <skill> ohne <feld>. Stattdessen: den Startbefehl aus dem Skill ausführen: <befehl mit echter session_id>.` (TF2-D10).
@@ -98,7 +98,7 @@ Befehle wie TF1: `/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/haup
 ### 4.4 Shell-Zerlegung und Schreibziele
 
 - Bash-Befehle zerlegt der TF1-Parser (`cwd` der Eingabe). Nicht zerlegbar: Block nur bei aktiver Marke und einem Regelwort (wie TF1 E9), Meldung `NS-HOOK` mit Ausweg.
-- **Umleitungen im Parser:** `Befehl.umleitungen` = Liste `(operator, ziel)` für `>`, `>>`, `>|`, `&>`, `&>>` (ein Operator), `n>`/`n>>` und `>&ziel`, wenn das Ziel kein Deskriptor ist. Umleitungen nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) und ohne Kommando (`> x.py`) ergeben einen `Befehl` (Name leer) mit diesen Umleitungen.
+- **Umleitungen im Parser:** `Befehl.umleitungen` = Liste `(operator, ziel, roh)` (`ziel` expandiert oder `None`, `roh` = Wortlaut nach Quote-Entfernung) nur für Ausgabe-Umleitungen `>`, `>>`, `>|`, `&>`, `&>>` (ein Operator), `n>`/`n>>` und `>&ziel`, wenn das Ziel kein Deskriptor ist. Umleitungen nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) und ohne Kommando (`> x.py`) ergeben einen `Befehl` (Name leer) mit diesen Umleitungen.
 - **Schreibziele** eines Befehls: Ziele aus `umleitungen`; bei `tee` jedes Nicht-Options-Argument; bei `sed` mit `-i`, `-i<suffix>`, `--in-place[=…]` (auch gebündelt, `-Ei`) jedes Dateiargument (ohne `-e`/`-f`: alle Nicht-Options-Argumente nach dem ersten; mit `-e`/`-f`: alle Nicht-Options-Argumente). Relativ zum wirksamen Verzeichnis. Nicht bestimmbar (Variable ohne Wert, Glob) → **unbestimmt**.
 - **Nie geschützt:** `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/<n>`, Ziele unter einer Temp-Wurzel (TF1 `temp_wurzeln`, auch per `realpath`). **Testnaht:** Ein Ziel unter einer der `NS_HOOK_ECHT`-Wurzeln (TF1 § 9 W7) gilt nie als Temp, damit Fixtures unter `mkdtemp` echte Ziele darstellen.
 - Weitere Schreibwege (`cp`, `mv`, `python -c`, Skripte) bleiben Prosa (§ 8).
@@ -210,12 +210,12 @@ Interne Funktionen (Parser, Positivlisten) bekommen keine eigenen Tests; jeder F
 - **E10 Positivlisten in `pr-review-loop`** (git und gh) statt der Sperrliste aus TF2-D4: Der Reviewer-Thread liest nur; jeder nicht gelistete Unterbefehl (`revert`, `am`, `add`, `rm`, `mv`, `update-ref`, `gh pr edit`, `gh api -X POST` …) ändert etwas. TF2-D9 sichert ab, dass jeder vorgeschriebene Befehl auf der Liste steht.
 - **E11 `NS-PROBE` über TF2-D5 hinaus** (`checkout -f`, `reset --hard|--merge|--keep`, `stash`, `clean -f` bei uncommitteten Änderungen): verlieren den Fix wie `checkout --`, kein Schritt von `fix-findings` verlangt sie.
 - **E12 Marke von `fix-findings` aus einem Reviewer-Thread endet erst nach dem Merge:** Abweichung vom Default „mit der Abschlusstabelle“; Folgelisten kommen ohne neuen Skill-Aufruf, `once` registriert sich nicht neu, und gerade späte Runden brauchen `NS-PROBE`.
-- **E13 Schwache Marke und Folge-Skill:** siehe § 4.2 und § 11.
+- **E13 Schwache Marke:** siehe § 4.2, § 11 und § 12.
 
 ## 8. Grenzen (bleibt Prosa oder ungeprüft)
 
 - `security-audit` setzt bis TF4 keine Marke. Ein per Skill-Werkzeug gestartetes Audit beendet die Marke des laufenden Skills (`skill`-Modus); ein getipptes `/security-audit` nach einem abgebrochenen `pr-review-loop` nicht: Dann blocken dessen Wächter das Schreiben des Audits bis zum Endbefehl (Ausweg in der Meldung), 48 h oder `/clear`.
-- Ein getipptes `/<skill>` löst kein PreToolUse aus; den Wechsel zwischen den vier Skills leistet allein der Startbefehl des neuen Skills (bzw. die Folge-Skill-Regel `feature-file` → `auto-feature`).
+- Ein getipptes `/<skill>` löst kein PreToolUse aus; den Wechsel zwischen den vier Skills leistet allein der Startbefehl des neuen Skills Fehlt bei einem getippten `/auto-feature` nach `feature-file` der Endbefehl von `feature-file` (Freigabe ohne Ende) **und** überspringt `auto-feature` seinen Startbefehl, bleibt die `feature-file`-Marke aktiv und `NS-ANSAGE` fragt bei Commit und Push nach; der Ausweg steht in der Meldung (§ 12 B1).
 - Lädt eine Session `auto-feature` trotz Lesehinweis per Skill-Werkzeug, entsteht eine schwache Marke: wirksam, wenn kein anderer Lauf aktiv ist (Ausweg in jeder Meldung, Ende mit dem nächsten Endbefehl eines Skills).
 - Schreiben per `cp`, `mv`, `python -c`, Skripten und git-Aliasse sieht kein Hook.
 - Eine Argumentzeile, die genau `NS_ARGUMENTE` lautet, beendet den Heredoc des Startbefehls vorzeitig.
@@ -246,7 +246,7 @@ B1 Skill nur gelesen → Lesehinweis, schwache Marke, Ausweg; W1 Probe prüft `o
 
 - **B1** (W5 hob die schwache Marke auf: ein Fixer, der `auto-feature` zum Lesen lädt, beendete seine eigene Marke) → angenommen: `skill`-Modus beendet die eigene Marke nur noch beim Aufruf von `security-audit`; der Wechsel zwischen den vier Skills läuft über den Startbefehl. `UserPromptExpansion` als Wechsel-Signal abgelehnt: ob Skill-Hooks es bekommen, ist unbelegt, und die Probe kann nur einen Prompt senden.
 - **W1** schwache Marken leben nach dem Endbefehl weiter → angenommen: Endbefehl beendet alle schwachen Marken der Session.
-- **W2** `feature-file` → getipptes `/auto-feature` ohne Startbefehl ließe `NS-ANSAGE` den autonomen Lauf an Rückfragen hängen → angenommen als Folge-Skill-Regel (schwache `auto-feature`-Marke schlägt eine ältere `feature-file`-Startmarke), statt `UserPromptExpansion`. Test in TF2-D2.
+- **W2** `feature-file` → getipptes `/auto-feature` ohne Startbefehl ließe `NS-ANSAGE` den autonomen Lauf an Rückfragen hängen → zunächst als Folge-Skill-Regel angenommen, in Plan-Review R1 wieder gestrichen (§ 12 B1).
 - **W3** Start/Ende frei ließ Folgezeilen durch → angenommen: exakte Formen (§ 4.3 Punkt 2).
 - **W4** Testnaht für Schreibziele → angenommen (§ 4.4).
 - **W5** Umleitungen nach Gruppen/Schleifen → angenommen (§ 4.4, Andockpunkt Parser).
@@ -255,3 +255,9 @@ B1 Skill nur gelesen → Lesehinweis, schwache Marke, Ausweg; W1 Probe prüft `o
 - **W8** Persistenz der `fix-findings`-Marke nur für Listen aus einem Reviewer-Thread → angenommen.
 - **W9** Positivliste statt Sperrliste in `pr-review-loop` → angenommen (E10), für gh ebenso.
 - **Klein** alle angenommen: § 10 eingearbeitet; `PRAEFIX` aus `re.compile` per `ast`; `once`/`"*"` im Frontmatter-Leser; Platzhalter vor dem Filter ersetzen; `worktree add --detach` wie `remove` nur unter Temp-Wurzeln; echte `session_id` im Ausweg; Warnung bei fehlendem Feature-File; `$N`-Verdacht als Grenze; `/resume`/Neustart als Grenze; Zeilenbelege korrigiert; Lesehinweis auch in `architektur-rat` und `feature-file`.
+
+## 12. Verlauf Plan-Review-H R1 (Befunde gegen die Spec)
+
+- **B1** Die Folge-Skill-Regel öffnete R2-B1 in `feature-file` wieder (eine `feature-file`-Session, die `auto-feature` zum Lesen lädt, bekäme dessen Wächter und verlöre `NS-ANSAGE`) → Regel gestrichen. Der Normalfall endet `feature-file` mit dem Endbefehl bei der Freigabe; der Doppelfehler (kein Ende, kein Startbefehl) steht in § 8.
+- **W2** `once` muss eine beendete oder abgelaufene Marke ersetzen können → § 4.2 (`once`-Modus) präzisiert; `O_EXCL` entfällt.
+- **W4** Umleitungen tragen den Wortlaut des Ziels → Tripel `(operator, ziel, roh)` (§ 4.4), nur Ausgabe-Umleitungen.
