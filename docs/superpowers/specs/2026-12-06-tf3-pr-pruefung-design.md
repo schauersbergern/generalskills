@@ -179,7 +179,7 @@ Vorhandene Ebenen vor neuen:
 - `EnterWorktree` mit `/` im `name`: Ableitung nicht belegt; geprüft wird `worktree-<name>` wörtlich. Mit `worktree.baseRef: head` zweigt das Werkzeug vom aktuellen HEAD ab.
 - Ein `--body` mit `$` oder Backtick ist unlesbar (Expansion nicht statisch bestimmbar); der Skill schreibt Heredoc oder `--body-file` vor.
 - Der Alias `gh pr new` wird wie `gh pr create` geprüft; weitere Aliasse (`gh alias`) sieht der Hook nicht.
-- Ungeprüft bleiben (aus den Task-Reviews T3): `GH_REPO=… gh pr create`, `… | xargs gh pr create`, Wortteilung unquotierter Werte (`T="x --fill"; … --title $T`) und Brace-Expansion in einem Wert (`--draft={false,true}`). `gh pr create --help` blockt mit „kein Body“.
+- Ungeprüft bleiben (aus den Task-Reviews T3): `GH_REPO=… gh pr create`, `… | xargs gh pr create`, Wortteilung unquotierter Werte (`T="x --fill"; … --title $T`) und Brace-Expansion in einem Wert (`--draft={false,true}`, `--body-file x{a,b}.md`). Eine Substitution in einem Wert (`--title "$(git log -1 --format=%s)"`) zählt als weiterer Teilbefehl, `--body-file` blockt dann (vorsichtig; der Skill nennt den Titel wörtlich). `gh pr create --help` blockt mit „kein Body“.
 - `--head` mit einem lokalen Branch außer dem aktuellen blockt als unbestimmbar, obwohl er sich rechnen ließe (der Lauf ruft aus dem Worktree auf).
 - Wiederholtes `NS-HOOK` vor `gh pr create`: Die Prosa schreibt vor, keinen Endbefehl zu nutzen, sondern den PR auszulassen und im Abschlussbericht zu melden (§ 4.9).
 - Gestapelte TFs legen ihre Worktrees per Bash an (`EnterWorktree` zweigt vom Default-Branch ab).
