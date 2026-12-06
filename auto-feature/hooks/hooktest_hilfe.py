@@ -1,4 +1,5 @@
-"""Hilfe für die Hook-Tests: startet `subagent.py` als Kindprozess, wie Claude Code es tut.
+"""Hilfe für die Hook-Tests: startet `subagent.py`, `hauptsession.py` und `marke.py` als Kindprozess, wie Claude
+Code es tut.
 
 Keine Mocks: Der Hook läuft unter `/usr/bin/python3` (dem Interpreter der Hook-Befehle) mit Hook-JSON auf
 stdin; das Ergebnis sind Exit-Code, stdout und stderr. `HOME` und `TMPDIR` zeigen je Aufruf auf eigene,
@@ -6,6 +7,10 @@ danach gelöschte Testordner, `NS_HOOK_ECHT` ist aus der Umgebung des Testläufe
 
 `echtes_repo` und `wegwerf_repo` legen Fixture-Repos an; ob eines „echt“ gilt, entscheidet allein `NS_HOOK_ECHT`
 (Spec § 9 W7).
+
+`starte_haupt`, `starte_marke` und `marke_setzen` nehmen ein festes `home` des Tests: Marken liegen unter `$HOME` und
+müssen über mehrere Aufrufe eines Tests bestehen bleiben. `TMPDIR` ist dann `<home>/tmp`, also stets außerhalb der
+`NS_HOOK_ECHT`-Wurzeln (die Fixture-Repos liegen woanders).
 """
 from __future__ import annotations
 
@@ -13,9 +18,13 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 
 PYTHON = "/usr/bin/python3"
-SKRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "subagent.py")
+HOOKS = os.path.dirname(os.path.abspath(__file__))
+SKRIPT = os.path.join(HOOKS, "subagent.py")
+HAUPTSESSION = os.path.join(HOOKS, "hauptsession.py")
+MARKE = os.path.join(HOOKS, "marke.py")
 TIMEOUT = 30
 GIT = "/usr/bin/git"
 
@@ -52,6 +61,34 @@ def wegwerf_repo(basis):
     return _repo(basis, "wegwerf")
 
 
+def _roh(eingabe):
+    """`eingabe`: dict (wird zu JSON), str (UTF-8) oder bytes (roh, z. B. ungültiges UTF-8)."""
+    if isinstance(eingabe, dict):
+        return json.dumps(eingabe).encode("utf-8")
+    if isinstance(eingabe, str):
+        return eingabe.encode("utf-8")
+    return eingabe
+
+
+def _umgebung(home, tmp, env):
+    umgebung = dict(os.environ)
+    umgebung.pop("NS_HOOK_ECHT", None)
+    umgebung["HOME"] = home
+    umgebung["TMPDIR"] = tmp
+    for name, wert in (env or {}).items():
+        if wert is None:
+            umgebung.pop(name, None)
+        else:
+            umgebung[name] = wert
+    return umgebung
+
+
+def _lauf(skript, argumente, roh, umgebung, cwd):
+    lauf = subprocess.run([PYTHON, skript, *argumente], input=roh, capture_output=True, env=umgebung,
+                          cwd=cwd, timeout=TIMEOUT)
+    return (lauf.returncode, lauf.stdout.decode("utf-8", "replace"), lauf.stderr.decode("utf-8", "replace"))
+
+
 def starte(modus, eingabe, env=None, cwd=None):
     """Startet `subagent.py <modus>` mit `eingabe` auf stdin und liefert (Exit-Code, stdout, stderr).
 
@@ -59,26 +96,45 @@ def starte(modus, eingabe, env=None, cwd=None):
     `env`: zusätzliche oder überschreibende Umgebungsvariablen; der Wert `None` entfernt die Variable.
     `cwd`: Arbeitsverzeichnis des Hook-Prozesses.
     """
-    if isinstance(eingabe, dict):
-        roh = json.dumps(eingabe).encode("utf-8")
-    elif isinstance(eingabe, str):
-        roh = eingabe.encode("utf-8")
-    else:
-        roh = eingabe
     with tempfile.TemporaryDirectory() as wurzel:
         home = os.path.join(wurzel, "home")
         tmp = os.path.join(wurzel, "tmp")
         os.makedirs(home)
         os.makedirs(tmp)
-        umgebung = dict(os.environ)
-        umgebung.pop("NS_HOOK_ECHT", None)
-        umgebung["HOME"] = home
-        umgebung["TMPDIR"] = tmp
-        for name, wert in (env or {}).items():
-            if wert is None:
-                umgebung.pop(name, None)
-            else:
-                umgebung[name] = wert
-        lauf = subprocess.run([PYTHON, SKRIPT, modus], input=roh, capture_output=True, env=umgebung,
-                              cwd=cwd, timeout=TIMEOUT)
-    return (lauf.returncode, lauf.stdout.decode("utf-8", "replace"), lauf.stderr.decode("utf-8", "replace"))
+        return _lauf(SKRIPT, [modus], _roh(eingabe), _umgebung(home, tmp, env), cwd)
+
+
+def tmp_von(home):
+    """`TMPDIR` der Aufrufe mit diesem `home` (wird bei Bedarf angelegt)."""
+    tmp = os.path.join(home, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    return tmp
+
+
+def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None):
+    """Startet `hauptsession.py <skill> <modus>` mit festem `home`; liefert (Exit-Code, stdout, stderr).
+
+    `eingabe`, `env` und `cwd` wie bei `starte`."""
+    return _lauf(HAUPTSESSION, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
+
+
+def starte_marke(*argumente, home, stdin="", cwd=None):
+    """Startet `marke.py <argumente>` (`start <skill> <sitzung>`, `ende <skill> <sitzung>`) mit festem `home` und
+    `stdin` als Argumenttext; liefert (Exit-Code, stdout, stderr)."""
+    return _lauf(MARKE, list(argumente), _roh(stdin), _umgebung(home, tmp_von(home), None), cwd)
+
+
+def marken_pfad(home, sitzung, skill):
+    return os.path.join(home, ".claude", "state", "generalskills", "marken", sitzung, skill + ".json")
+
+
+def marke_setzen(home, sitzung, skill, quelle="start", ende=None, daten=None, alter_s=0):
+    """Legt die Markendatei direkt an (ohne `marke.py`); die letzte Aktivität (mtime) liegt `alter_s` Sekunden zurück."""
+    pfad = marken_pfad(home, sitzung, skill)
+    os.makedirs(os.path.dirname(pfad), exist_ok=True)
+    with open(pfad, "w", encoding="utf-8") as datei:
+        json.dump({"skill": skill, "sitzung": sitzung, "start": "2026-01-01T00:00:00Z", "ende": ende,
+                   "quelle": quelle, "daten": daten}, datei)
+    jetzt = time.time() - alter_s
+    os.utime(pfad, (jetzt, jetzt))
+    return pfad

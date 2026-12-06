@@ -17,9 +17,7 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
-import time
 import unicodedata
 
 import hookbasis
@@ -30,15 +28,6 @@ TEXT_AGENT = (
     "Subagenten dürfen keine weiteren Subagenten starten. "
     "Stattdessen: die Aufgabe selbst erledigen oder im Bericht als offen melden."
 )
-
-
-def _stdin_text() -> str:
-    """stdin als strikt dekodiertes UTF-8 (`sys.stdin.read()` läse unter der C-Locale ungültige Bytes als Ersatzzeichen)."""
-    roh = sys.stdin.buffer.read()
-    try:
-        return roh.decode("utf-8")
-    except UnicodeDecodeError as fehler:
-        raise EingabeFehler("ungültiges UTF-8") from fehler
 
 
 # Nicht zerlegbare Befehle blocken nur mit einem dieser Wörter (Spec E9); sonst gäbe es Reibung ohne Regel.
@@ -345,8 +334,6 @@ def _modus_agent(eingabe: dict) -> int:
 
 # ---- NS-ENDSTAND (Spec § 4.7, § 9 W4/W8/W9/Klein, § 10) ---------------------------------------------------------
 
-ID_MUSTER = re.compile(r"[A-Za-z0-9_-]+")
-AUFRAEUM_TAGE = 7
 ERSATZ_ENDSTAND = ("committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen (Edit); "
                    "danach erneut übergeben.")
 ZUSATZ_STOP = "Gib danach deinen vollständigen Bericht erneut als letzte Antwort aus."
@@ -356,7 +343,7 @@ def _ids(eingabe: dict):
     """(session_id, agent_id), wenn beide als Pfadteile taugen; sonst None (Modus ohne Wirkung, Spec § 9).
     Ohne `agent_id` läuft der Agent-Typ als Hauptthread."""
     ids = (eingabe.get("session_id"), eingabe.get("agent_id"))
-    if all(isinstance(i, str) and ID_MUSTER.fullmatch(i) for i in ids):
+    if all(isinstance(i, str) and hookbasis.ID_MUSTER.fullmatch(i) for i in ids):
         return ids
     return None
 
@@ -444,27 +431,6 @@ class AgentenZustand:
             os.rmdir(self.ordner)
 
 
-def _juengste_mtime(ordner: str) -> float:
-    """Jüngste mtime der Dateien im Ordner; ohne Dateien die des Ordners."""
-    zeiten = [e.stat(follow_symlinks=False).st_mtime for e in os.scandir(ordner)]
-    return max(zeiten) if zeiten else os.stat(ordner).st_mtime
-
-
-def _aufraeumen(wurzel: str) -> None:
-    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links.
-
-    Nebensache nach der Vormerkung: Ein Ordner, den ein anderer Agent gerade abräumt oder den der Hook nicht löschen
-    kann, bleibt liegen. Er meldet sich nicht als Fehler der Vormerkung und hält das Aufräumen der übrigen nicht auf."""
-    grenze = time.time() - AUFRAEUM_TAGE * 86400
-    for eintrag in os.scandir(wurzel):
-        try:
-            if ID_MUSTER.fullmatch(eintrag.name) and eintrag.is_dir(follow_symlinks=False):
-                if _juengste_mtime(eintrag.path) < grenze:
-                    shutil.rmtree(eintrag.path)
-        except OSError:
-            continue
-
-
 def _bearbeiteter_pfad(eingabe: dict) -> str:
     """`file_path` (Edit/Write/MultiEdit) oder `notebook_path` (NotebookEdit) als absoluter `realpath`."""
     werkzeug = eingabe.get("tool_input", {})
@@ -487,7 +453,7 @@ def _modus_edit(eingabe: dict) -> int:
     neu = not os.path.exists(zustand.vormerkung)
     zustand.merke(pfad, _inhalt_hash(pfad))
     if neu:
-        _aufraeumen(zustand.wurzel)
+        hookbasis.aufraeumen(zustand.wurzel)
     return 0
 
 
@@ -558,14 +524,6 @@ def _mit_eintrag(toplevel: str, dateien: list, laeufer: GitLaeufer) -> list:
     return [pfad for pfad, _relativ in dateien if any(_gleiche_datei(toplevel, e, pfad) for e in eintraege)]
 
 
-def _fehler_art(fehler: Exception) -> str:
-    if isinstance(fehler, Blockiert):
-        return fehler.art or fehler.text
-    if isinstance(fehler, EingabeFehler):
-        return str(fehler)
-    return f"{type(fehler).__name__}: {fehler}"[:200]
-
-
 def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
     """(zaehlend, fehler): Vorgemerkte Dateien in echten Repos mit uncommitteter Änderung gegenüber dem Stand vor dem
     ersten Edit, als (Pfad, Art) mit Art `neu`, `gelöscht` oder `geändert`, und die Arten der Fehler.
@@ -581,7 +539,7 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
     je_toplevel = {}
 
     def merke_fehler(f: Exception) -> None:
-        art = _fehler_art(f)
+        art = hookbasis.fehler_art(f)
         if art not in fehler:
             fehler.append(art)
 
@@ -690,12 +648,12 @@ def _melde_fehler(modus: str, arten: list) -> None:
 def _schonender_modus(modus: str) -> int:
     """`edit`, `handback`, `stop`: nur `NS-ENDSTAND` sperrt (Exit 2); jeder eigene Fehler wird gemeldet, Exit 0."""
     try:
-        return SCHONENDE_MODI[modus](hookbasis.lies_eingabe(_stdin_text()))
+        return SCHONENDE_MODI[modus](hookbasis.lies_eingabe(hookbasis.stdin_text()))
     except Exception as fehler:
         if isinstance(fehler, Blockiert) and fehler.regel == "NS-ENDSTAND":
             _melde(str(fehler))
             return 2
-        _melde_fehler(modus, [_fehler_art(fehler)])
+        _melde_fehler(modus, [hookbasis.fehler_art(fehler)])
     return 0
 
 
@@ -707,7 +665,7 @@ def main(argv: list[str]) -> int:
         _melde(str(hookbasis.hook_fehler(f"unbekannter Modus {modus!r}")))
         return 2
     try:
-        return SPERRENDE_MODI[modus](hookbasis.lies_eingabe(_stdin_text()))
+        return SPERRENDE_MODI[modus](hookbasis.lies_eingabe(hookbasis.stdin_text()))
     except Blockiert as block:
         _melde(str(block))
         return 2
