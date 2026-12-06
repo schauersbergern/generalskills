@@ -581,8 +581,22 @@ def _gh_kopf(args: list) -> tuple:
     return tuple(worte)
 
 
-def _positionale(rest: list, mit_wert: tuple = ()) -> list:
-    """Die Nicht-Optionen von `rest` (nach `--` alle); `mit_wert`: Optionen, deren Wert als nächstes Argument folgt."""
+def _buendel(arg: str, mit_wert: str) -> tuple:
+    """Zerlegt ein Bündel von Kurzoptionen (`-fd`) in `(Buchstaben, wert_folgt)`. Die erste Option aus `mit_wert` beendet das
+    Bündel: was hinter ihr steht, ist ihr Wert (`-mfixau`, `-uofoo`, `-exX`), kein weiteres Bündel; steht nichts dahinter,
+    ist das nächste Argument ihr Wert (`-fde x`). Eine Langoption oder ein Wort ohne `-` ist kein Bündel."""
+    if not arg.startswith("-") or arg.startswith("--"):
+        return "", False
+    buchstaben = arg[1:]
+    for i, zeichen in enumerate(buchstaben):
+        if zeichen in mit_wert:
+            return buchstaben[:i], i == len(buchstaben) - 1
+    return buchstaben, False
+
+
+def _positionale(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ()) -> list:
+    """Die Nicht-Optionen von `rest` (nach `--` alle); der Wert einer Option mit Wert (`--exclude x`, `-e x`, `-fde x`) ist
+    keine."""
     ergebnis, nur_pfade, i = [], False, 0
     while i < len(rest):
         arg = rest[i]
@@ -592,7 +606,7 @@ def _positionale(rest: list, mit_wert: tuple = ()) -> list:
         elif arg == "--":
             nur_pfade = True
         elif arg.startswith("-") and len(arg) > 1:
-            i += 1 if arg in mit_wert else 0
+            i += 1 if arg in lang_mit_wert or _buendel(arg, kurz_mit_wert)[1] else 0
         else:
             ergebnis.append(arg)
     return ergebnis
@@ -607,6 +621,7 @@ ERSATZ_BASIS = "auf den PR-Branch wechseln bzw. den Worktree des Audit-Wegs nutz
 ERSATZ_MERGE = ("nur auf ausdrücklichen Befehl des Users mergen („mergen“ nach Push und Tabelle, CI grün, PR konfliktfrei); "
                 "diese Rückfrage beantwortet der User")
 BASIS_GIT = frozenset({"commit", "merge", "cherry-pick", "revert", "am"})
+KURZ_MIT_WERT = {"stash": "m", "clean": "e", "push": "o"}      # Kurzoptionen mit Wert je Unterbefehl (`_buendel`)
 RESET_VERLUST = frozenset({"--hard", "--merge", "--keep"})
 # Was `git status --porcelain` als Verlust zählt: (Optionen, Zeilenanfänge oder None = alle Zeilen). `--untracked-files=` ist
 # immer gesetzt: `status.showUntrackedFiles=no` in der Repo-Config schaltete sonst den Check von `clean` ab.
@@ -632,7 +647,9 @@ def _probe_umfang(sub: str, rest: list):
     Änderung zeigt; ein Branchname zeigt keine (git selbst verweigert ein Argument, das Datei und Branch zugleich ist).
     Ein nicht bestimmbares Argument ohne `--` gilt als Branch."""
     optionen = subagent._vor_doppelstrich(rest)
-    erzwungen = any(a == "--force" or subagent._kurz(a, "f") for a in optionen)
+    kurz_mit_wert = KURZ_MIT_WERT.get(sub, "")
+    kurz = "".join(_buendel(a, kurz_mit_wert)[0] for a in optionen)           # die Kurzoptionen, ohne Werte von Optionen
+    erzwungen = "--force" in optionen or "f" in kurz
     if sub == "checkout":
         if erzwungen:
             return [], VERSIONIERT
@@ -652,36 +669,24 @@ def _probe_umfang(sub: str, rest: list):
         wort = rest[0] if rest and not rest[0].startswith("-") else None
         if wort not in (None, "push", "save"):
             return None
-        if any(a == "--all" or subagent._kurz(a, "a") for a in optionen):
+        if "--all" in optionen or "a" in kurz:
             return [], MIT_IGNORIERTEM
-        if any(a == "--include-untracked" or subagent._kurz(a, "u") for a in optionen):
+        if "--include-untracked" in optionen or "u" in kurz:
             return [], MIT_UNVERSIONIERTEM
         return [], VERSIONIERT
     if sub == "clean":
-        if not erzwungen or any(a == "--dry-run" or subagent._kurz(a, "n") for a in optionen):
+        if not erzwungen or "--dry-run" in optionen or "n" in kurz:
             return None
-        zaehlung = (NUR_IGNORIERT if any(subagent._kurz(a, "X") for a in optionen)
-                    else UNVERSIONIERT_UND_IGNORIERT if any(subagent._kurz(a, "x") for a in optionen) else NUR_UNVERSIONIERT)
-        return _ohne_unbestimmt(_positionale(rest, ("-e", "--exclude"))), zaehlung
+        zaehlung = NUR_IGNORIERT if "X" in kurz else UNVERSIONIERT_UND_IGNORIERT if "x" in kurz else NUR_UNVERSIONIERT
+        return _ohne_unbestimmt(_positionale(rest, kurz_mit_wert, ("--exclude",))), zaehlung
     return None
-
-
-def _push_kurz_f(arg: str) -> bool:
-    """`-f` in einem Bündel von Kurzoptionen; hinter `-o` beginnt der Wert der Push-Option (`-ofoo`, `-uofoo`)."""
-    if not arg.startswith("-") or arg.startswith("--"):
-        return False
-    for zeichen in arg[1:]:
-        if zeichen == "o":
-            return False
-        if zeichen == "f":
-            return True
-    return False
 
 
 def _push_erzwingt(rest: list) -> bool:
     """`-f` (auch gebündelt), `--force`, `--force-with-lease[=…]`, `--force-if-includes` oder ein Refspec mit führendem `+`."""
     for arg in subagent._vor_doppelstrich(rest):
-        if arg in ("--force", "--force-if-includes") or arg.startswith("--force-with-lease") or _push_kurz_f(arg):
+        if arg in ("--force", "--force-if-includes") or arg.startswith("--force-with-lease") \
+                or "f" in _buendel(arg, KURZ_MIT_WERT["push"])[0]:
             return True
     return any(a.startswith("+") for a in rest)
 

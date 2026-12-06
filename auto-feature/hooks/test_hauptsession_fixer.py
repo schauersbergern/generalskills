@@ -182,6 +182,52 @@ class Probe(FixerTestBasis):
             with self.subTest(ignoriert_gesperrt=befehl):
                 self.assertRegel(self.bash(befehl), "NS-PROBE", "ign.log")
 
+    def test_git_dir_work_tree_und_git_dir_variable_bestimmen_das_repo(self):
+        """`--git-dir`/`--work-tree`/`GIT_DIR` treffen vom Wegwerf-Cwd aus das echte Repo: ohne ihre Weitergabe an Repo-Art und
+        Statusabfrage ginge ein `reset --hard` dort durch; ein Wegwerf-Repo daneben bliebe vom echten Cwd aus gesperrt."""
+        self.schreibe("a.txt", "fix\n")
+        e, w = self.echt, self.wegwerf
+        for befehl in (f"git --git-dir={e}/.git --work-tree={e} reset --hard",
+                       f"git --git-dir {e}/.git --work-tree {e} reset --hard",
+                       f"GIT_DIR={e}/.git GIT_WORK_TREE={e} git reset --hard",
+                       f"export GIT_DIR={e}/.git GIT_WORK_TREE={e}; git reset --hard"):
+            with self.subTest(echt_vom_wegwerf_aus=befehl):
+                self.assertRegel(self.bash(befehl, cwd=w), "NS-PROBE", "a.txt")
+        for befehl in (f"git --git-dir={w}/.git --work-tree={w} reset --hard",
+                       f"GIT_DIR={w}/.git GIT_WORK_TREE={w} git reset --hard"):
+            with self.subTest(wegwerf_vom_echten_aus=befehl):
+                self.assertFrei(self.bash(befehl, cwd=e))
+
+    def test_kurzoption_mit_wert_im_buendel(self):
+        """Hinter `stash -m`, `clean -e` steht in einem Bündel der Wert (`-mfixau`, `-exX`): als Buchstaben gelesen sperrte es
+        bei Ignoriertem oder Unversioniertem fälschlich (Fehlblock), ein `n` im Wert (`-e.env`) hielte es für einen
+        Probelauf und der Wert hinter `-fde` zählte als Pfad statt als Muster (beides Durchlass)."""
+        self.schreibe(".gitignore", "*.log\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        self.schreibe("neu.txt", "n\n")
+        # Nur eine unversionierte Datei: das `u` in der Nachricht macht aus `stash -m` kein `stash -u`; ohne `-f` räumt
+        # `clean` nichts auf (git verweigert), auch wenn der Wert ein `f` trägt.
+        for befehl in ("git stash -mfixu", "git stash -m'fix auth'", "git stash push -mfixu", "git clean -d -efoo"):
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        # Der Wert ist kein Pfad und kein `n`: diese Aufrufe räumen `neu.txt` ab.
+        for befehl in ("git clean -fd -e.env", "git clean -fd -en", "git clean -fde '*.log'", "git clean -fd -e '*.log'",
+                       "git clean -fd --exclude '*.log'", "git clean -fd -exX -e y"):
+            with self.subTest(gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "neu.txt")
+        # Nur eine ignorierte Datei: `-a`/`-x`/`-X` im Wert sind keine Optionen, davor stehende bleiben es.
+        os.remove(os.path.join(self.echt, "neu.txt"))
+        self.schreibe("ign.log", "i\n")
+        for befehl in ("git stash -mfixau", "git stash -m'fix auth'", "git stash push -mfixa", "git clean -fd -exX",
+                       "git clean -fd -eX", "git clean -fd -ex"):
+            with self.subTest(ignoriert_frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        for befehl in ("git stash -amfix", "git stash -a -m x", "git clean -fXe x", "git clean -fx -e y",
+                       "git clean -Xfd -eb"):
+            with self.subTest(ignoriert_gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "ign.log")
+
     def test_wegwerf_repo_frei(self):
         """Im Wegwerf-Repo geht beim Rücksetzen nichts Echtes verloren; ein Fehlblock hielte Prüfarbeit an."""
         self.schreibe("a.txt", "probe\n", cwd=self.wegwerf)
@@ -237,6 +283,14 @@ class Push(FixerTestBasis):
             with self.subTest(befehl=befehl):
                 self.assertRegel(self.bash(befehl), "NS-PUSH", "überschrieb", "normaler `git push`")
         self.assertRegel(self.bash(f"git -C {self.echt} push -f", cwd=self.wegwerf), "NS-PUSH")
+        # `--git-dir` und `GIT_DIR` bestimmen das Repo wie `-C`; im Wegwerf-Repo daneben (Cwd echt) ist Force frei.
+        for befehl in (f"git --git-dir={self.echt}/.git push -f", f"git --git-dir {self.echt}/.git push -f",
+                       f"GIT_DIR={self.echt}/.git git push -f", f"export GIT_DIR={self.echt}/.git; git push --force"):
+            with self.subTest(befehl=befehl):
+                self.assertRegel(self.bash(befehl, cwd=self.wegwerf), "NS-PUSH", "überschrieb")
+        for befehl in (f"git --git-dir={self.wegwerf}/.git push -f", f"GIT_DIR={self.wegwerf}/.git git push -f"):
+            with self.subTest(wegwerf=befehl):
+                self.assertFrei(self.bash(befehl))
 
     def test_normaler_push_und_wegwerf_frei(self):
         """Ein Fehlblock auf dem normalen Push hielte jede Lieferung an; im Wegwerf-Repo trifft Force nichts Fremdes."""
