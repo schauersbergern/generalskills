@@ -997,8 +997,10 @@ def pruefe_auto_bash(eingabe: dict, kontext: Kontext) -> list:
 
 # ---- NS-PR: `gh pr create` im auto-feature-Lauf (Spec § 4.2 bis § 4.4) ------------------------------------------------
 
-ERSATZ_BODY = "den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen"
-ERSATZ_VERZ = "das `cd` mit festem Pfad, danach `gh pr create --body-file <pfad>`"
+ERSATZ_BODY = ("den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen; Pfad und Optionen "
+                "wörtlich angeben, ohne Variable oder `$(…)`")
+ERSATZ_VERZ = "das `cd` mit festem, wörtlich angegebenem Pfad (ohne Variable), danach `gh pr create --body-file <pfad>`"
+ERSATZ_VERZ_FEHLT = "das `cd` auf das vorhandene Verzeichnis (den Worktree des PR-Branchs) richten"
 MAX_BODY_BYTES = 1_000_000
 # Optionen von `gh pr create` (pflag): Kurz- auf Langform; mit Wert (auch `-R`), ohne Wert; ohne Wert und unlesbar, weil der
 # PR dann nicht (nur) aus dem geprüften Body entsteht.
@@ -1170,6 +1172,10 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
         if b.verz is None:
             ergebnisse.append(Ergebnis("block", "NS-PR", f"Verzeichnis nicht bestimmbar für gh pr create (cd). "
                                                          f"Stattdessen: {ERSATZ_VERZ}."))
+            continue
+        if not os.path.isdir(b.verz):               # git scheiterte sonst am Start mit `NS-HOOK` („git nicht startbar“): ein Fehler des Befehls
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Verzeichnis {b.verz} für gh pr create existiert nicht (cd). "
+                                                         f"Stattdessen: {ERSATZ_VERZ_FEHLT}."))
             continue
         optionen = _pr_optionen(b.args, b.args_roh, zerlegung.cat_heredoc)
         text, grund = _pr_body(b, optionen, zerlegung)

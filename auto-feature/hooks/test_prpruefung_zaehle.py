@@ -264,12 +264,23 @@ class PruefeTest(unittest.TestCase):
                 self.assertEqual(aus, "")                                   # kein Traceback, keine Zählzeile
                 self.assertIn("pr-check:", fehler)
                 self.assertNotIn("Traceback", fehler)
+                self.assertIn(fehlt, fehler)                                # die Meldung nennt den Pfad, nicht „git nicht startbar“
+                self.assertNotIn("git nicht startbar", fehler)
         with self.subTest(fall="Body-Datei fehlt"):
             lauf = subprocess.run([PYTHON, PR_CHECK, "pruefe", "--basis", "main", "--repo", self.repo, "--body-file",
                                    os.path.join(self.wurzel, "gibtsnicht.md")], cwd=self.wurzel, env=umgebung(self.home),
                                   capture_output=True, timeout=TIMEOUT)
             self.assertEqual((lauf.returncode, lauf.stdout), (2, b""))
             self.assertNotIn(b"Traceback", lauf.stderr)
+        with self.subTest(fall="Body-Datei kein UTF-8"):                    # Exit 1 hieße „Abweichung“, dazu ein Traceback
+            kaputt = os.path.join(self.wurzel, "kaputt.md")
+            with open(kaputt, "wb") as datei:
+                datei.write(b"\xff\xfe" + BODY_B.encode("utf-8"))
+            lauf = subprocess.run([PYTHON, PR_CHECK, "pruefe", "--basis", "main", "--repo", self.repo, "--body-file", kaputt],
+                                  cwd=self.wurzel, env=umgebung(self.home), capture_output=True, timeout=TIMEOUT)
+            self.assertEqual((lauf.returncode, lauf.stdout), (2, b""))
+            self.assertNotIn(b"Traceback", lauf.stderr)
+            self.assertIn(b"nicht lesbar", lauf.stderr)
 
 
 if __name__ == "__main__":

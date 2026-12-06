@@ -172,6 +172,38 @@ class PrPruefung(PrTestBasis):
             self.assertEqual(len([z for z in zeilen if "TF3-D2" in z]), 1, err)
             self.assertEqual(len(zeilen), 2, err)
 
+    def test_dod_abschnitt_ohne_tf_id(self):
+        """Steht unter `## DoD` keine TF-ID (nur Text), ist das eine Abweichung mit Fixhinweis: ohne sie bräche die Prüfung mit
+        `NS-HOOK` ab („bleibt gesperrt“), und der PR bliebe aus. Die Vorgänger-ID in einem späteren Abschnitt (`aufbauend auf
+        TF2-D10`) darf nicht als TF gelten: der Abschnitt endet an der nächsten `## `-Überschrift."""
+        zeilen = self.meldungen(self.pr(body(dod="Alle Punkte sind erfüllt.\n")))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("ohne TF-ID", zeilen[0])
+        self.assertNotIn("TF2", zeilen[0])
+
+    def test_tf_mit_buchstabe(self):
+        """Ein Teil-TF (`TF3a`) verlangt die IDs `TF3a-D<m>`, nicht die von `TF3`: mit dem gekürzten Kürzel sperrte der Hook jeden
+        `TF3a`-PR mit „DoD-Punkt TF3-D1 fehlt“, den sein Body nie haben soll."""
+        self.assertEqual(self.pr(body(dod="- [x] TF3a-D1 Hinweis im Skill\n")), (0, "", ""))
+
+    def test_herkunft_nur_in_erster_zeile(self):
+        """`pr-review-loop` legt die Prüftiefe an der ersten Body-Zeile fest: stünde `Herkunft: auto-feature` erst weiter unten und
+        ginge durch, bekäme der PR die volle Prüftiefe eines fremden PRs."""
+        text = body().replace("Herkunft: auto-feature\n\n", "## Übersicht\nHerkunft: auto-feature\n\n", 1)
+        zeilen = self.meldungen(self.pr(text))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("Herkunft", zeilen[0])
+
+    def test_ohne_origin_head_ohne_base_nicht_bestimmbar(self):
+        """Ohne `--base` und ohne `origin/HEAD` gibt es keine Basis: ein Rückfall auf `main` zählte gegen eine Basis, die der PR nicht
+        hat (Repo mit `master` oder `develop`), und ließe eine falsche Zählzeile durch. Verlangt ist eine Abweichung, die `--base`
+        nennt; mit `--base` ist der PR frei."""
+        self.git("remote", "set-head", "origin", "-d")
+        zeilen = self.meldungen(self.pr(body()))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("--base", zeilen[0])
+        self.assertEqual(self.pr(body(), "--base main"), (0, "", ""))
+
     def test_ohne_dod_abschnitt_keine_vorgaenger_id(self):
         """Ohne `## DoD` auf den ganzen Body zurückzufallen, fände `TF2-D10` aus „was gebaut wurde“ und prüfte das falsche TF."""
         text = body().replace("## DoD\n", "## Fertig\n")
@@ -197,6 +229,15 @@ class PrPruefung(PrTestBasis):
         zeilen = self.meldungen(self.pr(body()))
         self.assertEqual(len(zeilen), 1, zeilen)
         self.assertIn("gibtsnicht.md", zeilen[0])
+        self.assertIn("Startbefehl", zeilen[0])
+
+    def test_feature_file_nicht_utf8_ns_pr(self):
+        """Ein Feature-File, das kein UTF-8 ist, ist wie ein fehlendes eine Abweichung mit Ausweg, kein `NS-HOOK`."""
+        with open(self.feature_file, "wb") as f:
+            f.write(b"\xff\xfe")
+        zeilen = self.meldungen(self.pr(body()))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("nicht lesbar", zeilen[0])
         self.assertIn("Startbefehl", zeilen[0])
 
     def test_ohne_startdaten_ns_marke(self):
@@ -278,12 +319,18 @@ class PrBodyQuellen(PrTestBasis):
                 f"cat > {datei} <<'EOF' && gh pr create --body-file {datei}\n{body(herkunft='Herkunft: manuell')}\nEOF",
                 "weiteren Teilbefehlen"),
             "ungequoteter Heredoc mit $VAR": (
-                f"gh pr create --body \"$(cat <<EOF\n{body(vorher='Der Wert ist $VAR.' + chr(10))}\nEOF\n)\"", "Expansion"),
+                f"gh pr create --body \"$(cat <<EOF\n{body(vorher='Der Wert ist $VAR.' + chr(10), ticks=False)}\nEOF\n)\"", "Expansion"),
+            "ungequoteter Heredoc mit $(…)": (
+                f"gh pr create --body \"$(cat <<EOF\n{body(vorher='Stand: $(date).' + chr(10), ticks=False)}\nEOF\n)\"", "Expansion"),
+            "ungequoteter Heredoc mit Backslash": (
+                f"gh pr create --body \"$(cat <<EOF\n{body(vorher='Pfad C:' + chr(92) + 'temp.' + chr(10), ticks=False)}\nEOF\n)\"", "Expansion"),
             "Heredoc nicht von cat": (
                 f"gh pr create --body \"$(sed 's/Herkunft/X/' <<'EOF'\n{voll}\nEOF\n)\"", "Expansion"),
             "Heredoc mit Pipe": (f"gh pr create --body \"$(cat <<'EOF' | tr a b\n{voll}\nEOF\n)\"", "Expansion"),
             "Option aus Variable": (f"FLAG=--draft; gh pr create $FLAG --body-file {datei}", "nicht bestimmbar"),
             "Option mit Variable im Namen": (f"N=draft; gh pr create --$N --body-file {datei}", "nicht bestimmbar"),
+            "Option aus Substitution": (f"gh pr create $(echo --draft) --body-file {datei}", "nicht bestimmbar"),
+            "Draft mit unbestimmtem Wert": (f"gh pr create --draft=$NS_PR_UNGESETZT --body-file {datei}", "nicht bestimmbarem Wert"),
             "Option aus Brace-Expansion": (f"gh pr create --{{draft,x}} --body-file {datei}", "nicht bestimmbar"),
             "Brace-Expansion über den Optionsnamen": (f"gh pr create {{--draft,--title}} --body-file {datei}", "nicht bestimmbar"),
             "Brace-Sequenz im Optionswort": (f"gh pr create --{{a..b}} --body-file {datei}", "nicht bestimmbar"),
@@ -302,7 +349,30 @@ class PrBodyQuellen(PrTestBasis):
                 zeilen = self.meldungen(self.lauf(befehl))
                 self.assertEqual(len(zeilen), 1, zeilen)
                 self.assertIn("--body-file", zeilen[0])          # der Ausweg
+                self.assertIn("wörtlich", zeilen[0])             # bei einer Variable im Pfad hilft „Datei schreiben“ allein nicht
                 self.assertIn(teil, zeilen[0])
+
+    def test_jeder_pr_create_im_befehl_geprueft(self):
+        """Ein zweiter `gh pr create` im selben Befehl legte sonst einen ungeprüften PR an (hier ein Draft als zweiter)."""
+        text = shlex.quote(body(ticks=False))
+        zeilen = self.meldungen(self.lauf(f"gh pr create --body {text}; gh pr create --draft --body {text}"))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("Draft", zeilen[0])
+
+    def test_body_kodierung(self):
+        """Eine Body-Datei mit Windows-Zeilenenden ist derselbe Body (sonst fehlte `## DoD` wegen des `\\r` am Zeilenende und
+        der Lauf bräuchte einen Fix für eine Zeilenende-Frage); eine Datei, die kein UTF-8 ist, ist `NS-PR` mit Ausweg, kein
+        `NS-HOOK`: ein Hook-Fehler heißt „im Bericht melden“, und der TF bliebe ohne PR."""
+        datei = self.body_datei("")
+        with open(datei, "wb") as f:
+            f.write(body().replace("\n", "\r\n").encode("utf-8"))
+        self.assertEqual(self.lauf(f"gh pr create --body-file {datei}"), (0, "", ""))
+        with open(datei, "wb") as f:
+            f.write(b"\xff\xfe" + body().encode("utf-8"))
+        zeilen = self.meldungen(self.lauf(f"gh pr create --body-file {datei}"))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("UnicodeDecodeError", zeilen[0])
+        self.assertIn("--body-file", zeilen[0])
 
     def test_werte_mit_expansion_frei(self):
         """Der Wert einer Option (Titel, Label) geht den Hook nichts an: ein Titel wie `"Fix $X"` ist üblich, und die Prüfung der
@@ -387,6 +457,20 @@ class PrFehlerverhalten(PrTestBasis):
         self.assertIn("NS-HOOK:", err)
         self.assertIn("pr-check.py pruefe --basis <b> --body-file <f> --feature-file <pfad>", err)
         self.assertEqual(self.lauf("ls", env=env), (0, "", ""))
+
+    def test_cd_in_fehlendes_verzeichnis_ns_pr(self):
+        """Ein `cd` in ein Verzeichnis, das es nicht gibt (Tippfehler, abgeräumter Worktree), ist ein Fehler des Befehls, kein
+        Fehler des Hooks: git scheitert schon am Start dort und ergäbe `NS-HOOK` („git nicht startbar“, „bleibt gesperrt,
+        melde das im Bericht“). Die Hauptsession ließe den PR dann aus, obwohl ein richtiger Pfad genügt. Verlangt ist ein
+        `NS-PR`, der das Verzeichnis nennt."""
+        fehlt = os.path.join(self.aussen, "gibtsnicht")
+        datei = self.body_datei(body())
+        for befehl in (f"cd {fehlt} && gh pr create --body-file {datei}", f"cd {fehlt}; gh pr create --body-file {datei}"):
+            with self.subTest(befehl=befehl):
+                zeilen = self.meldungen(self.lauf(befehl, cwd=self.aussen))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn(fehlt, zeilen[0])
+                self.assertIn("existiert nicht", zeilen[0])
 
     def test_unzerlegbarer_befehl_im_modus_pr_still(self):
         """Ein Befehl mit offenem Anführungszeichen meldet schon `bash` (und sperrt `gh` über das Regelwort): der Modus `pr`

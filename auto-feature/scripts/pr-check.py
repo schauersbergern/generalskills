@@ -79,6 +79,9 @@ def main(argv=None) -> int:
     p.add_argument("--repo", default=".", help="Repo oder Worktree (Standard: aktuelles Verzeichnis)")
     p.set_defaults(func=pruefe)
     args = parser.parse_args(argv)
+    if not os.path.isdir(args.repo):                # sonst „git nicht startbar“: git scheitert am Start im Verzeichnis
+        print(f"pr-check: --repo {args.repo} ist kein vorhandenes Verzeichnis", file=sys.stderr)
+        return 2
     return args.func(args)
 
 
