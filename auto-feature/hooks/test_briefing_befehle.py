@@ -2,7 +2,7 @@
 
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
-Der Test liest die Repo-Dateien, sammelt jeden Inline-Code und Codeblock mit einem der Wörter `git`, `cd`, `rm`
+Der Test liest die Repo-Dateien, sammelt jeden Inline-Code und Codeblock mit einem der Wörter `git`, `cd`, `rm` oder `pr-check.py`
 (Spec § 10: jedes Stück mit diesen Wörtern, nicht nur nach dem ersten Wort) und verlangt für jedes einen Eintrag in
 `EINSTUFUNG`. Vorgeschriebene Befehle laufen als Kindprozess durch `subagent.py bash`, ohne Mock, und müssen Exit 0
 ohne Ausgabe ergeben. So fällt ein neuer Befehl im Text auf, bevor ein Hook ihn im Lauf blockt.
@@ -66,8 +66,8 @@ EINSTUFUNG: dict = {
 
     # --- Binär-Check am Ende von E2: der Text lässt offen, ob ein E2-Subagent ihn ausführt, also vorgeschrieben ---
     "`git fetch`": (VORGESCHRIEBEN, "git fetch"),
-    "`git diff --numstat origin/<basis>...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'`": (
-        VORGESCHRIEBEN, "git diff --numstat origin/main...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'"),
+    "```\n/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py zaehle --basis <basis>\n```": (
+        VORGESCHRIEBEN, "/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py zaehle --basis main"),
 
     # --- Befehle der Hauptsession bzw. des Reviewer-Threads, nie eines Subagenten mit Hooks ---
     "`git diff --stat`": (NICHT, "Hauptsession prüft den Fix-Diff gegen die Befundliste (auto-feature, Task-Reviews)"),
@@ -85,7 +85,7 @@ EINSTUFUNG: dict = {
     "`git push`": (NICHT, "Hauptsession, prüft `test_hauptsession_befehle.py`: Nennung in `NS-ANSAGE`"),
 }
 
-WORT = re.compile(r"(?<!\w)(git|cd|rm)(?!\w)")
+WORT = re.compile(r"(?<!\w)(git|cd|rm)(?!\w)|pr-check\.py")
 STUECK = re.compile(r"```.*?```|`[^`\n]+`", re.S)
 
 

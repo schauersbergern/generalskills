@@ -5,12 +5,13 @@ Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.p
 
 Der Test liest die Rümpfe von `auto-feature`, `pr-review-loop`, `fix-findings` und `feature-file`, sammelt jeden Inline-Code
 und Codeblock, ersetzt zuerst die Platzhalter `<…>` und behält die Stücke mit `git`, `gh`, `tee`, `sed`, `marke.py`,
-`agent-stats.py` oder einem Umleitungsoperator. Jedes Stück braucht in `EINSTUFUNG[<skill>]` einen Eintrag (Schlüssel = Wortlaut
+`agent-stats.py`, `pr-check.py` oder einem Umleitungsoperator. Jedes Stück braucht in `EINSTUFUNG[<skill>]` einen Eintrag (Schlüssel = Wortlaut
 ohne Backticks, bei Codeblöcken ohne Zaun und Einrückung):
 - `frei(...)` / `frage(..., <Regel-ID>)`: vorgeschrieben. Der Text schreibt den Befehl einer Sitzung vor, die den Wächter dieses
   Skills trägt, oder nennt ihn so, dass auch die Hauptsession ihn ausführt. Der konkrete Befehl mit Beispielwerten läuft als
-  Kindprozess durch `hauptsession.py <skill> bash` (Lauf-Marke aktiv, echtes Fixture-Repo mit `origin`, keine Mocks). Erwartet ist
-  Exit 0 ohne Ausgabe (`frei`) bzw. genau die Rückfrage (`ask`) der Regel.
+  Kindprozess durch jeden Bash-Modus des Skills (`hauptsession.py <skill> bash`, bei `auto-feature` zusätzlich `pr`; Lauf-Marke
+  aktiv, echtes Fixture-Repo mit `origin`, keine Mocks). Erwartet ist Exit 0 ohne Ausgabe (`frei`) bzw. genau die Rückfrage
+  (`ask`) der Regel.
 - `nicht(<Grund>)`: Verbot, Name eines Programms oder Skills, Beschreibung oder Befehl, den nur ein Subagent ausführt (dessen
   Hooks prüft `test_briefing_befehle.py`).
 Ohne `befehl` gilt das Stück selbst als Befehl; `${CLAUDE_SESSION_ID}` und `$ARGUMENTS` setzt der Test ein, wie es Claude Code im
@@ -18,11 +19,13 @@ Skilltext tut.
 
 Ein neuer Befehl im Text ohne Eintrag macht den Test rot, bevor ein Wächter ihn im Lauf blockt. Ein Eintrag, den der Sammler im
 Text nicht findet, ebenfalls: So fällt auf, wenn der Sammler Stücke verliert und der Test still weniger prüft. Eine Sonde je Skill
-(ein Befehl, den der Wächter mit aktiver Marke blockt bzw. nachfragt) belegt, dass die Fixtures den Wächter wirklich einschalten:
-Ohne sie wären alle Ergebnisse „frei“ auch bei einer Marke, die der Hook nicht findet.
+und Modus (ein Befehl, den der Wächter mit aktiver Marke blockt bzw. nachfragt) belegt, dass die Fixtures den Wächter wirklich
+einschalten: Ohne sie wären alle Ergebnisse „frei“ auch bei einer Marke, die der Hook nicht findet.
 
 Fixture: `echt` = Repo mit bare-`origin`, `refs/remotes/origin/HEAD` -> `main`, PR-Branch `pr-branch` (ausgecheckt, mit einem
-Merge von `main`); `wegwerf` = dasselbe Repo ohne Eintrag in `NS_HOOK_ECHT`. `HOME` steht in `NS_HOOK_ECHT`, damit die Ausnahme
+Merge von `main`, Diff gegen `origin/main` nur `b.txt`) und der Body-Datei `docs/body.md`, die die Prüfung des Modus `pr` besteht
+(Marke von `auto-feature` mit `daten.feature_file` auf ein Fixture-Feature-File); `wegwerf` = dasselbe Repo ohne Eintrag in
+`NS_HOOK_ECHT`. `HOME` steht in `NS_HOOK_ECHT`, damit die Ausnahme
 für `~/.claude/agent-stats/` wirklich geprüft wird (sonst gälte `HOME` unter dem System-Temp als Temp-Ziel); `TMPDIR` und
 `scratchpad_dir` liegen daneben.
 """
@@ -42,6 +45,8 @@ from hooktest_hilfe import echtes_repo, git_roh, marke_setzen, marken_pfad, star
 WURZEL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 AF, PRL, FIX, FF = "auto-feature", "pr-review-loop", "fix-findings", "feature-file"
 SKILLS = (AF, PRL, FIX, FF)
+# Bash-Modi je Skill: Jeder vorgeschriebene Befehl läuft durch alle (`pr` prüft nur `gh pr create`, alles andere bleibt dort frei).
+MODI = {AF: ("bash", "pr"), PRL: ("bash",), FIX: ("bash",), FF: ("bash",)}
 
 VORGESCHRIEBEN = "vorgeschrieben"
 NICHT = "nicht"
@@ -81,13 +86,12 @@ ENDE_FIX = MARKE + " ende fix-findings ${CLAUDE_SESSION_ID}"
 START_FF = MARKE + " start feature-file ${CLAUDE_SESSION_ID} </dev/null"
 ENDE_FF = MARKE + " ende feature-file ${CLAUDE_SESSION_ID}"
 
-BINAER_CHECK = "git diff --numstat origin/<basis>...HEAD | awk -F'\\t' '$1==\"-\" {print \"BINÄR: \"$3}'"
-TESTS_IM_DIFF = (
-    'git -c core.quotePath=false diff --numstat --no-renames origin/<basis>...HEAD | awk -F\'\\t\' \'$1=="-"{next} $3 ~ '
-    '/\\.config\\.[^\\/]+$/ {next} $3 !~ /\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|cs|php|swift)$/ {next} '
-    '$3 ~ /(^|\\/)(tests?|__tests__|testing|__mocks__|__fixtures__|fixtures)\\// || $3 ~ /test-(helpers|fixtures|utils)|'
-    '(^|\\/)conftest\\.py$|[._-](test|spec|testdaten|setup)\\.[^\\/]+$|_test\\.(go|py)$|(^|\\/)test_[^\\/]*\\.py$/ '
-    '{t+=$1; next} {c+=$1} END {printf "Test +%d · Code +%d · Verhältnis %s\\n", t, c, (c ? sprintf("%.1f", t/c) : "–")}\'')
+PRC = "/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py"
+ZAEHLE = PRC + " zaehle --basis <basis>"
+PR_ANLEGEN = 'gh pr create --base <basis> --title "<Titel>" --body-file <datei>'
+PR_PRUEFE = "pr-check.py pruefe --basis <basis> --body-file <datei> --feature-file <feature-file>"
+TYP = (f"{STAT} typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche <liste>] [--mechanisch] "
+       "[--impl <Impl-M|Impl-V> | --impl-typ <typ>] [--kontext <tokens>] [--neue-logik]")
 
 # Statistik-Rezept `f=…; mkdir -p "${f%/*}" && { …; } > "$f"`: das Ziel steht nur in der Variablen.
 REZEPT_PRL = ("f=…; mkdir -p \"${f%/*}\" && { printf '# Agent-Statistik · <anlass> Koordinator\\n\\n- Repo: <repo>\\n\\n## Threads\\n\\n'; "
@@ -117,8 +121,13 @@ EINSTUFUNG: dict = {
         "git diff --stat": frei(),
         "git fetch": frei(),
         TMP_REPO: frei("git -C {WEGWERF} stash"),         # Briefing für Reviewer und Härtung: Wegwerf-Repo im Temp-Verzeichnis
-        BINAER_CHECK: frei(None, {"<basis>": "main"}),
-        TESTS_IM_DIFF: frei(None, {"<basis>": "main"}),
+        # Prüfung und Zählung vor dem PR: `pr-check.py` (der Modus `pr` prüft `gh pr create` mit der Fixture-Body-Datei).
+        ZAEHLE: frei(None, {"<basis>": "main"}),
+        "pr-check.py zaehle": frei(f"{PRC} zaehle --basis main"),
+        PR_ANLEGEN: frei('gh pr create --base main --title "Titel" --body-file docs/body.md'),
+        PR_PRUEFE: frei(f"{PRC} pruefe --basis main --body-file docs/body.md --feature-file {{FEATURE}}"),
+        # Agent-Typ je Aufruf (Effort-Regel): ein Fix mit allen Optionen, die der Text nennt.
+        TYP: frei(f"{STAT} typ fix --tf TF1 --task T2 --bereiche sperre,db --impl Impl-M --kontext 120000 --neue-logik"),
         "agent-stats.py import <datei> <alte-ID> --tf TF<n>": frei(
             f"{STAT} import {STAT_AF} 99999999-aaaa-bbbb-cccc-000000000000 --tf TF1"),
         f"{STAT} import <datei> self [--tf TF<n>] [--kopf \"Repo: …\"]": frei(
@@ -261,15 +270,16 @@ EINSTUFUNG: dict = {
 
 # Jede Sitzung ist an einen Skill gebunden (eigene Marke); der Wächter blockt bzw. fragt bei der Sonde nach.
 SONDEN = {
-    AF: ("echo x > a.py", "block", "NS-CODE"),
-    PRL: ("git commit -m x", "block", "NS-NURLESEN"),
-    FIX: ("git push --force", "block", "NS-PUSH"),
-    FF: ("git commit -m x", "frage", "NS-ANSAGE"),
+    AF: (("bash", "echo x > a.py", "block", "NS-CODE"),
+         ("pr", "gh pr create --draft --body x", "block", "NS-PR")),
+    PRL: (("bash", "git commit -m x", "block", "NS-NURLESEN"),),
+    FIX: (("bash", "git push --force", "block", "NS-PUSH"),),
+    FF: (("bash", "git commit -m x", "frage", "NS-ANSAGE"),),
 }
 
 # Diese Stücke nennt Spec § 4.12 bzw. das Briefing ausdrücklich; sie dürfen nie auf „nicht“ gestuft werden.
 PFLICHT = {
-    AF: (START_AF, ENDE_AF),
+    AF: (START_AF, ENDE_AF, ZAEHLE, PR_ANLEGEN, TYP),
     PRL: (START_PRL, ENDE_PRL, REZEPT_PRL, f"{STAT} import <datei> self --tf PR<n>", "git fetch origin",
           "git worktree add --detach <scratchpad>/rev-<runde>-<i> <head-sha>", "git worktree remove --force",
           "git show --remerge-diff <merge-sha>"),
@@ -279,7 +289,7 @@ PFLICHT = {
 }
 
 PLATZHALTER = re.compile(r"<[^<>\n]*>")
-REGELWORT = re.compile(r"(?<!\w)(?:git|gh|tee|sed)(?!\w)|marke\.py|agent-stats\.py|[<>]")
+REGELWORT = re.compile(r"(?<!\w)(?:git|gh|tee|sed)(?!\w)|marke\.py|agent-stats\.py|pr-check\.py|[<>]")
 STUECK = re.compile(r"```.*?```|`[^`\n]+`", re.S)
 
 
@@ -344,6 +354,15 @@ class VorgeschriebeneBefehle(unittest.TestCase):
         git_roh(self.echt, "push", "-q", "-u", "origin", "pr-branch")
         self.sha2 = git_roh(self.echt, "rev-parse", "HEAD").strip()
         self.env = {"NS_HOOK_ECHT": f"{self.home}:{self.echt}", "TMPDIR": self.tmp}
+        # Fixture für den Modus `pr`: Feature-File mit einer fremden und der verlangten ID, Body, der die Prüfung besteht.
+        self.feature_file = os.path.join(self.basis, "feature.md")
+        with open(self.feature_file, "w", encoding="utf-8") as datei:
+            datei.write("# Feature-File\n\n### TF2: Anderes\n- **TF2-D1** nicht verlangt [Test]\n\n"
+                        "### TF1: Demo\n- **TF1-D1** Befehle laufen [Test]\n")
+        os.makedirs(os.path.join(self.echt, "docs"))
+        with open(os.path.join(self.echt, "docs", "body.md"), "w", encoding="utf-8") as datei:
+            datei.write("Herkunft: auto-feature\n\n## DoD\n- [x] TF1-D1 Befehle laufen\n\n## Verifikation\n"
+                        "- **Tests im Diff:** `Test +0 · Code +0 · Verhältnis –`.\n")
 
     def schreibe(self, name):
         with open(os.path.join(self.echt, name), "w", encoding="utf-8") as datei:
@@ -356,15 +375,15 @@ class VorgeschriebeneBefehle(unittest.TestCase):
             text = text.replace(alt, neu)
         for alt, neu in (("${CLAUDE_SESSION_ID}", sitzung(skill)), ("{SHA1}", self.sha1), ("{SHA2}", self.sha2),
                          ("{MERGE}", self.sha2), ("{WEGWERF}", self.wegwerf), ("{SCRATCH}", self.scratch),
-                         ("{ECHT}", self.echt)):
+                         ("{ECHT}", self.echt), ("{FEATURE}", self.feature_file)):
             text = text.replace(alt, neu)
         return [text.replace("$ARGUMENTS", a) for a in ARGUMENTE] if "$ARGUMENTS" in text else [text]
 
-    def lauf(self, skill: str, befehl: str) -> tuple:
+    def lauf(self, skill: str, befehl: str, modus: str = "bash") -> tuple:
         eingabe = {"session_id": sitzung(skill), "transcript_path": os.path.join(self.home, ".claude", "projects", "-p", "s.jsonl"),
                    "cwd": self.echt, "hook_event_name": "PreToolUse", "tool_name": "Bash", "scratchpad_dir": self.scratch,
                    "tool_input": {"command": befehl}}
-        return starte_haupt(skill, "bash", eingabe, self.home, env=self.env, cwd=self.echt)
+        return starte_haupt(skill, modus, eingabe, self.home, env=self.env, cwd=self.echt)
 
     def assertErgebnis(self, ergebnis: tuple, erwartet: str, nachricht: str):
         code, out, err = ergebnis
@@ -407,22 +426,25 @@ class VorgeschriebeneBefehle(unittest.TestCase):
                     self.assertTrue(eintrag.erwartet == FREI or eintrag.erwartet.startswith("NS-"), f"{skill}: {stueck!r}")
 
         for skill in SKILLS:
-            marke_setzen(self.home, sitzung(skill), skill)
-            sonde, art, regel = SONDEN[skill]
-            with self.subTest(skill=skill, sonde=sonde):
-                code, out, err = self.lauf(skill, sonde)
-                if art == "block":
-                    self.assertEqual((code, out), (2, ""), err)
-                    self.assertIn(regel + ":", err)
-                else:
-                    self.assertErgebnis((code, out, err), regel, sonde)
+            marke_setzen(self.home, sitzung(skill), skill, daten={"feature_file": self.feature_file} if skill == AF else None)
+            for modus, sonde, art, regel in SONDEN[skill]:
+                with self.subTest(skill=skill, modus=modus, sonde=sonde):
+                    code, out, err = self.lauf(skill, sonde, modus)
+                    if art == "block":
+                        self.assertEqual((code, out), (2, ""), err)
+                        self.assertIn(regel + ":", err)
+                    else:
+                        self.assertErgebnis((code, out, err), regel, sonde)
             for stueck in gefunden[skill]:
                 eintrag = EINSTUFUNG[skill][stueck]
                 if eintrag.art != VORGESCHRIEBEN:
                     continue
                 for befehl in self.konkret(skill, stueck, eintrag):
-                    with self.subTest(skill=skill, stueck=stueck, befehl=befehl):
-                        self.assertErgebnis(self.lauf(skill, befehl), eintrag.erwartet, f"{skill}: {stueck} → {befehl}")
+                    for modus in MODI[skill]:
+                        # Außer `bash` kennt nur `auto-feature` einen Modus für Bash-Befehle; dort ist alles frei.
+                        erwartet = eintrag.erwartet if modus == "bash" else FREI
+                        with self.subTest(skill=skill, modus=modus, stueck=stueck, befehl=befehl):
+                            self.assertErgebnis(self.lauf(skill, befehl, modus), erwartet, f"{skill}/{modus}: {stueck} → {befehl}")
 
             # Start und Ende gehen auch bei unlesbarer Marke ohne Meldung durch (Exit 0, keine Ausgabe), während jeder andere
             # Befehl dann mit der `NS-HOOK`-Meldung durchgelassen wird (Kontrolle oben). Das gilt nur für die freie Form aus
