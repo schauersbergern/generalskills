@@ -67,8 +67,10 @@ nikskills/
       testebenen/
     hooks/
       frontmatter.py
+      hauptsession.py
       hookbasis.py
       hooktest_hilfe.py
+      marke.py
       shellzerlegung.py
       subagent.py
       test_*.py
@@ -478,6 +480,50 @@ python3 auto-feature/evals/hooks/live_probe.py <worktree>
 
 Die Probe zeigt nicht, wie Claude Code das Frontmatter unter `~/.claude/agents/` liest; das zeigt erst ein Lauf nach dem Merge. Sie bewertet außerdem weder den Stop-Hook noch ein Werkzeug mit `Task…`-Namen (`TaskCreate`, `TaskList`, …). Beides stand in der CLI 2.1.337 im Programmtext: Ein `Stop` im Frontmatter eines Agenten wird beim Registrieren zu `SubagentStop` („Converting Stop hook to SubagentStop“), und ein Matcher aus Buchstaben, Ziffern, `_` und `|` gilt als Liste exakter Werkzeugnamen (`Task` ist Alias von `Agent`), nicht als Regex; `Agent|Task` trifft `TaskCreate` also nicht. Nach einem CLI-Update gilt das neu zu prüfen.
 
+## Skill-Hooks der Workflow-Skills (`auto-feature/hooks/`)
+
+`auto-feature`, `pr-review-loop`, `fix-findings` und `feature-file` tragen im Frontmatter PreToolUse-Hooks, die `auto-feature/hooks/hauptsession.py <skill> <modus>` (`/usr/bin/python3`, nur Standardbibliothek) je Werkzeugaufruf der **Hauptsession** ausführt. Sie prüfen, was sich ohne Urteil am Aufruf entscheiden lässt; im Skilltext steht davon nur noch ein Satz mit Regel-ID, Urteile bleiben Prosa. Ein Block meldet `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` mit Exit 2, eine Rückfrage ist Exit 0 mit `ask`. Eingaben mit `agent_id` (Subagenten) beendet jeder Modus sofort mit Exit 0. **Neue Hooks greifen erst nach dem Merge über den Symlink `~/.claude/skills`.**
+
+| Modus (Matcher) | `auto-feature` | `pr-review-loop` | `fix-findings` | `feature-file` |
+|---|---|---|---|---|
+| `bash` (`Bash`) | `NS-CODE` | `NS-NURLESEN` | `NS-PROBE`, `NS-PUSH`, `NS-BASIS`, `NS-MERGE` | `NS-ANSAGE` |
+| `agent` (`Agent\|Task`) | `NS-ROLLE` | `NS-ROLLE` | `NS-ROLLE` | – |
+| `edit` (`Edit\|Write\|MultiEdit\|NotebookEdit`) | `NS-CODE` | `NS-NURLESEN` | – | – |
+| `skill` (`Skill`) | Lauf-Marke | Lauf-Marke | Lauf-Marke | Lauf-Marke |
+| `once` (`"*"`, `once: true`) | Lauf-Marke | Lauf-Marke | Lauf-Marke | Lauf-Marke |
+
+| Regel-ID | Gesperrt (Rückfrage, wo genannt) | Ersatz |
+|---|---|---|
+| `NS-ROLLE` | Agent-Aufruf, dessen `description` nicht mit dem Präfix des Skills beginnt (`TF<n>` in `auto-feature`, `PR<n>` in `pr-review-loop`, `PR<n>` oder `audit` in `fix-findings`), dessen erstes Wort danach nicht in `ROLLEN` (`agent-stats.py`, einzige Quelle) steht oder dessen `model` nicht zum Agent-Typ passt | Beschreibung `<Präfix> <Rolle> …`, `model` setzen |
+| `NS-CODE` | `auto-feature`: Edit, Write, MultiEdit, NotebookEdit und Bash-Schreibziele (Umleitung, `tee`, `sed -i`) auf Code-Dateien nach Endung; Spec, Plan, Stand-Datei, Statistik, Markdown, JSON, YAML, Shell-Skripte und Temp-Wurzeln bleiben frei | Code schreibt ein Implementierer-Subagent |
+| `NS-NURLESEN` | `pr-review-loop`: Schreiben außer unter `~/.claude/agent-stats/`, in Temp-Wurzeln und im Memory-Ordner des Projekts; in echten Repos jeder git-Unterbefehl außerhalb der Positivliste; von `gh` alles außer lesenden Befehlen (`pr review` und `pr comment` fragen nach, `pr merge` ist gesperrt) | Befunde in der Review-Meldung nennen |
+| `NS-PROBE` | `fix-findings`: `git checkout -- <pfad>`, `restore`, `checkout -f`, `reset --hard\|--merge\|--keep`, `stash`, `clean -f`, solange uncommittete Änderungen betroffen sind | Probe von Hand zurücknehmen oder erst den Fix committen |
+| `NS-PUSH` | `fix-findings`: `git push` mit `-f`, `--force`, `--force-with-lease`, `--force-if-includes` oder `+`-Refspec | normal pushen |
+| `NS-BASIS` | `fix-findings`: `commit`, `merge`, `cherry-pick`, `revert`, `am` auf dem Default-Branch | auf den PR-Branch wechseln bzw. den Worktree des Audit-Wegs nutzen |
+| `NS-MERGE` | `fix-findings`: `gh pr merge` fragt immer nach | Rückfrage beantworten |
+| `NS-ANSAGE` | `feature-file`: `git commit`, `git push`, `gh pr create` im echten Repo fragen nach; Wegwerf-Repos frei | auf Ansage des Users |
+| `NS-MARKE` | Eine spätere Regel verlangt Startdaten (z. B. den Pfad des Feature-Files), die die Marke nicht trägt | den Startbefehl aus dem Skill ausführen |
+
+**Lauf-Marke.** Die Wächter wirken nur, solange für den Skill eine aktive Marke der Session liegt: `~/.claude/state/generalskills/marken/<session_id>/<skill>.json` (Ordner `0o700`, Felder `skill`, `sitzung`, `start`, `ende`, `quelle`, `daten`). Den **Startbefehl** führt jeder Skill als ersten Schritt aus (`auto-feature` mit dem Argumenttext als gequotetem Heredoc `NS_ARGUMENTE`, sonst `</dev/null`): `/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" start <skill> ${CLAUDE_SESSION_ID}`. Er setzt die Marke neu und beendet die Marken der anderen Workflow-Skills derselben Session. Den **Endbefehl** (`… marke.py ende <skill> ${CLAUDE_SESSION_ID}`) führt der Skill am Ende aus: `auto-feature` am harten Stopp, `pr-review-loop` vor der Abschlussmeldung (bei mehreren PRs nach der letzten), `fix-findings` nach einer Liste vom User mit der Abschlusstabelle, nach einer Liste aus einem Reviewer-Thread erst nach dem Merge, `feature-file` bei Freigabe und Abbruch. Start und Ende sind für jeden Wächter frei. Aktiv ist eine Marke bis zum Ende oder 48 Stunden nach der letzten Aktivität (mtime der Datei; jeder Wächter-Lauf frischt sie höchstens einmal je 60 s auf); der `once`-Hook legt als Rückfall eine **schwache Marke** an (`quelle: once`), wenn kein Startbefehl lief, etwa weil der Skill per Skill-Werkzeug geladen wurde. Sie wirkt nur, solange in der Session keine Startmarke eines anderen Workflow-Skills aktiv ist. Das Skill-Werkzeug mit `security-audit` beendet die Marke des laufenden Skills. Jede Meldung nennt den **Ausweg** für eine Session ohne Lauf (Skill nur gelesen oder Lauf beendet): den Endbefehl mit der `session_id` aus der Eingabe. Aufgeräumt werden Sitzungsordner nach 7 Tagen.
+
+**Fehlerverhalten** (`onFailure: continue`, die Entscheidung trifft der Hook): ohne aktive Marke fail-open; mit aktiver Marke sperrt `agent` bei jedem eigenen Fehler, `bash` nur bei einem Regelwort im Befehl (`git`, `gh`, `tee`, `sed`, Umleitungsoperator), `edit` nie; `once` und `skill` enden immer mit Exit 0. Eine unlesbare Marke ist ein Fehler, keine fehlende Marke.
+
+**Lesehinweis.** Jeder Verweis in den Skills auf das Statistikformat und auf Regeln aus `auto-feature` heißt: `~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden. Ein Skill-Aufruf von `auto-feature` setzte sonst eine schwache Marke, und `NS-CODE` sperrte das Schreiben von Code. Für die globale `CLAUDE.md` gilt derselbe Wortlaut.
+
+Grenzen, die Betreiber und Agenten kennen müssen:
+
+- `security-audit` setzt bis TF4 keine Marke. Ein getipptes `/security-audit` nach einem abgebrochenen `pr-review-loop` beendet dessen Marke nicht: Dessen Wächter blocken das Schreiben des Audits bis zum Endbefehl (Ausweg in der Meldung), 48 Stunden oder `/clear`.
+- Ein getipptes `/<skill>` löst kein PreToolUse aus. Den Wechsel zwischen den vier Skills leistet allein der Startbefehl des neuen Skills. Fehlt nach `feature-file` der Endbefehl **und** überspringt ein getipptes `/auto-feature` seinen Startbefehl, bleibt die Marke von `feature-file` aktiv, und `NS-ANSAGE` fragt bei Commit und Push nach (Ausweg in der Meldung).
+- Lädt eine Session `auto-feature` trotz Lesehinweis per Skill-Werkzeug, entsteht eine schwache Marke: wirksam, wenn kein anderer Lauf aktiv ist.
+- Nicht erkannt: Schreiben per `cp`, `mv`, `python -c` und Skripten, git-Aliasse.
+- Eine Argumentzeile, die genau `NS_ARGUMENTE` lautet, beendet den Heredoc des Startbefehls vorzeitig.
+- Der erste Werkzeugaufruf nach einem Skill-Aufruf kann laufen, bevor `once` die Marke angelegt hat (Hooks laufen parallel); im Normalfall ist er der Startbefehl.
+- Nach `/clear`, `/resume` oder einem Neustart der App sind die Skill-Hooks fort; die Marke bleibt liegen und wirkt bis zum nächsten Skill-Aufruf nicht.
+- Ob `ask` unter `bypassPermissions` und `acceptEdits` erhalten bleibt, ist nicht abschließend belegt.
+- Verdacht, vor TF2 vorhanden: Claude Code ersetzt `$N` im Skill-Rumpf; dann wären `$1`/`$3` in den awk-Befehlen von `auto-feature` im gerenderten Text verändert (die Tests lesen die Dateien, nicht den gerenderten Text).
+
+Ein falsch geschriebener Hook-Eintrag im Frontmatter (Modus, Skillname im Befehl, `onFailure`, `once`) lässt die CLI den Skill ohne Hooks laden oder einen Wächter still ausfallen: `test_hookpfade.py` vergleicht den ganzen `hooks:`-Block jedes Skills mit der Soll-Tabelle oben. Tests: `/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'` (wie oben).
+
 ## Laufzeitannahmen
 
 Die Skills sind nicht als generisches NPM-Paket aufgebaut, sondern als
@@ -500,4 +546,4 @@ insbesondere Pfade und Ausgabehandling anpassen.
 - `SKILL.md` ist jeweils die kanonische Quelle fuer Trigger und Workflow.
 - Support-Dateien in `references/` und Scripts muessen zur `SKILL.md` passen.
 - **Keine Retro-Regeln.** Die Retro, die aus Review-Befunden Fehlerklassen-Kandidaten für neue Prüfpunkte ableitete, ist seit 2026-11-12 abgeschaltet. Ihr Material waren Fehler, die Reviews und Härtung schon gefangen hatten. Mehr Regeln in den Skills kosten in jedem Lauf Aufmerksamkeit und Tokens, ohne nachweisbar zu helfen. Gelernt wird nur noch aus Ausreißern, also Produktionsbugs und Kundenrückmeldungen, die auf einen Fehler zurückgehen. Daraus folgt bevorzugt eine deterministische Prüfung im betroffenen Repo (Regressionstest, Lint-Regel, CI-Schritt), keine neue Prosa-Regel im Skill. Die bisherigen Kandidaten liegen als Archiv in `~/.claude/fehlerklassen/kandidaten.md`.
-- **Prüfung vor Prosa.** Neue Regeln, die sich ohne Urteil am Werkzeugaufruf, am Repo-Zustand oder an einer Datei entscheiden lassen, entstehen zuerst als Prüfung (Hook oder Skript), Prosa nur für Urteile. Eine neue Regel-ID braucht einen Test in `auto-feature/hooks/`. Bei einer neuen Regel-ID oder einer Änderung der git-Liste sind alle Stellen mitzuziehen: die vier `agents/*.md`, `auto-feature/SKILL.md` (beide Briefings, Spec-/Plan-Review und Task-Review), `pr-review-loop/SKILL.md` Punkt 4 und die Tabelle im README.
+- **Prüfung vor Prosa.** Neue Regeln, die sich ohne Urteil am Werkzeugaufruf, am Repo-Zustand oder an einer Datei entscheiden lassen, entstehen zuerst als Prüfung (Hook oder Skript), Prosa nur für Urteile. Eine neue Regel-ID braucht einen Test in `auto-feature/hooks/`. Bei einer neuen Regel-ID oder einer Änderung der git-Liste sind alle Stellen mitzuziehen: die vier `agents/*.md`, `auto-feature/SKILL.md` (beide Briefings, Spec-/Plan-Review und Task-Review), `pr-review-loop/SKILL.md` Punkt 4 und die Tabelle im README. Für eine neue Regel der Skill-Hooks zusätzlich der Satz mit Regel-ID im Skilltext und die Tabellen im Abschnitt „Skill-Hooks der Workflow-Skills“.
