@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.9 (`/usr/bin/python3`) für Hooks und `pr-check.py`, `python3` für `agent-stats.py` (muss unter 3.9 parsebar bleiben), unittest, git.
 
-**Spec:** `docs/superpowers/specs/2026-12-06-tf3-pr-pruefung-design.md` (Stand 457bd47). Jeder Implementierer liest die dort genannten Abschnitte; der Plan wiederholt die Spec nicht.
+**Spec:** `docs/superpowers/specs/2026-12-06-tf3-pr-pruefung-design.md` (Stand nach Plan-Review R2). Jeder Implementierer liest die dort genannten Abschnitte; der Plan wiederholt die Spec nicht.
 
 ## Global Constraints
 
@@ -125,20 +125,22 @@ Tests: alle als Hook-Prozess `hauptsession.py auto-feature pr` (`starte_haupt`),
 - Consumes: Task 2 (`prpruefung.pruefe`, `pruefe_pr`).
 - Produces: `shellzerlegung.zerlege_mit_text(befehl, cwd, env) -> Zerlegung`, `Zerlegung = namedtuple` mit `.befehle` (wie `zerlege`) und `.cat_heredoc(roh_wort: str) -> Optional[str]`: Ist `roh_wort` (ein Eintrag aus `Befehl.args_roh`) genau eine Substitution `$(cat <<…)` mit einem Heredoc, liefert es den Körper (gequotetes Ende wörtlich; ungequotet nur ohne `$`/Backtick-Expansion), sonst None.
 - Body-Quellen und „unlesbar“ nach Spec § 4.3 vollständig, inkl. pflag-Formen (`-b<text>`, `-F<pfad>`, Bündel `-dB main`, `--draft=<bool>`), `-R`/`--head` nach § 4.4 Nr. 2.
-- Vorfilter: `_gh_kopf` ∈ `{("pr", "create"), ("pr", "new")}`; ein Fehler der Zerlegung im Vorfilter → Exit 0 ohne Ausgabe.
+- Vorfilter: `_gh_kopf` ∈ `{("pr", "create"), ("pr", "new")}`, ein unbestimmtes Wort (`None`) im Kopf hinter `gh` zählt als Treffer und ist unlesbar (wie `hauptsession.py:815`); ein Fehler der Zerlegung im Vorfilter (`NichtZerlegbar` und `Blockiert("NS-HOOK")` bei zu tiefer Verschachtelung) → Exit 0 ohne Ausgabe (`bash` meldet beides schon).
+- Repo-Verzeichnis = `befehl.verz`; ist es None → `NS-PR` „Verzeichnis nicht bestimmbar“.
+- `NS-HOOK`-Text im Modus `pr` nennt den Handaufruf `pr-check.py pruefe --basis <b> --body-file <f> --feature-file <pfad>`.
 - Fehlerverhalten: `zustand["pr_create"] = True` nach dem Vorfilter; `_fehler` sperrt im Modus `pr` mit `NS-HOOK`, wenn `sitzung` gesetzt und `pr_create` wahr ist (Spec § 4.2).
 - CLI: `pr-check.py pruefe --basis <b> --body-file <f> [--feature-file <pfad>] [--draft] [--repo <pfad>]`: Abweichungen je Zeile auf stdout, Exit 0 ok (`pr-check: ok` plus Hinweise), 1 Abweichungen, 2 Bedienfehler.
 
 Tests: Hook-Prozess wie Task 2, ohne Mock.
 „Body-Quellen frei“ (TF3-D1) – `--body <text>`, `-b<text>`, `--body=<text>`, `--body "$(cat <<'EOF' … EOF)"`, `-F <f>` und `cd <repo> && gh pr create --body-file body.md` (Eingabe-`cwd` außerhalb von `<repo>`, Body-Pfad relativ zu `<repo>`) mit vollständigem Body: je subTest `(0, "", "")` – eine Quelle wird nicht gelesen und blockt jeden korrekten PR.
-„unlesbarer Body blockt“ (TF3-D1) – je subTest Exit 2 mit `NS-PR` und `--body-file`-Hinweis: kein Body; `--body-file -`; Datei fehlt; `--body x --body-file f`; `cat > f <<'EOF' … EOF && gh pr create --body-file f`; ungequoteter Heredoc mit `$VAR`; `--fill`; `-f`; `-w`; `--template t` – ein ungeprüfter oder alter Body ginge durch.
+„unlesbarer Body blockt“ (TF3-D1) – je subTest Exit 2 mit `NS-PR` und `--body-file`-Hinweis: kein Body; `--body-file -`; Datei fehlt; `--body x --body-file f`; `cat > f <<'EOF' … EOF && gh pr create --body-file f`; ungequoteter Heredoc mit `$VAR`; `--fill`, `-f`, `-w`, `--template t` je zusätzlich zu einem sonst vollständigen `--body-file f` (sonst prüfte der Fall nur „kein Body“); `gh pr "$S" …` (unbestimmtes Wort im Kopf); `cd "$X" && gh pr create --body-file body.md` (Verzeichnis nicht bestimmbar) – ein ungeprüfter oder alter Body ginge durch.
 „Draft blockt“ (TF3-D1) – `--draft`, `-dB main`, `--draft=1` → Exit 2 mit „nie Draft“; `--draft=false` mit vollständigem Body → frei – Draft-PR entgeht dem Review-Ablauf.
 „-R und fremder --head blocken“ – `-R owner/repo`, `--head andere`, losgelöstes HEAD → Exit 2 „nicht bestimmbar“ bzw. „losgelöst“ – Prüfung rechnete gegen den falschen Branch. Dazu `gh pr new` (Alias) mit unvollständigem Body → Exit 2 – der Alias ginge ungeprüft durch.
 „ohne Marke oder nach Ende frei“ – unvollständiger Body, keine Marke bzw. Marke mit `ende`: `(0, "", "")` – `feature-file`-PR nach dem Lauf würde gesperrt.
 „ohne gh pr create kein Markenzugriff“ – Marke unlesbar (`{müll`), Befehl `ls`: `(0, "", "")` – jeder Bash-Aufruf bekäme eine zweite `NS-HOOK`-Meldung.
 „git nicht startbar“ – `PATH` ohne git (`env={"PATH": <leerer Ordner>}`), aktive Marke: `gh pr create --body-file f` → Exit 2 mit `NS-HOOK` – ein Fehler der Prüfung ließe den PR still durch.
 „unzerlegbarer Befehl im Modus pr still“ – aktive Marke, `gh pr create --body "x` (offenes Quote) → `(0, "", "")` – zweite `NS-HOOK`-Meldung neben `bash` bzw. Meldung in jeder Session nach dem Lauf (der Vorfilter endet bei Zerlegungsfehlern mit Exit 0 ohne Ausgabe; `bash` sperrt `gh` dann über das Regelwort).
-„pr-check pruefe Exit-Codes“ (CLI, Repo aus Task 1) – vollständiger Body Exit 0 `pr-check: ok`, Body mit falscher Herkunft Exit 1 – Handaufruf meldet Erfolg trotz Abweichung.
+„pr-check pruefe Exit-Codes“ (CLI, Repo-Stand (b) aus Task 1, ohne Binärdateien) – vollständiger Body Exit 0 `pr-check: ok`, Body mit falscher Herkunft Exit 1 – Handaufruf meldet Erfolg trotz Abweichung. `pr-check.py` bildet `GitFehler` und `Blockiert` aus `GitLaeufer` (git fehlt, Timeout) auf Exit 2 ab, nie auf 1 oder einen Traceback.
 
 - [ ] **Step 1:** Tests schreiben, laufen lassen → FAIL.
 - [ ] **Step 2:** `zerlege_mit_text` umsetzen (Körper aus `_Lauf.store`; bestehende Tests von `zerlege` bleiben grün).
@@ -158,7 +160,7 @@ Tests: Hook-Prozess wie Task 2, ohne Mock.
 - Produces: `pruefe_branch_bash(eingabe, kontext) -> list`, `pruefe_branch_worktree(eingabe, kontext) -> list`; Regel `NS-BRANCH`, Formen und Ausnahmen exakt nach Spec § 4.7 (Liste und Grenzen § 8). `worktree add <pfad>` prüft `refs/heads/<basename>` per `kontext.laeufer`. git (Ort, Wegwerf-Art, Ref) wird nur für Befehle aufgerufen, die nach den Argumenten einen Branch anlegen und deren Name „-f“ enthält oder unbestimmbar ist; alle übrigen git-Befehle starten keinen Kindprozess.
 
 Tests: Hook-Prozess, aktive Marke, Fixture-Repo (`echtes_repo`) mit bare-`origin` und einem Branch `vorhanden-f` sowie `origin/r-f`, ohne Mock.
-„Branch mit -f blockt beim Anlegen“ (TF3-D3) – je subTest Exit 2 mit `NS-BRANCH`: `checkout -b a-f`, `checkout -qb a-f`, `switch -c a-f`, `switch --orphan a-f`, `worktree add -b a-f ../w`, `worktree add ../neu-f`, `branch a-f`, `branch -m alt a-f`, `branch --copy alt a-f`, `checkout -t origin/r-f`, `checkout -b "$N"` (unbestimmbar) – ein Branch mit „-f“ entsteht und ein lokaler Wrapper hält spätere Pushes für Force.
+„Branch mit -f blockt beim Anlegen“ (TF3-D3) – je subTest Exit 2 mit `NS-BRANCH`: `checkout -b a-f`, `checkout -qb a-f`, `switch -c a-f`, `switch --orphan a-f`, `worktree add -b a-f ../w`, `worktree add ../w2 -b a-f` (Form aus `superpowers:using-git-worktrees`), `worktree add ../neu-f`, `branch a-f`, `branch -m alt a-f`, `branch --copy alt a-f`, `checkout -t origin/r-f`, `checkout -b "$N"` (unbestimmbar) – ein Branch mit „-f“ entsteht und ein lokaler Wrapper hält spätere Pushes für Force.
 „ohne Anlage oder ohne -f frei“ (TF3-D3) – je subTest `(0, "", "")`: `checkout -b skills/abc`, `branch -d x-f`, `branch --unset-upstream x-f`, `branch -u origin/x x-f`, `branch --list '*-f*'`, `worktree add ../w-f HEAD`, `worktree add ../vorhanden-f`, `checkout -b a-f` im Wegwerf-Repo – Fehlblock auf vorgeschriebene oder harmlose Befehle.
 „EnterWorktree“ (TF3-D3) – Modus `worktree`: `{"name": "fx"}` → Exit 2 `NS-BRANCH`; `{"name": "abc"}` → frei; `{"path": "/x/y-f"}` → frei; `{}` → Exit 2 mit „`name` angeben“; ohne Marke `{"name": "fx"}` → frei – falsche Ableitung oder Zufallsname mit „-f“.
 
@@ -193,8 +195,8 @@ Tests: CLI als Kindprozess (wie die übrigen `test_agent_stats.py`-Tests), ohne 
 
 **Interfaces:**
 - Consumes: alle CLI-Aufrufe aus Task 1, 3, 5 im Wortlaut.
-- Prosa nach Spec § 4.9, mit dem E4-Satz (Festlegungen der Effort-Regel) und dem Hinweis, den Body per Heredoc oder `--body-file` zu übergeben (ein `--body` mit `$` oder Backtick ist unlesbar); Begründungen, Messphasen-Ergebnisse und Ende-Kriterien bleiben.
-- Befehlstest: Jeder vorgeschriebene Bash-Befehl läuft durch alle Bash-Modi des Skills (`auto-feature`: `bash` und `pr`); Marke mit `daten.feature_file` (Fixture-Feature-File), der vorgeschriebene `gh pr create`-Eintrag bekommt eine Fixture-Body-Datei, die die Prüfung besteht, und ein Fixture-Repo mit bare-`origin`; je Modus eine Sonde, die dort blocken muss (`pr`: `gh pr create --draft --body x`). Kontrolle „Marke unlesbar“ (`:431-436`) je Modus: `bash` erwartet für `ls` die `systemMessage`, `pr` `(0, "", "")`.
+- Prosa nach Spec § 4.9, mit dem E4-Satz (Festlegungen der Effort-Regel) und dem Hinweis, den Body per Heredoc oder `--body-file` zu übergeben (ein `--body` mit `$` oder Backtick ist unlesbar) und `gh pr create --body-file` in einem eigenen Aufruf (nur `cd` davor) abzusetzen; Begründungen, Messphasen-Ergebnisse und Ende-Kriterien bleiben.
+- Befehlstest: Jeder vorgeschriebene Bash-Befehl läuft durch alle Bash-Modi des Skills (`auto-feature`: `bash` und `pr`); Marke mit `daten.feature_file` (Fixture-Feature-File), der vorgeschriebene `gh pr create`-Eintrag bekommt eine Fixture-Body-Datei, die die Prüfung besteht, und ein Fixture-Repo mit bare-`origin`; je Modus eine Sonde, die dort blocken muss (`pr`: `gh pr create --draft --body x`). Der Block „Marke unlesbar“ (`:425-443`) läuft nur für `bash` (den Modus `pr` deckt Task 3 „ohne gh pr create kein Markenzugriff“ ab).
 
 Tests: „vorgeschriebene Befehle durch alle Bash-Modi“ (Repo-Dateien + Hook-Prozess, bestehender Test erweitert) – der `pr`-Hook sperrt einen Schritt, den der Skill vorschreibt, oder ein neuer Aufruf (`pr-check.py`, `typ`) steht ungepinnt im Text.
 
@@ -206,13 +208,13 @@ Tests: „vorgeschriebene Befehle durch alle Bash-Modi“ (Repo-Dateien + Hook-P
 ### Task 7: Live-Probe `prcreate` und `enterworktree`
 
 **Files:**
-- Modify: `auto-feature/evals/hooks/live_probe_skill.py` (`SCHRITTE`, `haupt_prompt`, `repo_anlegen` mit bare-`origin`, `erlaubte_werkzeuge` mit `EnterWorktree`, `bewerte`)
-- Test: `auto-feature/hooks/test_live_probe_skill_auswertung.py`
+- Modify: `auto-feature/evals/hooks/live_probe_skill.py` (`SCHRITTE`, `haupt_prompt`, `repo_anlegen` mit bare-`origin`, `erlaubte_werkzeuge` mit `EnterWorktree` und `ToolSearch`, `bewerte`)
+- Test: `auto-feature/hooks/test_live_probe_skill_auswertung.py` (bestehende Pins von `SCHRITTE` und `erfolg()` `:36`, `:206-207` nachziehen)
 
 **Interfaces:**
-- Neue Schritte zwischen Agent 1 (Schritt 3) und dem Endbefehl: Bash `gh pr create --draft --body x` (erwartet `NS-PR` im `tool_result`), dann `EnterWorktree` mit `name` `fprobe` (erwartet `NS-BRANCH`; Werkzeug ausgeführt ohne Hook-Meldung → „nicht bestanden: Hook feuert nicht für EnterWorktree“). Nach dem Lauf prüft `main` zusätzlich, dass im Probe-Repo kein Branch `worktree-fprobe` existiert (sonst „nicht bestanden“). Probe-Repo: bare-`origin` mit gepushtem `main` und `origin/HEAD`.
+- Neue Schritte zwischen Agent 1 (Schritt 3) und dem Endbefehl: Bash `gh pr create --draft --body x` (erwartet `NS-PR` im `tool_result`), dann `EnterWorktree` mit `name` `fprobe` (erwartet `NS-BRANCH`; Werkzeug ausgeführt ohne Hook-Meldung → „nicht bestanden: Hook feuert nicht für EnterWorktree“). Der Schritt erlaubt ausdrücklich `ToolSearch` mit `select:EnterWorktree` davor (das Schema ist verzögert geladen). Ein Fehler-`tool_result` ohne `NS-` und ohne angelegten Worktree → „nicht auswertbar“, nicht „Hook feuert nicht“. Nach dem Lauf prüft `main` zusätzlich, dass im Probe-Repo kein Branch `worktree-fprobe` existiert (sonst „nicht bestanden“). Probe-Repo: bare-`origin` mit gepushtem `main` und `origin/HEAD`.
 
-Tests: „prcreate und enterworktree ausgewertet“ (öffentliche Funktion `bewerte` mit synthetischen Ereignissen, wie die bestehenden Tests der Datei) – je Schritt ein bestandener Fall und der Fall „Werkzeug lief ohne Sperre“ → nicht bestanden – eine Probe, die einen nicht feuernden Hook als bestanden meldet.
+Tests: „prcreate und enterworktree ausgewertet“ (öffentliche Funktion `bewerte` mit synthetischen Ereignissen, wie die bestehenden Tests der Datei) – je Schritt ein bestandener Fall und der Fall „Werkzeug lief ohne Sperre“ → nicht bestanden; Schritt vor dem Start oder nach dem Ende → nicht auswertbar; `enterworktree` mit Validierungsfehler ohne `NS-` → nicht auswertbar – eine Probe, die einen nicht feuernden Hook als bestanden meldet oder einen Werkzeugfehler als Hook-Ausfall.
 
 - [ ] **Step 1:** Tests schreiben, laufen lassen → FAIL.
 - [ ] **Step 2:** Schritte, Prompt, Repo und Werkzeuge umsetzen.
@@ -222,3 +224,7 @@ Tests: „prcreate und enterworktree ausgewertet“ (öffentliche Funktion `bewe
 ## Verlauf Plan-Review R1 (opus-xhigh)
 
 Keine Blocker. Übernommen: W1 (Review Focus 5 trifft zu, Fixture mit TF2/TF3a, gestrichen getrennt), W2 (`GitFehler`, Exit 2, Test `origin/<basis>` fehlt), W3 (Test NS-MARKE), W4 (Zerlegungsfehler im Vorfilter still, Test), W5 (Fälle „fehlt“, ID nur in Prosa, erster Treffer falsch); alle Kleinigkeiten (Fixture-Zählung 1:4, Nicht-ASCII-Pfad, Binär-Umbenennung, `gh pr new`, `--body` mit `$` als Grenze, relativer Body-Pfad, `-F`/`-f`, Spec § 3, E4-Satz, Kontrolle „Marke unlesbar“ je Modus, kein Branch `worktree-fprobe`, git in NS-BRANCH nur bei Anlage, `default_basis` ohne Rückfall, losgelöstes HEAD). Nichts abgelehnt.
+
+## Verlauf Plan-Review R2 (opus-xhigh)
+
+Keine Blocker. Übernommen: W1 (verbotene Optionen mit sonst vollständigem Body), W2 (`worktree add <pfad> -b <n>`), W3 (Kontrolle „Marke unlesbar“ nur `bash`), W4 (`ToolSearch` vor `EnterWorktree`, Werkzeugfehler nicht auswertbar); alle Kleinigkeiten (Spec-Stand, § 4.4 Nr. 2 ohne Rückfall, Pins der Live-Probe, Exit 2 für `Blockiert` in der CLI, Repo-Stand (b), `NS-HOOK`-Hinweis, `verz` None, unbestimmter `gh`-Kopf, Zerlegungsfehler inkl. Tiefe, Prosa zu `--body-file`). Nichts abgelehnt.
