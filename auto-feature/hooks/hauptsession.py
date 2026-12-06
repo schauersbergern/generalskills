@@ -1,6 +1,7 @@
 """Einstieg der Skill-Hooks der Hauptsession (TF2 Spec § 4.3): `hauptsession.py <skill> <modus>`, Hook-JSON auf stdin.
 
-Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` (und `security-audit` ab TF4). Modi: `bash`,
+Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` und `security-audit` (TF4: Modi `audit-*`, Regeln in
+`auditregeln.py`, erst nach dem Fund der aktiven Marke importiert). Modi: `bash`,
 `agent`, `edit` (Prüfer des Skills), `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0
 ohne Ausgabe trifft keine Entscheidung, Exit 0 + `{"systemMessage": "NS-HOOK: …"}` ist ein Fehler ohne Sperre.
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
@@ -39,15 +40,17 @@ Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree")
+AUDIT_MODI = ("audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")   # nur `security-audit` (TF4)
+MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree") + AUDIT_MODI
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
     "auto-feature": ("bash", "agent", "edit", "pr", "worktree"),
     "pr-review-loop": ("bash", "agent", "edit"),
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
+    "security-audit": AUDIT_MODI,
 }
-FAIL_CLOSED = ("agent",)        # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
+FAIL_CLOSED = ("agent",) + AUDIT_MODI   # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
 # Ein Befehl ohne eines dieser Wörter (`git`, `gh`, `tee`, `sed`, ein Umleitungsoperator) berührt keine Regel eines Skills.
 REGELWORT_BASH = re.compile(r"\b(?:git|gh|tee|sed)\b|>", re.I)
 MARKE_PFAD = ".claude/skills/auto-feature/hooks/marke.py"
@@ -70,6 +73,34 @@ def ist_start_oder_ende(befehl: str) -> bool:
 
 def _kein_pruefer(eingabe: dict, kontext: Kontext) -> list:
     return []
+
+
+# ---- Audit-Modi von `security-audit` (TF4 Spec § 4.3): die Regeln stehen in `auditregeln.py` --------------------------
+
+AUDIT_ABBRUCH = "Audit abgebrochen? Nur auf Anweisung des Users: Endbefehl aus Schritt 8 von `security-audit`."
+
+
+def pruefe_audit(eingabe: dict, kontext: Kontext) -> list:
+    """Prüfer der Modi `audit-*`. `auditregeln` wird erst hier importiert (nach dem Fund der aktiven Marke): ein Importfehler
+    sperrt dann über das fail-closed `NS-HOOK` nur den Audit, nicht jede Session (`onFailure: continue`, Spec § 4.4)."""
+    import auditregeln
+    name = eingabe.get("tool_name")
+    werkzeug = eingabe.get("tool_input", {})
+    modus = kontext.modus
+    if modus in ("audit-lesen", "audit-schreiben"):
+        marke.verlange_daten(eingabe, "security-audit", "skill_ordner")      # schwache Marke: `NS-MARKE` mit Startbefehl
+    daten = kontext.marke.get("daten") or {}
+    if modus == "audit-lesen":
+        treffer = auditregeln.pruefe_lesen(eingabe, daten)
+    elif modus == "audit-schreiben":
+        treffer = auditregeln.pruefe_schreiben(werkzeug.get("file_path") or werkzeug.get("notebook_path"), daten, eingabe)
+    elif modus == "audit-agent":
+        treffer = auditregeln.pruefe_agent(werkzeug)
+    elif modus == "audit-netz":
+        treffer = auditregeln.pruefe_netz(name)
+    else:
+        treffer = auditregeln.pruefe_werkzeug(name, werkzeug, "haupt")
+    return [Ergebnis("block", *treffer)] if treffer else []
 
 
 # ---- NS-ROLLE: Agent-Aufrufe (Spec § 4.5) ----------------------------------------------------------------------
@@ -1273,10 +1304,15 @@ PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
 PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 PRUEFER[("fix-findings", "bash")] = pruefe_fixer_bash
 PRUEFER[("feature-file", "bash")] = pruefe_ansage_bash
+for _modus in AUDIT_MODI:
+    PRUEFER[("security-audit", _modus)] = pruefe_audit
 
 
 def ausweg(skill: str, sitzung: str) -> str:
-    """Ende jeder Meldung: der Weg heraus, wenn gar kein Lauf läuft (Skill nur gelesen, Lauf beendet)."""
+    """Ende jeder Meldung: der Weg heraus, wenn gar kein Lauf läuft (Skill nur gelesen, Lauf beendet). Bei `security-audit` statt
+    des Endbefehls die Abbruch-Zeile: er nennte einer gesteuerten Hauptsession den Weg aus dem Audit (Spec § 4.3)."""
+    if skill == "security-audit":
+        return AUDIT_ABBRUCH
     return (f"Läuft kein {skill}-Lauf (Skill nur gelesen oder Lauf beendet): "
             f"`{marke.endbefehl(skill, sitzung)}`.")
 
@@ -1314,7 +1350,8 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
         return 0
-    befehl = eingabe.get("tool_input", {}).get("command") if modus in ("bash", "pr") else None
+    befehl = eingabe.get("tool_input", {}).get("command") if (
+        modus in ("bash", "pr") or (modus == "audit-werkzeug" and eingabe.get("tool_name") == "Bash")) else None
     if isinstance(befehl, str):
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0

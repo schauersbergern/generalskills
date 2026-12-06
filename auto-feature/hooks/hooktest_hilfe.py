@@ -111,11 +111,11 @@ def tmp_von(home):
     return tmp
 
 
-def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None):
+def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None, skript=HAUPTSESSION):
     """Startet `hauptsession.py <skill> <modus>` mit festem `home`; liefert (Exit-Code, stdout, stderr).
 
-    `eingabe`, `env` und `cwd` wie bei `starte`."""
-    return _lauf(HAUPTSESSION, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
+    `eingabe`, `env` und `cwd` wie bei `starte`; `skript`: eine Kopie des Hooks (z. B. mit kaputtem Modul) statt des echten."""
+    return _lauf(skript, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
 
 
 def starte_marke(*argumente, home, stdin="", cwd=None, env=None):

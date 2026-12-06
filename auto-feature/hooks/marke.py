@@ -210,7 +210,7 @@ def _beende_datei(skill: str, sitzung: str, nur_schwache: bool = False) -> bool:
 
 def _audit_startdaten(argumente: str, cwd: str) -> dict:
     """Startdaten von `security-audit`: erste Zeile = Skill-Ordner (realpath; muss `SKILL.md` und `scripts/poc.py` enthalten,
-    sonst `Abgelehnt`), der Rest = Argumente des Aufrufs; `dynamisch`, wenn eines ihrer Wörter genau so heißt."""
+    sonst `Abgelehnt`), die zweite Zeile = Argumente des Aufrufs; `dynamisch`, wenn eines ihrer Wörter genau so heißt (weitere Zeilen zählen nicht)."""
     erste, _trenner, rest = argumente.partition("\n")
     erste = erste.strip()
     if not erste:
@@ -219,10 +219,11 @@ def _audit_startdaten(argumente: str, cwd: str) -> dict:
     for datei in ("SKILL.md", os.path.join("scripts", "poc.py")):
         if not os.path.isfile(os.path.join(ordner, datei)):
             raise Abgelehnt(f"Skill-Ordner {ordner} ist kein Ordner von security-audit ({datei} fehlt).")
+    argumente_zeile = rest.partition("\n")[0]              # `dynamisch` gilt nur aus der zweiten Zeile (Spec § 4.1)
     try:
-        woerter = shlex.split(rest)
+        woerter = shlex.split(argumente_zeile)
     except ValueError:
-        woerter = rest.split()
+        woerter = argumente_zeile.split()
     return {"skill_ordner": ordner, "dynamisch": "dynamisch" in woerter, "ausgabe": None, "arbeitskopie": None}
 
 

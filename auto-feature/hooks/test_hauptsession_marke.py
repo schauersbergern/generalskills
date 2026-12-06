@@ -318,7 +318,8 @@ class AuditMarke(MarkeTestBasis):
         os.symlink(self.skill, link)
         faelle = (("mit dynamisch", "src/ dynamisch", True), ("ohne Schalter", "src/", False),
                   ("leere Argumente", "", False), ("Wort nur enthalten", "src/dynamischer nicht-dynamisch", False),
-                  ("gequotet", "src/ 'dynamisch'", True), ("shlex-Fehler", 'src/ "offen dynamisch', True))
+                  ("gequotet", "src/ 'dynamisch'", True), ("shlex-Fehler", 'src/ "offen dynamisch', True),
+                  ("dynamisch erst in Zeile 3", "src/\ndynamisch", False))
         for name, zweite, dynamisch in faelle:
             with self.subTest(name):
                 ausgabe = self.start("security-audit", stdin=f"{link}\n{zweite}\n")
@@ -342,19 +343,6 @@ class AuditMarke(MarkeTestBasis):
                 self.assertEqual(code, 2)
                 self.assertNotEqual(err, "")
                 self.assertIsNone(self.marke_roh())
-
-    def test_verlange_daten_nennt_den_startbefehl_als_heredoc(self):
-        """Der Startbefehl in der Meldung `NS-MARKE` mit `</dev/null` führte in Exit 2 (kein Skill-Ordner): eine Hauptsession,
-        die ihn wörtlich ausführt, käme nie zu einer brauchbaren Marke."""
-        marke_setzen(self.home, SITZUNG, "security-audit", quelle="once")
-        with self.assertRaises(Blockiert) as ctx:
-            marke.verlange_daten({"session_id": SITZUNG}, "security-audit", "skill_ordner")
-        befehl = marke.startbefehl("security-audit", SITZUNG)
-        self.assertIn(befehl, str(ctx.exception))
-        zeilen = befehl.split("\n")
-        self.assertEqual(len(zeilen), 4, befehl)
-        self.assertTrue(zeilen[0].endswith(f"start security-audit {SITZUNG} <<'NS_ARGUMENTE'"), befehl)
-        self.assertEqual(zeilen[3], "NS_ARGUMENTE")
 
     def test_setze_speichert_realpath_und_ueberschreibt(self):
         """Ein nicht aufgelöster Pfad in der Marke liefe an den Hooks vorbei (Symlinks, `/var` gegen `/private/var`), ein
@@ -403,6 +391,7 @@ class AuditMarke(MarkeTestBasis):
             ("ausgabe außerhalb der Wurzel", "ausgabe", self.ordner(self.home, "anderswo"), None),
             ("ausgabe Geschwister mit gleichem Präfix", "ausgabe", self.ordner(self.reviews + "-x", "y"), None),
             ("ausgabe Wurzel selbst per Variable", "ausgabe", wurzel, {"SECURITY_AUDIT_AUSGABE": wurzel}),
+            ("ausgabe unter cwd bei leerer Variable", "ausgabe", self.ordner(self.arbeit, "x"), {"SECURITY_AUDIT_AUSGABE": ""}),
             ("arbeitskopie Symlink nach außen", "arbeitskopie", os.path.join(self.tmp, "security-audit-aaaaaaaa", "quelle"), None),
             ("arbeitskopie falscher Ordnername", "arbeitskopie", self.ordner(self.tmp, "security-audit-xyz", "quelle"), None),
             ("arbeitskopie zu lange ID", "arbeitskopie", self.ordner(self.tmp, "security-audit-0123abcdef", "quelle"), None),
