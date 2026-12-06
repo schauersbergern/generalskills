@@ -50,7 +50,7 @@ WRAPPER = {
 # Bash-eigene Variablen: gelten immer als gesetzt (Spec § 10).
 BASH_EIGENE = frozenset({"RANDOM", "PPID", "UID", "EUID", "OLDPWD", "PWD", "HOSTNAME", "SECONDS", "LINENO", "BASHPID",
                          "SHLVL", "HOME", "USER"})
-KURZ_X = re.compile(r"^-[A-Za-z]*x")             # `declare -x`, `-gx`, `-xr`: exportiert wie `export`
+KURZ_X = re.compile(r"^-[A-Za-z]*x")             # `declare/typeset/local -x`, `-gx`, `-xr`: exportiert wie `export`
 DEKLARIERER = {"export", "local", "declare", "typeset", "readonly"}
 BEZEICHNER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 MKTEMP_PRAEFIX = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]*")
@@ -712,7 +712,7 @@ class _Lauf:
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert)))
 
-        if name == "export" or (name in ("declare", "typeset") and any(KURZ_X.match(a) for a in args_roh)):
+        if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_roh:
                 m = ZUWEISUNG.match(a)
                 if m:

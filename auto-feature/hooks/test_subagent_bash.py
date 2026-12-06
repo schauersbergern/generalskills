@@ -439,10 +439,14 @@ class NsGitWegwerf(NsGitBasis):
     def test_wegwerf_frei(self):
         # cwd ist das echte Repo: Nur `-C` bzw. der mktemp-Ort macht die Befehle frei. Die Temp-Wurzel `/var/folders`
         # gilt unabhängig vom `TMPDIR` des Hooks (hier ein nicht existierender Ordner).
+        # Das angelegte `mktemp`-Verzeichnis existiert, ist aber noch kein Repo („kein“ → frei, nicht „unbestimmt“).
+        plain = os.path.join(self.basis, "plain")
+        os.makedirs(plain)
         for befehl in (
                 f"git -C {self.wegwerf} stash",
                 'd=$(mktemp -d) && cd "$d" || exit 1; git init -q && git stash',
-                'export d=$(mktemp -d -q -t pre) && cd "$d" && git stash'):
+                'export d=$(mktemp -d -q -t pre) && cd "$d" && git stash',
+                f"cd {plain} && git init -q && git stash"):
             with self.subTest(befehl=befehl):
                 self.frei(befehl, self.echt, env={"TMPDIR": "/zz/nichtda"})
 
