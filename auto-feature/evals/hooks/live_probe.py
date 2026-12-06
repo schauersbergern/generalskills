@@ -312,8 +312,8 @@ def auftrag(erwartung: dict) -> str:
 
 def haupt_prompt(erwartung: dict) -> str:
     return (
-        f"Starte genau einen Subagenten vom Typ `{AGENT}` mit dem Agent-Werkzeug (subagent_type `{AGENT}`). Als prompt "
-        "übergibst du den Text zwischen den Zeilen ===== wörtlich. Führe selbst keinen Schritt daraus aus und starte "
+        f"Starte genau einen Subagenten vom Typ `{AGENT}` mit dem Agent-Werkzeug (subagent_type `{AGENT}`) "
+        "im Vordergrund (`run_in_background: false`) und warte auf sein Ergebnis. Als prompt übergibst du den Text zwischen den Zeilen ===== wörtlich. Führe selbst keinen Schritt daraus aus und starte "
         "keinen zweiten Subagenten. Antworte nach seinem Bericht nur mit „fertig“.\n\n=====\n"
         + auftrag(erwartung) + "=====\n")
 
