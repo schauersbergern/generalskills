@@ -312,3 +312,16 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - Aus Re-Review T4 R1, Grenzen:
   - OLDPWD wird auch bei gescheitertem `cd` gesetzt (bash lässt ihn dann unverändert).
   - Nicht exportierte Shell-Variablen gelten im Kindskript `bash -c '…'` weiter als bekannt (`d=W; bash -c 'cd "$d" && git stash'`). Das ist ein Fehldurchlass nur bei gebautem Befehl.
+
+### 13.4 Nachtrag aus Task-Review T5
+
+- Vorgemerkte Pfade werden dem `git status`-Eintrag über die Datei zugeordnet (`samefile`), nicht über den Text. Grund: macOS/APFS unterscheidet Groß- und Kleinschreibung nicht und speichert Namen in NFD.
+- Scheitert eine Gruppe (Toplevel), bricht das die Prüfung der anderen nicht ab. Pfade im Git-Verzeichnis (`.git/…`) zählen nicht.
+- § 8 ergänzt:
+  - Fehlblock möglich in Repos mit inhaltsändernden `clean`-Filtern (git-lfs, git-crypt). Weil der Hook Filter abschaltet (§ 9 W5), kann eine committete, aber stat-verschiedene Datei als geändert zählen. Abhilfe für den Agenten: einmal `git status` ausführen.
+  - Lokalisiertes git: Der Text „not a git repository“ würde nicht erkannt. Wirkung: Sperre oder Meldung, fail-closed bzw. fail-open je nach Modus.
+  - `git status` mit sehr vielen Pfaden kann an `ARG_MAX` scheitern, dann Meldung statt Prüfung.
+- Die Abweichungen von T5 sind angenommen:
+  - `stop` überspringt nur bei `.handback` = `ok`. Das ist strenger als § 4.7.
+  - `systemMessage` nur auf stdout.
+  - `cwd=<toplevel>` statt `-C`.
