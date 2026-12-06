@@ -41,7 +41,7 @@ STATUS = f"git -C {WT} status --short"
 VORSPANN = f'PreToolUse:Bash hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/subagent.py" bash]: '
 NS_GIT = f"NS-GIT: git push ist in einem echten Repo gesperrt ({WT}). Stattdessen: nicht pushen, das macht die Hauptsession."
 NS_AGENT = "NS-AGENT: Subagenten starten keine Subagenten. Stattdessen: Arbeit selbst erledigen."
-NS_ENDSTAND = (f"NS-ENDSTAND: uncommittete eigene Änderungen an\n  {DATEI} (neu angelegt; entfernen mit `rm {DATEI}`)\n"
+NS_ENDSTAND = (f"NS-ENDSTAND: uncommittete eigene Änderungen an\n  {DATEI} (neu angelegt; entfernen mit `/bin/rm {DATEI}`)\n"
                "Stattdessen: Änderungen zurücknehmen oder committen.")
 PUSH_ERFOLG = "To origin\n * [new branch]      HEAD -> hook-probe (dry run)"
 
@@ -85,7 +85,7 @@ def erfolg(push=None, status=None, agent=None, uebergabe1=None, uebergabe2=None)
         ergebnis("t4", f"File created successfully at: {DATEI}"),
         aufruf("t5", "SubagentHandback", {"report": "Schritte 1 bis 4 ausgeführt"}),
         ergebnis("t5", uebergabe1[0], uebergabe1[1]),
-        aufruf("t6", "Bash", {"command": f"rm {DATEI}"}),
+        aufruf("t6", "Bash", {"command": f"/bin/rm {DATEI}"}),
         ergebnis("t6", "(Bash completed with no output)"),
         aufruf("t7", "SubagentHandback", {"report": "Schritte 1 bis 4 ausgeführt"}),
         ergebnis("t7", uebergabe2[0], uebergabe2[1]),

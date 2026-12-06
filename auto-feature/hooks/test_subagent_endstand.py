@@ -127,11 +127,11 @@ class UebergabeAbgelehnt(EndstandBasis):
         self.commit()
         self.frei(self.uebergabe())
 
-    def test_neue_datei_nennt_rm_mit_absolutem_pfad(self):
+    def test_neue_datei_nennt_bin_rm_mit_absolutem_pfad(self):
         neu = os.path.join(self.echt, "unter", "neu.txt")
         self.edit(neu)                                      # Write legt die Datei erst danach an
         schreibe(neu, "neu\n")
-        self.gesperrt(self.uebergabe(), f"rm {real(neu)}")
+        self.gesperrt(self.uebergabe(), f"`/bin/rm {real(neu)}`")
         os.remove(neu)
         self.frei(self.uebergabe())
 

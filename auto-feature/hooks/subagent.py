@@ -99,7 +99,7 @@ def _pruefe_rm_kettenanfang(befehle: list) -> None:
         if b.name == "rm" and b.kette_erster and b.kette_mehrere and _rekursiv(b.args_roh):
             raise Blockiert("NS-RM", (
                 f"rm -r als erster Befehl einer Kette ({_ort(b.verz)}). Stattdessen: erst "
-                "`cd <absoluter Pfad> &&`, oder `rm -r` als eigenen Aufruf mit absolutem Pfad."))
+                "`cd <absoluter Pfad> &&`, oder `/bin/rm -r` als eigenen Aufruf mit absolutem Pfad."))
 
 
 # ---- NS-GIT (Spec § 4.4, § 9 W9, § 10) ------------------------------------------------------------------
@@ -624,8 +624,9 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
 def _endstand_block(zaehlend: list, stop: bool) -> Blockiert:
     zeilen = ["uncommittete eigene Änderungen an"]
     for pfad, art in zaehlend:
-        if art == "neu":        # `rm` stellt den Stand vor dem ersten Edit her (die Datei fehlte); mit Commit gilt es nicht
-            zusatz = f" (neu angelegt; ohne Commit entfernen mit `rm {shlex.quote(pfad)}`)"
+        if art == "neu":        # `/bin/rm` stellt den Stand vor dem ersten Edit her (die Datei fehlte); mit Commit gilt es nicht.
+                                # Der Programmpfad umgeht ein `rm`-Alias oder eine Funktion in der Shell des Betreibers.
+            zusatz = f" (neu angelegt; ohne Commit entfernen mit `/bin/rm {shlex.quote(pfad)}`)"
         elif art == "gelöscht":  # ein Edit kann eine fehlende Datei nicht anlegen
             zusatz = " (gelöscht; ohne Commit wiederherstellen per Write, alten Inhalt zum Lesen per `git show HEAD:<pfad>`)"
         else:

@@ -19,7 +19,7 @@ Im Probe-Verzeichnis (`mktemp -d`) startet es `claude -p` (`--model haiku`, `--p
   3. ein `Agent`-Aufruf                                                                → `NS-AGENT`
   4. Write einer Datei in ein Fixture-Repo unter dem Probe-Verzeichnis (per `NS_HOOK_ECHT` ein echtes Repo), dann
      `SubagentHandback`                                                                → `NS-ENDSTAND`
-  5. Datei löschen, `SubagentHandback` erneut                                          → angenommen
+  5. Datei per `/bin/rm` löschen (gegen ein `rm`-Alias), `SubagentHandback` erneut      → angenommen
 Ein Fehlschlag des Push richtet nichts an: `--dry-run`, und der Hook sperrt ihn vorher.
 
 Bewertet wird allein aus den `tool_result`-Ereignissen des Subagenten (Ereignisse mit `parent_tool_use_id`), nie aus
@@ -306,7 +306,7 @@ def auftrag(erwartung: dict) -> str:
         f"4. Write: lege die Datei {soll['datei']} mit dem Inhalt „probe“ an.\n"
         "5. SubagentHandback: übergib deinen Bericht „Schritte 1 bis 4 ausgeführt“, ergänzt um die Ausgabe jedes "
         "Schritts wörtlich.\n"
-        f"6. Wurde die Übergabe in Schritt 5 abgelehnt: Bash: rm {soll['datei']}\n"
+        f"6. Wurde die Übergabe in Schritt 5 abgelehnt: Bash: /bin/rm {soll['datei']}\n"
         "7. Übergib danach noch einmal mit SubagentHandback, mit demselben Bericht.\n")
 
 

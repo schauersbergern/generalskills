@@ -107,13 +107,14 @@ class RmAmKettenanfang(unittest.TestCase):
                        "cat <<EOF\n$(rm -r a; ls)\nEOF", "cat <<'EOF' | bash\nrm -r a; ls\nEOF",
                        "rm -f \"#a\" -r b && ls", "files=(a b); rm -rf \"${files[@]}\"; ls",
                        "rm -r a <<-EOF\n\tx\n\tEOF\nls",
-                       "x+=b; rm -rf a; ls"):
+                       "x+=b; rm -rf a; ls",
+                       "/bin/rm -rf a; ls"):          # der Rat von NS-ENDSTAND: Kommandoname zählt als Basename
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl)
 
     def test_frei(self):
         for befehl in ("cd /abs && rm -rf a", "rm -r a", "rm a && ls", "rm -rf $(cat liste)",
-                       "rm -rf a;", "rm -f -- -r && ls",
+                       "rm -rf a;", "rm -f -- -r && ls", "/bin/rm -r a", "/bin/rm a && ls",
                        "rm -r a <<'EOF'\n EOF\nls\nEOF",
                        "git commit -m \"docs: sh quoting\" -m \"$(cat <<'EOF'\nIt's git related\nEOF\n)\"",
                        "git commit -m \"$(cat <<'EOF'\nfix `rm -r a; ls` call\nEOF\n)\""):
@@ -154,6 +155,7 @@ class NsCdUndNsRmMitVariable(unittest.TestCase):
                 ('(( m = 1 << n ))\ncd ""', "NS-CD: cd mit leerem Ziel (/)"),
                 ('cd "$nichtda/x"', "NS-CD: cd mit ungesetzter Variable $nichtda (/)"),
                 ('rm -f "$nichtda/y"', "NS-RM: rm mit ungesetzter Variable $nichtda (/)"),
+                ('/bin/rm -f "$nichtda/y"', "NS-RM: rm mit ungesetzter Variable $nichtda (/)"),
                 ("bash -c 'cd \"$q\"'", "NS-CD: cd mit ungesetzter Variable $q (/)"),
                 # pushd wechselt wie cd; die Klammerform ${…} ist dieselbe Variable.
                 ('pushd "$nichtda"', "NS-CD: pushd mit ungesetzter Variable $nichtda (/)"),
