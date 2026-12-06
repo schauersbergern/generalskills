@@ -48,7 +48,6 @@ PRUEFMODI = {
     "pr-review-loop": ("bash", "agent", "edit"),
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
-    "security-audit": AUDIT_MODI,
 }
 FAIL_CLOSED = ("agent",) + AUDIT_MODI   # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
 # Ein Befehl ohne eines dieser Wörter (`git`, `gh`, `tee`, `sed`, ein Umleitungsoperator) berührt keine Regel eines Skills.
@@ -1368,6 +1367,8 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         if eingabe.get("tool_input", {}).get("skill") == "security-audit":
             marke.beende_eigene(skill, sitzung)
         return 0
+    if modus in AUDIT_MODI:
+        zustand["sitzung"] = sitzung            # auch eine unlesbare Audit-Marke sperrt (fail-closed); andere Skills: TF2
     lauf_marke = marke.aktive_marke(skill, sitzung)
     if lauf_marke is None:
         return 0

@@ -147,8 +147,8 @@ class LesenNetzTyp(AuditBasis):
                 self.frei(self.haupt(modus, werkzeug, eingabe))
 
     def test_lesen_ohne_arbeitskopie_und_ausgabe(self):
-        """Vor `setze` sind Arbeitskopie und Ausgabe `null`: ein Vergleich mit `None` oder ein leerer Pfad als Wurzel
-        öffnete das Lesen überall (cwd) oder stürzte ab."""
+        """Vor `setze` sind Arbeitskopie und Ausgabe `null`: sie dürfen keine Lese-Wurzel sein (nur `references/` und
+        `SKILL.md` bleiben lesbar)."""
         self.aktiv(daten={**self.daten, "ausgabe": None, "arbeitskopie": None})
         self.gesperrt("NS-LESEN", self.haupt("audit-lesen", "Read", {"file_path": f"{self.kopie}/app.ts"}))
         self.gesperrt("NS-LESEN", self.haupt("audit-lesen", "Grep", {"pattern": "x", "path": self.kopie}))
@@ -315,21 +315,23 @@ class Fehlerverhalten(AuditBasis):
         self.assertNotIn('marke.py" ende', err)
         self.gesperrt("NS-MARKE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}))
 
-    def test_meldung_ohne_endbefehl(self):
-        """Die Meldung einer Sperre nannte sonst den Weg aus dem Audit (`ausweg` mit Endbefehl) an eine gesteuerte
-        Hauptsession; stattdessen steht die Abbruch-Zeile."""
-        self.aktiv()
-        for modus, werkzeug, eingabe in (("audit-lesen", "Read", {"file_path": self.aussen}),
-                                         ("audit-netz", "WebSearch", {"query": "x"}),
-                                         ("audit-agent", "Agent", {"subagent_type": "web-fetch"}),
-                                         ("audit-schreiben", "Write", {"file_path": self.aussen}),
-                                         ("audit-werkzeug", "mcp__terminal__run_in_terminal", {})):
+    def test_unlesbare_audit_marke_sperrt(self):
+        """Eine kaputte Markendatei (`ValueError` aus `aktive_marke`) ließe den Audit mit Exit 0 ungeprüft weiterlaufen; sie
+        muss in jedem Audit-Modus mit `NS-HOOK` sperren (ohne Endbefehl), der Endbefehl bleibt frei, und andere Skills behalten
+        das TF2-Verhalten (fail-open mit Meldung)."""
+        pfad = self.aktiv()
+        with open(pfad, "w", encoding="utf-8") as datei:
+            datei.write("{kaputt")
+        for modus, werkzeug, eingabe in (("audit-lesen", "Read", {"file_path": f"{self.kopie}/app.ts"}),
+                                         ("audit-netz", "WebFetch", {"url": "https://example.test/"}),
+                                         ("audit-agent", "Agent", {"subagent_type": "opus-xhigh"}),
+                                         ("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}),
+                                         ("audit-werkzeug", "Read", {"file_path": "x"})):
             with self.subTest(modus):
-                code, out, err = self.haupt(modus, werkzeug, eingabe)
-                self.assertEqual(code, 2, (out, err))
-                self.assertNotIn("marke.py", err)
-                self.assertNotIn(" ende ", err)
-                self.assertTrue(err.rstrip().endswith(ABBRUCH), err)
+                self.gesperrt("NS-HOOK", self.haupt(modus, werkzeug, eingabe))
+        with self.subTest("Endbefehl bleibt frei"):
+            befehl = f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit {SITZUNG}'
+            self.frei(self.haupt("audit-werkzeug", "Bash", {"command": befehl}))
 
 
 if __name__ == "__main__":
