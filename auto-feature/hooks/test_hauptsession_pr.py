@@ -52,7 +52,7 @@ def body(herkunft="Herkunft: auto-feature", zaehlzeile=ZAEHLZEILE, dod=None, vor
     """Ein PR-Body nach `SKILL.md`: Herkunft in der ersten Zeile, `## DoD`, Zählzeile, danach der Reasoning-Weg."""
     if dod is None:
         dod = "- [x] TF3-D1 Hook sperrt unvollständige PRs\n- [ ] TF3-D2 Zählung stimmt [Durchklick]\n"
-    zaehl = f"- **Tests im Diff:** {zaehlzeile}\n" if zaehlzeile else ""
+    zaehl = f"- **Tests im Diff:** `{zaehlzeile}`.\n" if zaehlzeile else ""   # wie die Hauptsession sie schreibt
     return (f"{herkunft}\n\n## Zusammenfassung\n{vorher}Der PR bringt die Prüfung.\n\n## DoD\n{dod}\n"
             f"## Verifikation\n{zaehl}\n## Reasoning-Weg\n- Tests im Diff: Verhältnis wie im PR-Body\n"
             f"- was gebaut wurde: aufbauend auf TF2-D10\n{nachher}")
@@ -116,13 +116,14 @@ class PrPruefung(PrTestBasis):
     def test_vollstaendiger_pr_frei(self):
         """Eine Prüfung, die Vorgänger-IDs (`TF2-D10` im Reasoning-Weg), `TF3a`-Marken, gestrichene Punkte oder die Zeile
         „Tests im Diff“ ohne Wert verlangt oder als Wert nimmt, sperrte jeden korrekten PR; offene Checkboxen gelten wie
-        angehakte. `-F` und `-B` stehen für die Kurzformen."""
-        for name, optionen, befehl in (("--body-file", "", None), ("-B/-F", "-B main", "gh pr create -B main -F {datei}")):
+        angehakte. Die Zählzeile steht in Backticks mit Punkt dahinter (so schreibt die Hauptsession sie). `-F` steht für die
+        Kurzform."""
+        for name, befehl in (("--body-file", None), ("-F", "gh pr create -F {datei}")):
             with self.subTest(form=name):
                 if befehl:
                     datei = os.path.join(tmp_von(self.home), "body.md")
                     befehl = befehl.format(datei=datei)
-                self.assertEqual(self.pr(body(), optionen, befehl), (0, "", ""))
+                self.assertEqual(self.pr(body(), "", befehl), (0, "", ""))
 
     def test_jede_abweichung_genannt(self):
         """Die Hauptsession bessert nach, was die Meldung nennt: verschwiege sie eine Abweichung, bräuchte der PR mehrere
@@ -196,11 +197,26 @@ class PrPruefung(PrTestBasis):
         self.assertNotIn("NS-PR:", err)
 
     def test_origin_basis_fehlt(self):
-        """Fehlt `origin/<basis>` lokal, liefert git keinen Diff: als leere Zählung `Test +0 · Code +0` wäre sie „korrekt“."""
-        zeilen = self.meldungen(self.pr(body(), "--base gibtsnicht"))
-        fehlt = [z for z in zeilen if "fehlt lokal" in z]
-        self.assertEqual(len(fehlt), 1, zeilen)
-        self.assertIn("origin/gibtsnicht", fehlt[0])
+        """Fehlt `origin/<basis>` lokal, liefert git keinen Diff: als leere Zählung `Test +0 · Code +0` wäre sie „korrekt“.
+        `main` ist zugleich `origin/HEAD`; eine ignorierte Option fiele darum nur mit einer fehlenden Basis auf."""
+        for option in ("--base", "--base=", "-B"):
+            with self.subTest(option=option):
+                optionen = "--base=gibtsnicht" if option == "--base=" else f"{option} gibtsnicht"
+                zeilen = self.meldungen(self.pr(body(), optionen))
+                fehlt = [z for z in zeilen if "fehlt lokal" in z]
+                self.assertEqual(len(fehlt), 1, zeilen)
+                self.assertIn("origin/gibtsnicht", fehlt[0])
+                self.assertFalse([z for z in zeilen if "Tests im Diff" in z or "BINÄR" in z], zeilen)
+
+    def test_git_fehler_bei_der_zaehlung_ns_pr(self):
+        """Ein Branch ohne gemeinsamen Vorfahren mit `origin/main` lässt `git diff origin/main...HEAD` scheitern: ein
+        ignorierter Fehler ließe den PR ohne Zählung und Binär-Check durch."""
+        self.git("checkout", "-q", "--orphan", "skills/orph")
+        self.git("commit", "-q", "-m", "waise")
+        zeilen = self.meldungen(self.pr(body()))
+        fehler = [z for z in zeilen if "nicht möglich" in z]
+        self.assertEqual(len(fehler), 1, zeilen)
+        self.assertIn("git diff", fehler[0])
         self.assertFalse([z for z in zeilen if "Tests im Diff" in z or "BINÄR" in z], zeilen)
 
 

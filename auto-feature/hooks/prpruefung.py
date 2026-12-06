@@ -95,7 +95,7 @@ def binaer_dateien(laeufer: GitLaeufer, repo: str, basis: str) -> list:
 # der Form `<was> (<Ort>). Stattdessen: <Ersatz>.` bzw. ein Hinweissatz.
 Pruefung = collections.namedtuple("Pruefung", "abweichungen hinweise")
 
-_ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis \S+")
+_ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis (?:[0-9]+(?:\.[0-9])?|–)(?![0-9])")
 _DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
 _UEBERSCHRIFT = re.compile(r"^## ", re.M)
 _TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
