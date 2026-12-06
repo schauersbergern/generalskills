@@ -160,6 +160,12 @@ def _feature_ids(text: str, tf: str) -> list:
     return ids
 
 
+def _hat_marken(text: str, tf: Optional[str] = None) -> bool:
+    """Trägt das Feature-File Marken `**TF<n>-D<m>**` für `tf` (ohne Angabe für irgendein TF), auch gestrichene?"""
+    kuerzel = re.escape(tf) if tf else r"TF\d+[a-z]?"
+    return re.search(r"\*\*" + kuerzel + r"-D\d+\*\*", text) is not None
+
+
 def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hinweise: list) -> None:
     abschnitt = _dod_abschnitt(body)
     if abschnitt is None:
@@ -184,7 +190,13 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
         return
     ids = _feature_ids(text, tf)
     if not ids:
-        hinweise.append(f"DoD-IDs für {tf} nicht im Feature-File, nicht geprüft.")
+        if _hat_marken(text, tf):                   # das TF steht im File, nur alle Punkte sind gestrichen
+            hinweise.append(f"Alle DoD-IDs für {tf} im Feature-File sind gestrichen, nicht geprüft.")
+        elif _hat_marken(text):                     # IDs für andere TFs: ein Tippfehler im TF des Bodys, kein altes File
+            abweichungen.append(_abw(f"{tf} hat im Feature-File keine DoD-IDs", "Body, Abschnitt `## DoD`",
+                                     "die TF-ID prüfen: die erste ID des Abschnitts legt das TF fest"))
+        else:                                       # ein File ganz ohne Marken (die Spec vergibt die IDs erst): E3
+            hinweise.append(f"DoD-IDs für {tf} nicht im Feature-File, nicht geprüft.")
         return
     for id_ in ids:
         if not re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):

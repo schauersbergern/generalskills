@@ -853,7 +853,9 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
 # ---- NS-BRANCH: Branch-Namen ohne „-f“ (TF3-D3, Spec § 4.7) --------------------------------------------------------------
 
 ERSATZ_BRANCH = "einen Branch-Namen ohne „-f“ wählen"
-ERSATZ_BRANCH_NAME = "den Branch-Namen wörtlich angeben, ohne Variable oder `$(…)`, und ohne „-f“"
+ERSATZ_BRANCH_NAME = "den Branch-Namen wörtlich angeben, ohne Variable, `$(…)` oder Klammerliste `{a,b}`, und ohne „-f“"
+ERSATZ_WORKTREE_PFAD = ("den Pfad wörtlich angeben, ohne Variable, `$(…)` oder Klammerliste `{a,b}` (der Branch heißt wie der "
+                        "letzte Pfadteil, ohne „-f“), oder den Branch mit `-b <name>` benennen")
 ERSATZ_WORKTREE_NAME = ("`name` angeben, ohne „-f“; der Branch heißt `worktree-<name>`, damit ist jeder Name gesperrt, der mit „f“ "
                         "beginnt")
 BRANCH_ANLEGEN_KURZ = {"checkout": "bB", "switch": "cC", "worktree": "bB"}   # Kurzoptionen, deren Wert ein neuer Branch ist
@@ -862,18 +864,44 @@ BRANCH_ANLEGEN_LANG = {"checkout": ("--orphan",), "switch": ("--create", "--forc
 # nur den angehängten.
 BRANCH_LANG_MIT_WERT = {"checkout": ("--conflict", "--pathspec-from-file", "--unified"), "switch": ("--conflict",),
                         "worktree": ("--reason",)}
-BRANCH_KEIN_ANLEGEN_KURZ = frozenset("dDlarvu")        # Lösch-, Lese- und Upstream-Optionen von `git branch`
-BRANCH_KEIN_ANLEGEN_LANG = frozenset({"--delete", "--list", "--all", "--remotes", "--verbose", "--contains", "--no-contains",
+# Lösch-, Lese- und Upstream-Optionen von `git branch`; nicht `-v`/`--verbose`: `git branch -v a-f` legt `a-f` an (gemessen).
+BRANCH_KEIN_ANLEGEN_KURZ = frozenset("dDlaru")
+BRANCH_KEIN_ANLEGEN_LANG = frozenset({"--delete", "--list", "--all", "--remotes", "--contains", "--no-contains",
                                       "--merged", "--no-merged", "--points-at", "--show-current", "--set-upstream-to",
                                       "--unset-upstream", "--edit-description"})
 BRANCH_VERSCHIEBEN = (frozenset("mMcC"), frozenset({"--move", "--copy"}))
+# Alle Langoptionen je Unterbefehl (`git <sub> --git-completion-helper`, git 2.54, dazu `--force` und die von `worktree add`):
+# git nimmt jeden eindeutigen Anfang (`--orph`); `_lang_voll` löst ihn damit auf.
+BRANCH_LANG_BEKANNT = {
+    "branch": ("--verbose", "--quiet", "--track", "--set-upstream-to", "--unset-upstream", "--color", "--remotes", "--contains",
+               "--no-contains", "--abbrev", "--all", "--delete", "--move", "--omit-empty", "--copy", "--list", "--show-current",
+               "--create-reflog", "--edit-description", "--merged", "--no-merged", "--column", "--sort", "--points-at",
+               "--ignore-case", "--recurse-submodules", "--format", "--force"),
+    "checkout": ("--guess", "--overlay", "--auto-advance", "--quiet", "--recurse-submodules", "--progress", "--merge", "--conflict",
+                 "--detach", "--track", "--orphan", "--ignore-other-worktrees", "--ours", "--theirs", "--patch", "--unified",
+                 "--inter-hunk-context", "--ignore-skip-worktree-bits", "--pathspec-from-file", "--pathspec-file-nul", "--force"),
+    "switch": ("--create", "--force-create", "--guess", "--discard-changes", "--quiet", "--recurse-submodules", "--progress",
+               "--merge", "--conflict", "--detach", "--track", "--orphan", "--ignore-other-worktrees", "--force"),
+    "worktree": ("--force", "--detach", "--checkout", "--lock", "--reason", "--orphan", "--quiet", "--guess-remote", "--track",
+                 "--relative-paths"),
+}
 
 
-def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ()) -> tuple:
+def _lang_voll(name: str, bekannt: tuple) -> str:
+    """Die volle Langoption zu einem eindeutigen Anfang (`--orph` → `--orphan`). Die volle Form gilt vor jedem Anfang; ein
+    mehrdeutiger Anfang bricht in git ab (nichts entsteht) und bleibt unverändert."""
+    if name in bekannt or len(name) <= 2:
+        return name
+    treffer = [option for option in bekannt if option.startswith(name)]
+    return treffer[0] if len(treffer) == 1 else name
+
+
+def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = (), lang_bekannt: tuple = ()) -> tuple:
     """`(optionen, positionale)` der Argumente eines git-Unterbefehls. `optionen` sind `(name, wert)`: `name` ist der Buchstabe
     einer Kurzoption (auch gebündelt, `-qb x`, `-bx`) oder die Langoption mit `--`; `wert` kommt aus `--name=wert`, dem Rest
     des Bündels hinter einer Kurzoption mit Wert oder dem nächsten Argument (nur bei `kurz_mit_wert`/`lang_mit_wert`), sonst
-    None. Nach `--` sind alle Argumente Positionsangaben."""
+    None. Ein Anfang einer Langoption aus `lang_bekannt` steht mit der vollen Form (`_lang_voll`). Nach `--` sind alle
+    Argumente Positionsangaben."""
     optionen, positionale, nur_pfade, i = [], [], False, 0
     while i < len(rest):
         arg = rest[i]
@@ -884,6 +912,7 @@ def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ()) ->
             nur_pfade = True
         elif arg.startswith("--"):
             name, gleich, wert = arg.partition("=")
+            name = _lang_voll(name, lang_bekannt)
             if not gleich:
                 wert = None
                 if name in lang_mit_wert and i < len(rest):
@@ -904,12 +933,22 @@ def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ()) ->
     return optionen, positionale
 
 
+def _dwim_name(ref: str) -> str:
+    """Der Name, den `git checkout --track <ref>` anlegt: wie git ohne `refs/` und `remotes/`, hinter dem ersten `/`
+    (`origin/x` und `refs/remotes/origin/x` → `x`; ein Remote mit `/` im Namen bleibt zum Teil im Branch-Namen, wie in git)."""
+    for vorsilbe in ("refs/", "remotes/"):
+        if ref.startswith(vorsilbe):
+            ref = ref[len(vorsilbe):]
+    return ref.split("/", 1)[-1]
+
+
 def _branch_anlegen(sub: str, rest: list) -> tuple:
     """`(namen, nur_ohne_ref)`: die Namen der Branches, die der Aufruf anlegt oder umbenennt (Spec § 4.7); `nur_ohne_ref` heißt:
-    der Name entsteht nur, wenn `refs/heads/<name>` noch fehlt (`worktree add <pfad>`, sonst checkt git den vorhandenen Branch
-    aus). Ein nicht bestimmbarer Name enthält `\0`."""
+    der Name entsteht nur, wenn `refs/heads/<name>` noch fehlt (`worktree add <pfad>` und `checkout --track <remote>/<x>`, sonst
+    checkt git den vorhandenen Branch aus bzw. bricht ab). Ein nicht bestimmbarer Name enthält `\0`."""
     if sub == "branch":
-        optionen, positionale = _optionen(rest, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"))
+        optionen, positionale = _optionen(rest, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"),
+                                          BRANCH_LANG_BEKANNT["branch"])
         namen = {n for n, _ in optionen}
         if namen & BRANCH_KEIN_ANLEGEN_KURZ or namen & BRANCH_KEIN_ANLEGEN_LANG:
             return [], False
@@ -921,14 +960,21 @@ def _branch_anlegen(sub: str, rest: list) -> tuple:
         rest = rest[1:]
     elif sub not in BRANCH_ANLEGEN_KURZ:
         return [], False
-    optionen, positionale = _optionen(rest, BRANCH_ANLEGEN_KURZ[sub], BRANCH_ANLEGEN_LANG[sub] + BRANCH_LANG_MIT_WERT[sub])
+    optionen, positionale = _optionen(rest, BRANCH_ANLEGEN_KURZ[sub], BRANCH_ANLEGEN_LANG[sub] + BRANCH_LANG_MIT_WERT[sub],
+                                      BRANCH_LANG_BEKANNT[sub])
     namen = [w for n, w in optionen if w is not None and (n in BRANCH_ANLEGEN_KURZ[sub] or n in BRANCH_ANLEGEN_LANG[sub])]
     gesetzt = {n for n, _ in optionen}
     if sub == "worktree" and not namen and not gesetzt & {"d", "--detach"} and len(positionale) == 1:
         return [positionale[0].rstrip("/").rsplit("/", 1)[-1]], True
     if sub == "checkout" and not namen and gesetzt & {"t", "--track"} and positionale:
-        return [positionale[0].split("/", 1)[-1]], False                  # DWIM: `<remote>/<x>` legt `<x>` an
+        return [_dwim_name(positionale[0])], True                         # DWIM: `<remote>/<x>` legt `<x>` an, falls es fehlt
     return namen, False
+
+
+def _name_unbestimmt(name: str) -> bool:
+    """Steht der Name nicht wörtlich im Befehl: Variable oder Substitution (`\0`) oder Klammerliste (`feat{-,x}f` wird zu
+    `feat-f`; die Shell expandiert sie vor git)?"""
+    return subagent.UNBESTIMMT_WORT in name or _brace(name)
 
 
 def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
@@ -946,7 +992,7 @@ def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
         if sub is None:
             continue
         namen, nur_ohne_ref = _branch_anlegen(sub, rest)
-        namen = [n for n in namen if "-f" in n or subagent.UNBESTIMMT_WORT in n]
+        namen = [n for n in namen if "-f" in n or _name_unbestimmt(n)]
         if not namen:
             continue
         name = namen[0]
@@ -954,7 +1000,7 @@ def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
             art, umgebung = _git_art(b, ort, git_dir, work_tree, eingabe, kontext.laeufer)
             if art in ("wegwerf", "kein"):
                 continue
-            if art == "echt" and nur_ohne_ref and subagent.UNBESTIMMT_WORT not in name:
+            if art == "echt" and nur_ohne_ref and not _name_unbestimmt(name):
                 git_opts, env_extra = umgebung
                 ref = kontext.laeufer.git([*git_opts, "show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
                                           hookbasis.existierender_vorfahre(ort), env_extra)
@@ -964,6 +1010,9 @@ def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
                 was = (f"git {sub} legt den Branch {name.replace(subagent.UNBESTIMMT_WORT, '…')!r} an; „-f“ im Namen lässt "
                        f"einen lokalen Wrapper spätere Pushes für Force halten")
                 ersatz = ERSATZ_BRANCH
+            elif sub == "worktree" and nur_ohne_ref:
+                was = "git worktree add legt einen Branch an, dessen Name sich aus dem nicht bestimmbaren Pfad ergibt"
+                ersatz = ERSATZ_WORKTREE_PFAD
             else:
                 was, ersatz = f"git {sub} legt einen Branch mit nicht bestimmbarem Namen an", ERSATZ_BRANCH_NAME
             ergebnisse.append(Ergebnis("block", "NS-BRANCH", _text(was, ort, ersatz, spaeter)))
@@ -999,6 +1048,8 @@ def pruefe_auto_bash(eingabe: dict, kontext: Kontext) -> list:
 
 ERSATZ_BODY = ("den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen; Pfad und Optionen "
                 "wörtlich angeben, ohne Variable oder `$(…)`")
+ERSATZ_EIGENER_AUFRUF = ("`gh pr create` in einem eigenen Aufruf absetzen, davor höchstens `cd`; `git commit`, `git push` und "
+                         "alles andere in einem eigenen Aufruf davor (der Hook rechnet sonst mit dem Stand vor diesem Aufruf)")
 ERSATZ_VERZ = "das `cd` mit festem, wörtlich angegebenem Pfad (ohne Variable), danach `gh pr create --body-file <pfad>`"
 ERSATZ_VERZ_FEHLT = "das `cd` auf das vorhandene Verzeichnis (den Worktree des PR-Branchs) richten"
 MAX_BODY_BYTES = 1_000_000
@@ -1118,9 +1169,9 @@ def _pr_optionen(args: list, args_roh: list, cat_heredoc) -> dict:
     return o
 
 
-def _pr_body(b, optionen: dict, zerlegung) -> tuple:
-    """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). `--body-file` gilt nur, wenn `gh pr
-    create` neben `cd` der einzige Teilbefehl ist: ein früherer Teilbefehl könnte die Datei erst schreiben."""
+def _pr_body(b, optionen: dict) -> tuple:
+    """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). Dass `gh pr create` allein im Aufruf
+    steht (sonst könnte ein früherer Teilbefehl die Datei erst schreiben), prüft `_weitere_teilbefehle` vorher."""
     quellen = optionen["quellen"]
     if _gh_kopf(b.args)[1:] == (None,):
         return None, "Unterbefehl von gh pr nicht bestimmbar"
@@ -1135,12 +1186,6 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
         return None, "Pfad von --body-file nicht bestimmbar"
     if wert == "-":
         return None, "--body-file - liest stdin"
-    weitere = [x for x in zerlegung.befehle if x is not b and x.name != "cd"]
-    if weitere:
-        # Der erste weitere Teilbefehl macht die Ursache sichtbar (oft eine Substitution `$(…)` oder Backtick in einem Argument).
-        erster = weitere[0].name
-        welcher = f"`{erster}`" if erster else "Substitution `$(…)`/Backtick in einem Argument"
-        return None, f"--body-file in einem Aufruf mit weiteren Teilbefehlen, erster: {welcher} (die Datei kann erst dort entstehen)"
     pfad = os.path.normpath(os.path.join(b.verz, wert))
     echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
     if any(ziel is None or os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
@@ -1159,6 +1204,21 @@ def _pr_body(b, optionen: dict, zerlegung) -> tuple:
         return None, f"{pfad} ({type(fehler).__name__})"
 
 
+def _weitere_teilbefehle(zerlegung, pr_befehle: list) -> list:
+    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` und dem `cat` eines Heredoc-Bodys (`--body
+    "$(cat <<'EOF' …)"`: es gehört zum Body und schreibt nichts)."""
+    heredocs = sum(1 for b in pr_befehle for roh in b.args_roh if zerlegung.cat_heredoc(roh) is not None)
+    weitere = []
+    for x in zerlegung.befehle:
+        if any(x is b for b in pr_befehle) or x.name == "cd":
+            continue
+        if x.name == "cat" and not x.args and not x.kette_mehrere and heredocs:
+            heredocs -= 1
+            continue
+        weitere.append(x)
+    return weitere
+
+
 def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
     """`NS-PR` für `gh pr create` und `gh pr new`: liest den Body aus `--body`, `-b`, dem Heredoc `$(cat <<…)`, `--body-file` oder
     `-F` und prüft ihn mit `prpruefung.pruefe`; ein unlesbarer Body (Spec § 4.3) blockt. Das Feature-File kommt nur aus den
@@ -1167,6 +1227,7 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
     befehl = eingabe.get("tool_input", {}).get("command")
     feature_pfad = marke.verlange_daten(eingabe, "auto-feature", "feature_file")
     zerlegung, pr_befehle = _pr_create_befehle(befehl, eingabe)
+    weitere = _weitere_teilbefehle(zerlegung, pr_befehle)
     ergebnisse = []
     for b in pr_befehle:
         if b.verz is None:
@@ -1178,10 +1239,19 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
                                                          f"Stattdessen: {ERSATZ_VERZ_FEHLT}."))
             continue
         optionen = _pr_optionen(b.args, b.args_roh, zerlegung.cat_heredoc)
-        text, grund = _pr_body(b, optionen, zerlegung)
+        text, grund = _pr_body(b, optionen)
         if text is None:
             ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {grund} (command). Stattdessen: {ERSATZ_BODY}."))
             continue
+        if weitere:
+            # Der Hook rechnet mit dem Stand vor dem Aufruf; ein Teilbefehl davor (`git commit`, `git checkout`, ein Schreiben der
+            # Body-Datei) ändert ihn. Der erste macht die Ursache sichtbar (oft `$(…)` oder Backtick in einem Argument).
+            erster = weitere[0].name
+            welcher = f"`{erster}`" if erster else "Substitution `$(…)`/Backtick in einem Argument"
+            ergebnisse.append(Ergebnis(
+                "block", "NS-PR", f"gh pr create steht nicht in einem eigenen Aufruf: weitere Teilbefehle, erster: {welcher} "
+                                  f"(command). Stattdessen: {ERSATZ_EIGENER_AUFRUF}."))
+            break                                       # einmal je Aufruf, auch bei mehreren `gh pr create`
         basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
         head = (optionen["head"][-1] or "?") if optionen["head"] else None      # "?" ist kein Branch-Name: nicht bestimmbar
         ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"],

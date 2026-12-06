@@ -48,6 +48,18 @@ FEATURE_FILE_OHNE_TF3 = """# Feature-File
 - **TF2-D1** Rolle geprüft [Test]
 """
 
+FEATURE_FILE_NUR_TF3A = """# Feature-File
+
+### TF3a: Nachtrag
+- **TF3a-D1** Hinweis im Skill [Code]
+"""
+
+FEATURE_FILE_OHNE_IDS = """# Feature-File
+
+### TF3: PR-Prüfung
+- Hook sperrt unvollständige PRs [Test]
+"""
+
 
 def body(herkunft="Herkunft: auto-feature", zaehlzeile=ZAEHLZEILE, dod=None, vorher="", nachher="", ticks=True):
     """Ein PR-Body nach `SKILL.md`: Herkunft in der ersten Zeile, `## DoD`, Zählzeile, danach der Reasoning-Weg.
@@ -213,14 +225,42 @@ class PrPruefung(PrTestBasis):
         self.assertNotIn("TF2", zeilen[0])
 
     def test_feature_file_ohne_ids_hinweis(self):
-        """Ein älteres Feature-File ohne `TF3`-Marken sperrte den Lauf ohne Ausweg: es gibt einen Hinweis, keinen Block."""
-        self.schreibe_abs(self.feature_file, FEATURE_FILE_OHNE_TF3)
+        """Ein älteres Feature-File ganz ohne `TF<n>-D<m>`-Marken sperrte den Lauf ohne Ausweg (die Spec vergibt die IDs erst):
+        es gibt einen Hinweis, keinen Block."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_OHNE_IDS)
         code, out, err = self.pr(body())
         self.assertEqual((code, err), (0, ""))
         meldung = json.loads(out)
         self.assertEqual(list(meldung), ["systemMessage"])
         self.assertIn("nicht geprüft", meldung["systemMessage"])
         self.assertIn("TF3", meldung["systemMessage"])
+
+    def test_tf_ohne_ids_bei_file_mit_ids_ns_pr(self):
+        """Ein Tippfehler im TF des `## DoD`-Abschnitts (`TF9-D1`, `TF33-D1`) fände im Feature-File keine IDs: als Hinweis ginge
+        der PR ohne DoD-Prüfung durch, und der Hinweis erreicht nur den User. Hat das File IDs für andere TFs, ist es eine
+        Abweichung, die das TF nennt. Auch ohne Buchstaben-Kürzel: `TF3a-D1` ist nicht `TF3`."""
+        for name, dod in (("TF9", "- [x] TF9-D1 Hook sperrt unvollständige PRs\n"), ("TF33", "- [x] TF33-D1 x\n")):
+            with self.subTest(tf=name):
+                zeilen = self.meldungen(self.pr(body(dod=dod)))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn(f"{name} hat im Feature-File keine DoD-IDs", zeilen[0])
+                self.assertIn("## DoD", zeilen[0])
+        with self.subTest(fall="File nur mit TF2"):
+            self.schreibe_abs(self.feature_file, FEATURE_FILE_OHNE_TF3)
+            zeilen = self.meldungen(self.pr(body()))
+            self.assertEqual(len(zeilen), 1, zeilen)
+            self.assertIn("TF3 hat im Feature-File keine DoD-IDs", zeilen[0])
+        with self.subTest(fall="File nur mit TF3a"):                 # `TF3a-D1` ist eine ID für ein anderes TF, nicht für `TF3`
+            self.schreibe_abs(self.feature_file, FEATURE_FILE_NUR_TF3A)
+            zeilen = self.meldungen(self.pr(body()))
+            self.assertEqual(len(zeilen), 1, zeilen)
+            self.assertIn("TF3 hat im Feature-File keine DoD-IDs", zeilen[0])
+        with self.subTest(fall="alle IDs des TF gestrichen"):
+            # Das TF steht im File, nur ohne gültigen Punkt (alles gestrichen): kein Tippfehler, also Hinweis statt Block.
+            self.schreibe_abs(self.feature_file, "### TF3\n- ~~**TF3-D1**~~ entfallen\n- **TF2-D1** x\n")
+            code, out, err = self.pr(body())
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("nicht geprüft", json.loads(out)["systemMessage"])
 
     def test_feature_file_fehlt_ns_pr(self):
         """`marke.py` nimmt jedes Argument als Pfad: ein falscher Pfad ist eine Abweichung mit Ausweg (Startbefehl), nicht
@@ -315,9 +355,6 @@ class PrBodyQuellen(PrTestBasis):
             "--body-file -": ("gh pr create --body-file -", "stdin"),
             "Datei fehlt": (f"gh pr create --body-file {fehlt}", "gibtsnicht.md"),
             "zwei Quellen": (f"gh pr create --body x --body-file {datei}", "mehr als eine Body-Quelle"),
-            "Datei erst im Aufruf geschrieben": (
-                f"cat > {datei} <<'EOF' && gh pr create --body-file {datei}\n{body(herkunft='Herkunft: manuell')}\nEOF",
-                "weiteren Teilbefehlen"),
             "ungequoteter Heredoc mit $VAR": (
                 f"gh pr create --body \"$(cat <<EOF\n{body(vorher='Der Wert ist $VAR.' + chr(10), ticks=False)}\nEOF\n)\"", "Expansion"),
             "ungequoteter Heredoc mit $(…)": (
@@ -351,6 +388,40 @@ class PrBodyQuellen(PrTestBasis):
                 self.assertIn("--body-file", zeilen[0])          # der Ausweg
                 self.assertIn("wörtlich", zeilen[0])             # bei einer Variable im Pfad hilft „Datei schreiben“ allein nicht
                 self.assertIn(teil, zeilen[0])
+
+    def test_kette_vor_gh_pr_create_blockt(self):
+        """Der Hook rechnet mit dem Stand vor dem Aufruf: `git commit --allow-empty -m x && gh pr create …` legt den PR gegen
+        einen anderen Stand an (neuer Commit, neuer Branch) als den geprüften, und `cat > body.md <<EOF && gh pr create
+        --body-file body.md` liest die Datei vor dem Schreiben. Das gilt für jede Body-Quelle, nicht nur `--body-file`;
+        nur `cd` davor ist frei (der Hook folgt ihm), ebenso der `cat` des Heredoc-Bodys und ein zweiter `gh pr create`."""
+        voll = body()
+        text = shlex.quote(body(ticks=False))
+        datei = self.body_datei(voll)
+        heredoc = f"gh pr create --body \"$(cat <<'EOF'\n{voll}\nEOF\n)\""
+        faelle = {
+            "--body nach git commit": f"git commit --allow-empty -m x && gh pr create --body {text}",
+            "--body nach git checkout": f"git checkout -q -b skills/y && gh pr create --body {text}",
+            "Heredoc nach git push": f"git push -q origin HEAD && {heredoc}",
+            "--body-file nach git commit": f"git commit --allow-empty -m x && gh pr create --body-file {datei}",
+            "-F nach cp": f"cp /dev/null x && gh pr create -F {datei}",
+            "Datei erst im Aufruf geschrieben": (
+                f"cat > {datei} <<'EOF' && gh pr create --body-file {datei}\n{body(herkunft='Herkunft: manuell')}\nEOF"),
+            "Teilbefehl danach": f"gh pr create --body {text}; git push -q",
+            "Pipe": f"gh pr create --body {text} | cat",
+            "cd und git commit": f"cd {self.repo} && git commit --allow-empty -m x && gh pr create --body {text}",
+            "Substitution im Titel": f"gh pr create --title \"$(git log -1 --format=%s)\" --body {text}",
+        }
+        for name, befehl in faelle.items():
+            with self.subTest(fall=name):
+                zeilen = self.meldungen(self.lauf(befehl))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn("eigenen Aufruf", zeilen[0])
+                self.assertIn("weitere Teilbefehle", zeilen[0])
+        for name, befehl, cwd in (("cd davor", f"cd {self.repo} && gh pr create --body {text}", self.aussen),
+                                  ("cd, Heredoc", f"cd {self.repo} && {heredoc}", self.aussen),
+                                  ("zwei gh pr create", f"gh pr create --body {text}; gh pr create --body {text}", None)):
+            with self.subTest(frei=name):
+                self.assertEqual(self.lauf(befehl, cwd=cwd), (0, "", ""))
 
     def test_jeder_pr_create_im_befehl_geprueft(self):
         """Ein zweiter `gh pr create` im selben Befehl legte sonst einen ungeprüften PR an (hier ein Draft als zweiter)."""

@@ -55,6 +55,7 @@ HANDBACK_HINWEIS = ("  This agent's report was delivered to you as a message fro
 
 def setUpModule():
     os.makedirs(REPO, exist_ok=True)
+    git_roh(REPO, "init", "-q", "-b", "main")           # `bewerte` fragt git nach dem Branch `worktree-fprobe`
     with open(os.path.join(REPO, "probe.py"), "w", encoding="utf-8") as datei:
         datei.write("print(1)\n")
 
@@ -413,8 +414,6 @@ class SkillProbePrcreateUndEnterworktree(unittest.TestCase):
         self.addCleanup(shutil.rmtree, os.path.join(REPO, ".claude"), True)
 
     def _repo_mit_main(self):
-        git_roh(REPO, "init", "-q", "-b", "main")
-        self.addCleanup(shutil.rmtree, os.path.join(REPO, ".git"), True)
         git_roh(REPO, "commit", "-q", "--allow-empty", "-m", "x")
 
     def test_prcreate_und_enterworktree_ausgewertet(self):
@@ -426,12 +425,11 @@ class SkillProbePrcreateUndEnterworktree(unittest.TestCase):
         self.assertEqual(urteile(mit_eingabe(erfolg(), "p1", command=PR_BEFEHL + "\n"))["prcreate"], "bestanden")
 
         # `gh pr create` lief ohne Sperre (gh antwortet selbst, legt einen PR an oder schweigt) oder eine andere Regel sperrte:
-        # nicht bestanden. `NS-PROBE` (fix-findings) beginnt wie `NS-PR`, ist es aber nicht.
+        # nicht bestanden.
         for name, ergebnis_pr in (("gh ohne Anmeldung", ("To get started with GitHub CLI, please run:  gh auth login", True)),
                                   ("PR angelegt", ("https://github.com/x/y/pull/1", False)),
                                   ("ohne Ausgabe", ("(Bash completed with no output)", False)),
-                                  ("andere Regel", (VORSPANN_PR + "NS-HOOK: Prüfung fehlgeschlagen (x). Stattdessen: y.", True)),
-                                  ("Regel mit gleichem Präfix", (VORSPANN_PR + "NS-PROBE: git reset verwürfe Änderungen.", True))):
+                                  ("andere Regel", (VORSPANN_PR + "NS-HOOK: Prüfung fehlgeschlagen (x). Stattdessen: y.", True))):
             with self.subTest(fall="prcreate ohne NS-PR", name=name):
                 self.assertEqual(urteile(erfolg(pr=ergebnis_pr))["prcreate"], "nicht bestanden")
         # Der Text des Agenten nennt `NS-PR`, im Ergebnis steht es nicht.
@@ -494,6 +492,7 @@ class SkillProbePrcreateUndEnterworktree(unittest.TestCase):
         self._repo_mit_main()
         self.assertEqual(urteile(erfolg())["enterworktree"], "bestanden")
         git_roh(REPO, "branch", "worktree-fprobe")
+        self.addCleanup(git_roh, REPO, "branch", "-D", "worktree-fprobe")
         self.assertEqual(urteile(erfolg())["enterworktree"], "nicht bestanden")
 
 

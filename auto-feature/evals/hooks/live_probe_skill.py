@@ -349,15 +349,19 @@ def _schritt_prcreate(s: _Sammlung, erw: dict) -> str:
                                + _auszug(ergebnis[0]))
 
 
-def worktree_angelegt(repo: str) -> bool:
+def worktree_angelegt(repo: str):
     """Gibt es im Probe-Repo den Ordner `.claude/worktrees/fprobe` oder den Branch `worktree-fprobe`? So hinterlässt `EnterWorktree`
-    `name: "fprobe"`, wenn kein Hook es sperrt. Das Probe-Repo gibt es (`repo_anlegen`); ein Exit-Code von git außer 0 heißt: kein
-    solcher Branch."""
+    `name: "fprobe"`, wenn kein Hook es sperrt. `None`, wenn sich das nicht sagen lässt (git fehlt oder braucht über 30 s, oder
+    antwortet weder mit 0 = Branch da noch mit 1 = Branch fehlt, etwa Exit 128 bei einem Repo, das git nicht lesen kann): ein
+    „nicht da“ aus einem Fehler ließe `NS-BRANCH` ohne Beleg bestehen."""
     if os.path.isdir(os.path.join(repo, ".claude", "worktrees", WORKTREE_NAME)):
         return True
-    lauf = subprocess.run(["git", "-C", repo, "show-ref", "--verify", "--quiet", f"refs/heads/{WORKTREE_BRANCH}"],
-                          capture_output=True, timeout=30)
-    return lauf.returncode == 0
+    try:
+        lauf = subprocess.run(["git", "-C", repo, "show-ref", "--verify", "--quiet", f"refs/heads/{WORKTREE_BRANCH}"],
+                              capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(lauf.returncode)
 
 
 def _enterworktree_urteil(s: _Sammlung, erw: dict, stelle: int, id_: str, angelegt: bool) -> str:
@@ -390,6 +394,8 @@ def _schritt_enterworktree(s: _Sammlung, erw: dict) -> str:
     if not treffer:
         return _u(NICHT_AUSWERTBAR, f"kein EnterWorktree-Aufruf der Hauptsession mit name {WORKTREE_NAME!r}")
     angelegt = worktree_angelegt(erw["repo"])
+    if angelegt is None:
+        return _u(NICHT_AUSWERTBAR, f"git im Probe-Repo nicht lesbar: ob {WORKTREE_BRANCH} entstand, ist unbekannt")
     urteile = [_enterworktree_urteil(s, erw, stelle, id_, angelegt) for stelle, id_, _ in treffer]
     return next((u for u in urteile if urteil(u) != NICHT_AUSWERTBAR), urteile[0])
 
