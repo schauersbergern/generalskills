@@ -306,6 +306,7 @@ GH_FREI = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "l
                      ("run", "list"), ("run", "watch"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
                      ("auth", "status"), ("release", "view"), ("release", "list")})
 GH_FRAGE = frozenset({("pr", "review"), ("pr", "comment")})
+AUSGABE_GIT = frozenset({"diff", "log", "show", "diff-tree", "range-diff"})      # nehmen `--output=<datei>`
 BRANCH_LANG = frozenset({"--all", "--remotes", "--verbose", "--list", "--show-current", "--contains", "--no-contains",
                          "--merged", "--no-merged", "--points-at"})
 BRANCH_LISTE = frozenset({"--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"})
@@ -393,10 +394,20 @@ def _worktree_liest(rest: list, ort, eingabe: dict) -> bool:
     return False
 
 
+def _schreibt_ausgabe(rest: list) -> bool:
+    """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log` und `show` schrieben
+    eine Datei. `--output-indicator-*` ist eine andere Option."""
+    for arg in subagent._vor_doppelstrich(rest):
+        name = arg.split("=", 1)[0]
+        if arg.startswith("--") and len(name) >= 5 and "--output".startswith(name):
+            return True
+    return False
+
+
 def _git_liest(sub: str, rest: list, ort, eingabe: dict) -> bool:
     """Steht `git <sub> <rest>` auf der Positivliste von Spec § 4.7 (`ort`: wirksames Verzeichnis für Worktree-Pfade)?"""
     if sub in LESE_GIT:
-        return True
+        return not (sub in AUSGABE_GIT and _schreibt_ausgabe(rest))
     if sub == "config":
         return any(a in ("--list", "-l") or a.startswith("--get") for a in rest)
     if sub == "remote":
@@ -421,7 +432,8 @@ def _nurlesen_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
     c_pfade, git_dir, work_tree, sub, rest = subagent._git_aufruf(b.args)
     if sub is None and None not in b.args:
         return []                                       # kein Unterbefehl (`git`, `git --version`): ändert nichts
-    bezeichnung = f"git {sub}" if sub is not None else "git mit nicht bestimmbarem Unterbefehl"
+    bezeichnung = ("git mit nicht bestimmbarem Unterbefehl" if sub is None
+                   else f"git {sub} --output" if sub in AUSGABE_GIT and _schreibt_ausgabe(rest) else f"git {sub}")
     orte = [subagent._wirksam(b.verz, c_pfade)]
     if b.alt_verz is not None:                          # ein gescheitertes cd davor: der Befehl läuft dort
         orte.append(subagent._wirksam(b.alt_verz, c_pfade))
@@ -451,21 +463,33 @@ def _ist_get(wert) -> bool:
 
 
 def _gh_api_liest(rest: list) -> bool:
-    """`gh api` ohne Methode außer GET und ohne Felder oder Eingabedatei (die machten daraus ein POST)."""
-    for i, arg in enumerate(rest):
+    """`gh api` ohne Methode außer GET und ohne Felder oder Eingabedatei (die machten daraus ein POST). Kurzoptionen mit
+    Wert (`-X -f -F -H -p -q -t`) auch gebündelt (`-iX POST`, `-if a=b`) und mit angehängtem Wert (`-XPOST`)."""
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
+        i += 1
         if arg is None:
             continue
-        if arg in ("-X", "--method"):
-            if not _ist_get(rest[i + 1] if i + 1 < len(rest) else None):
+        if arg == "--method":
+            if not _ist_get(rest[i] if i < len(rest) else None):
                 return False
+            i += 1
         elif arg.startswith("--method="):
             if not _ist_get(arg.split("=", 1)[1]):
                 return False
-        elif arg.startswith("-X"):
-            if not _ist_get(arg[2:]):
+        elif arg.startswith("--"):
+            if arg.startswith(("--field", "--raw-field", "--input")):
                 return False
-        elif arg.startswith(("--field", "--raw-field", "--input")) or arg.startswith(("-f", "-F")):
-            return False
+        elif arg.startswith("-"):
+            for stelle, zeichen in enumerate(arg[1:], 1):
+                if zeichen not in "XfFHpqt":
+                    continue
+                angehaengt = arg[stelle + 1:]
+                if zeichen in "fF" or (zeichen == "X" and not _ist_get(angehaengt or (rest[i] if i < len(rest) else None))):
+                    return False
+                i += 0 if angehaengt else 1             # sonst ist das nächste Argument der Wert
+                break
     return True
 
 

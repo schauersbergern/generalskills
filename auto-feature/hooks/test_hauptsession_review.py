@@ -137,7 +137,8 @@ class GitAenderndGesperrt(ReviewTestBasis):
                   ("update-ref", "git update-ref -d refs/heads/x"), ("pull", "git pull"), ("restore", "git restore a.txt"),
                   ("cherry-pick", "git cherry-pick abc"), ("am", "git am p.patch"), ("apply", "git apply p.patch"),
                   ("commit", "git status && git commit -m x"), ("commit", "echo x; git -c a=b commit -m x"),
-                  ("commit", f"git -C {self.echt} commit -m x"))
+                  ("commit", f"git -C {self.echt} commit -m x"), ("diff", "git diff --output=x.patch"),
+                  ("log", "git log --output x.txt"), ("show", "git show HEAD --out=x"), ("diff", "git -c a=b diff HEAD --output=p"))
         for sub, befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertNurlesen(self.bash(befehl), f"git {sub}", "echten Repo")
@@ -168,7 +169,7 @@ class GitLesenFrei(ReviewTestBasis):
                 "branch --contains HEAD", "branch --merged main", "branch --no-merged main", "tag", "tag -l", "tag --list 'v*'",
                 "symbolic-ref HEAD", "symbolic-ref --short HEAD", "stash list", "stash show", "worktree list",
                 "worktree prune", f"worktree add --detach {wt} {sha}", f"worktree add --detach {wt}",
-                f"worktree remove {wt}", f"worktree remove --force {wt}", "-c core.pager=cat log", f"-C {self.echt} status",
+                f"worktree remove {wt}", f"worktree remove --force {wt}", "-c core.pager=cat log", "diff --output-indicator-new=+", "diff -- --output=x", f"-C {self.echt} status",
                 "--version", "status && git log -1 | cat", "diff --stat"]
         for befehl in frei:
             with self.subTest(befehl=befehl):
@@ -177,7 +178,7 @@ class GitLesenFrei(ReviewTestBasis):
     def test_dieselben_befehle_im_wegwerf_repo_frei(self):
         """Ein Fehlblock im Wegwerf-Repo hielte Prüfarbeit an, die nur dort probiert (Spec § 4.7)."""
         for befehl in ("git commit -m x", "git checkout -b x", "git stash", "git reset --hard", "git push o x",
-                       "git branch -D x", "git worktree add -b x w", "git add a.txt", "git merge main"):
+                       "git branch -D x", "git worktree add -b x w", "git add a.txt", "git merge main", "git diff --output=x.patch"):
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl, cwd=self.wegwerf))
                 self.assertFrei(self.bash(f"git -C {self.wegwerf} {befehl[4:]}"))      # Startverzeichnis ist das echte Repo
@@ -224,14 +225,9 @@ class StartEnde(ReviewTestBasis):
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 code, out, err = self.bash(befehl, env={"PATH": "/nichtda"})
-                self.assertEqual(code, 2, (out, err))
-                self.assertIn("NS-", err)
-
-    def test_endbefehl_mit_angehaengtem_git_nicht_frei(self):
-        """Die Meldung nennt `NS-HOOK`, wenn der angehängte git-Befehl nicht prüfbar ist (kein git im PATH)."""
-        code, out, err = self.bash(marke.endbefehl(PRL, SITZUNG) + "\ngit commit -m x", env={"PATH": "/nichtda"})
-        self.assertEqual((code, out), (2, ""), err)
-        self.assertIn("NS-HOOK: Prüfung fehlgeschlagen", err)
+                self.assertEqual((code, out), (2, ""), err)
+                # Ein angehängtes git ist ohne git im PATH nicht prüfbar (NS-HOOK), eine Umleitung ein Verstoß.
+                self.assertIn("NS-NURLESEN:" if f"> {self.echt}" in befehl or "tee" in befehl else "NS-HOOK: Prüfung fehlgeschlagen", err)
 
 
 class BashFehler(ReviewTestBasis):
@@ -268,7 +264,8 @@ class Gh(ReviewTestBasis):
                   "gh api -X POST repos/o/r/issues", "gh api --method=PATCH repos/o/r", "gh api -XPUT repos/o/r",
                   "gh api --method DELETE repos/o/r", "gh api repos/o/r -f a=b", "gh api repos/o/r -F a=b",
                   "gh api repos/o/r -fa=b", "gh api repos/o/r --field a=b", "gh api repos/o/r --raw-field a=b",
-                  "gh api repos/o/r --input f.json", "gh api -X GET repos/o/r -f a=b", "gh api -X $M repos/o/r",
+                  "gh api repos/o/r --input f.json", "gh api -iX POST repos/o/r/issues", "gh api -iXPOST repos/o/r",
+                  "gh api -if a=b repos/o/r", "gh api -H x -F a=b repos/o/r", "gh api -X GET -i -f a=b repos/o/r", "gh api -X GET repos/o/r -f a=b", "gh api -X $M repos/o/r",
                   "gh repo create x", "gh repo clone o/r", "gh auth login", "gh auth token", "gh release create v1",
                   "gh run rerun 5", "gh workflow run x", "gh extension exec x", "gh $UNGESETZT view 1", "gh pr $V 12",
                   "gh pr -R view merge 12",         # `-R` verbraucht `view`: gh führt `merge` aus
@@ -283,7 +280,8 @@ class Gh(ReviewTestBasis):
         frei = ("pr view 12", "pr diff 12", "pr checks 12", "pr list", "pr status", "run view 5", "run list", "run watch 5",
                 "issue view 1", "issue list", "repo view", "search prs x", "search code x", "auth status",
                 "release view v1", "release list", "api repos/o/r/pulls/12", "api -X GET repos/o/r",
-                "api --method get repos/o/r", "api --method=GET repos/o/r", "api -XGET repos/o/r", "pr view 12 --json x",
+                "api --method get repos/o/r", "api --method=GET repos/o/r", "api -XGET repos/o/r", "api -i repos/o/r", "api -iX GET repos/o/r", "api -iXGET repos/o/r",
+                "api -H -f repos/o/r", "api -q .x repos/o/r", "pr view 12 --json x",
                 "pr view 12 -R o/r", "api repos/o/r --paginate -H 'a: b'", "--version", "", "pr view 12 > /dev/null")
         for befehl in frei:
             with self.subTest(befehl=befehl):
