@@ -39,6 +39,14 @@ _TEST = re.compile(r"(^|/)(tests?|__tests__|testing|__mocks__|__fixtures__|fixtu
                    r"|(^|/)test_[^/]*\.py\Z")
 
 
+def _grund(stderr: str) -> str:
+    """Der Grund eines git-Fehlers: die erste Zeile `fatal:`/`error:`, sonst die letzte nichtleere (eine `warning:`-Zeile davor
+    verdeckte ihn; die Hilfezeilen dahinter, z. B. `Use '--' to separate paths`, sind nicht der Grund)."""
+    zeilen = [z.strip() for z in stderr.splitlines() if z.strip()]
+    grund = next((z for z in zeilen if z.startswith(("fatal:", "error:"))), zeilen[-1] if zeilen else "kein Text")
+    return grund[:200]
+
+
 def _numstat(laeufer: GitLaeufer, repo: str, basis: str, optionen: list) -> list:
     """Einträge `(hinzugefügt, pfad)` von `git diff --numstat -z <optionen> origin/<basis>...HEAD`.
 
@@ -47,8 +55,7 @@ def _numstat(laeufer: GitLaeufer, repo: str, basis: str, optionen: list) -> list
     bereich = f"origin/{basis}...HEAD"
     lauf = laeufer.git(["diff", "--numstat", "-z", *optionen, bereich], repo)
     if lauf.returncode != 0:
-        zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:200]
-        raise GitFehler(f"git diff {bereich} fehlgeschlagen: {zeile}")
+        raise GitFehler(f"git diff {bereich} fehlgeschlagen: {_grund(lauf.stderr)}")
     felder = lauf.stdout.split("\0")
     eintraege = []
     i = 0
@@ -121,8 +128,7 @@ def _kopf_branch(laeufer: GitLaeufer, repo: str) -> Optional[str]:
         return lauf.stdout.strip() or None
     if lauf.returncode == 1:
         return None
-    zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[-1][:200]
-    raise GitFehler(f"git symbolic-ref HEAD in {repo} fehlgeschlagen: {zeile}")
+    raise GitFehler(f"git symbolic-ref HEAD in {repo} fehlgeschlagen: {_grund(lauf.stderr)}")
 
 
 def _basis_vorhanden(laeufer: GitLaeufer, repo: str, basis: str) -> bool:
@@ -187,8 +193,12 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
 
 
 def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feature_pfad: Optional[str],
-           draft: bool) -> Pruefung:
+           draft: bool, head: Optional[str] = None, fremdes_repo: bool = False) -> Pruefung:
     """Prüft einen PR-Body und sein Repo gegen Spec § 4.4 Nr. 1 bis 7 und sammelt alle Abweichungen.
+
+    `head` (Wert von `--head`/`-H`, `None` = nicht gesetzt) und `fremdes_repo` (`-R`/`--repo` gesetzt) kommen aus dem Aufruf
+    von `gh pr create`: ein anderer Branch als der aktuelle und jedes `-R` sind eine Abweichung (Nr. 2), der Lauf rechnet
+    nur gegen den Worktree des Kopf-Branchs.
 
     `basis=None` (nicht bestimmbar) ist selbst eine Abweichung; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
     ist eine Abweichung mit seinem Text, nie eine leere Zählung. Das Feature-File wird erst nach dem TF-Fund im
@@ -205,6 +215,10 @@ def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feat
         elif "-f" in branch:
             abweichungen.append(_abw(f"Branch-Name {branch!r} enthält „-f“", "aktueller Branch",
                                      "einen Branch ohne „-f“ anlegen und pushen (lokale git-Wrapper halten ihn sonst für Force)"))
+        fremd = (["`-R`/`--repo`"] if fremdes_repo else []) + ([f"`--head {head}`"] if head not in (None, branch) else [])
+        if fremd:
+            abweichungen.append(_abw(f"Kopf und Repo des PRs nicht bestimmbar: {', '.join(fremd)}", "Option von gh pr create",
+                                     "ohne `-R`/`--head` aus dem Worktree des Kopf-Branchs aufrufen"))
         if basis is None:
             abweichungen.append(_abw("Basis nicht bestimmbar: `origin/HEAD` fehlt", "git remote",
                                      "`--base <branch>` angeben"))

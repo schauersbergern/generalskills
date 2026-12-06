@@ -1,4 +1,5 @@
-"""TF3-D2: `pr-check.py zaehle` (Zählung „Tests im Diff“ und Binär-Check, Spec § 4.5, § 4.8), keine Mocks.
+"""TF3-D2: `pr-check.py zaehle` (Zählung „Tests im Diff“ und Binär-Check, Spec § 4.5, § 4.8), keine Mocks. Dazu die
+Exit-Codes von `pr-check.py pruefe` (TF3-D1, `PruefeTest`, Repo-Stand (b)).
 
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
@@ -192,6 +193,83 @@ class ZaehleTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(aus, "")                                           # keine Zählzeile, auch keine mit `+0`
         self.assertIn("origin/fehlt", fehler)
+        self.assertIn("unknown revision", fehler)                           # der Grund von git, nicht seine Hilfezeile dahinter
+
+
+BODY_B = f"""Herkunft: auto-feature
+
+## DoD
+- [x] TF3-D1 Hook sperrt unvollständige PRs
+
+## Verifikation
+- **Tests im Diff:** `{erwartet(DATEIEN_B)}`.
+"""
+FEATURE_FILE_B = "### TF3: PR-Prüfung\n- **TF3-D1** Hook sperrt unvollständige PRs [Test]\n- **TF3-D2** Zählung stimmt [Test]\n"
+
+
+class PruefeTest(unittest.TestCase):
+    """`pr-check.py pruefe` und die Exit-Codes beider Unterbefehle: 0 ok, 1 Abweichungen, 2 Bedienfehler. Ein Handaufruf, der
+    bei einer Abweichung Erfolg meldet (oder bei einem Bedienfehler 1 statt 2 mit Traceback), führte die Hauptsession in die Irre."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.wurzel = os.path.realpath(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, cls.wurzel, ignore_errors=True)
+        cls.home = os.path.join(cls.wurzel, "home")
+        os.makedirs(cls.home)
+        cls.repo = baue_repo(cls.wurzel, "b", DATEIEN_B)
+        cls.feature_file = os.path.join(cls.wurzel, "feature.md")
+        with open(cls.feature_file, "w", encoding="utf-8") as datei:
+            datei.write(FEATURE_FILE_B)
+
+    def body_datei(self, text, name="body.md"):
+        pfad = os.path.join(self.wurzel, name)
+        with open(pfad, "w", encoding="utf-8") as datei:
+            datei.write(text)
+        return pfad
+
+    def pruefe(self, text, *zusatz, repo=None, unterbefehl="pruefe"):
+        args = [unterbefehl, "--basis", "main", "--repo", repo or self.repo]
+        if unterbefehl == "pruefe":
+            args += ["--body-file", self.body_datei(text)]
+        lauf = subprocess.run([PYTHON, PR_CHECK, *args, *zusatz], cwd=self.wurzel, env=umgebung(self.home),
+                              capture_output=True, timeout=TIMEOUT)
+        return lauf.returncode, lauf.stdout.decode("utf-8"), lauf.stderr.decode("utf-8")
+
+    def test_pruefe_exit_codes(self):
+        code, aus, fehler = self.pruefe(BODY_B)
+        self.assertEqual((code, fehler), (0, ""), aus)
+        self.assertEqual(aus.splitlines()[0], "pr-check: ok")
+        self.assertIn("DoD nicht geprüft", aus)                             # ohne --feature-file: Hinweis, kein Fehler
+        with self.subTest(fall="falsche Herkunft"):
+            code, aus, fehler = self.pruefe(BODY_B.replace("Herkunft: auto-feature", "Herkunft: manuell"))
+            self.assertEqual((code, fehler), (1, ""), aus)
+            self.assertIn("Herkunft", aus)
+            self.assertNotIn("pr-check: ok", aus)
+        with self.subTest(fall="--draft"):
+            code, aus, fehler = self.pruefe(BODY_B, "--draft")              # die Option wird sonst nicht durchgereicht
+            self.assertEqual((code, fehler), (1, ""), aus)
+            self.assertIn("nie Draft", aus)
+        with self.subTest(fall="--feature-file mit fehlendem DoD-Punkt"):
+            code, aus, fehler = self.pruefe(BODY_B, "--feature-file", self.feature_file)
+            self.assertEqual((code, fehler), (1, ""), aus)                  # TF3-D2 steht im Feature-File, nicht im Body
+            self.assertIn("TF3-D2", aus)
+
+    def test_bedienfehler_exit_2(self):
+        fehlt = os.path.join(self.wurzel, "gibtsnicht")
+        for unterbefehl in ("pruefe", "zaehle"):
+            with self.subTest(unterbefehl=unterbefehl, fall="Repo-Pfad fehlt"):
+                code, aus, fehler = self.pruefe(BODY_B, repo=fehlt, unterbefehl=unterbefehl)   # git nicht startbar: `Blockiert`
+                self.assertEqual(code, 2, aus)
+                self.assertEqual(aus, "")                                   # kein Traceback, keine Zählzeile
+                self.assertIn("pr-check:", fehler)
+                self.assertNotIn("Traceback", fehler)
+        with self.subTest(fall="Body-Datei fehlt"):
+            lauf = subprocess.run([PYTHON, PR_CHECK, "pruefe", "--basis", "main", "--repo", self.repo, "--body-file",
+                                   os.path.join(self.wurzel, "gibtsnicht.md")], cwd=self.wurzel, env=umgebung(self.home),
+                                  capture_output=True, timeout=TIMEOUT)
+            self.assertEqual((lauf.returncode, lauf.stdout), (2, b""))
+            self.assertNotIn(b"Traceback", lauf.stderr)
 
 
 if __name__ == "__main__":

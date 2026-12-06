@@ -14,7 +14,8 @@ auf stdout.
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
 sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `bash` nur, wenn der
-Befehl ein Regelwort enthält (`REGELWORT_BASH`), `edit` nie; `once` und `skill` enden immer mit Exit 0, `once` ohne jede
+Befehl ein Regelwort enthält (`REGELWORT_BASH`), `pr` nur nach erkanntem `gh pr create` (der Vorfilter läuft vor dem Markenzugriff;
+TF3 Spec § 4.2), `edit` nie; `once` und `skill` enden immer mit Exit 0, `once` ohne jede
 Ausgabe (nur dann gilt der Hook als erfolgreich und wird entfernt).
 """
 from __future__ import annotations
@@ -852,77 +853,145 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
 # ---- NS-PR: `gh pr create` im auto-feature-Lauf (Spec § 4.2 bis § 4.4) ------------------------------------------------
 
 ERSATZ_BODY = "den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen"
+ERSATZ_VERZ = "das `cd` mit festem Pfad, danach `gh pr create --body-file <pfad>`"
 MAX_BODY_BYTES = 1_000_000
+# Optionen von `gh pr create` (pflag): Kurz- auf Langform; mit Wert (auch `-R`), ohne Wert; ohne Wert und unlesbar, weil der
+# PR dann nicht (nur) aus dem geprüften Body entsteht.
+_PR_KURZ = {"a": "assignee", "B": "base", "b": "body", "F": "body-file", "d": "draft", "e": "editor", "f": "fill",
+            "H": "head", "l": "label", "m": "milestone", "p": "project", "r": "reviewer", "R": "repo", "T": "template",
+            "t": "title", "w": "web"}
+_PR_WERT = frozenset({"assignee", "base", "body", "body-file", "head", "label", "milestone", "project", "recover",
+                      "reviewer", "repo", "template", "title"})
+_PR_UNLESBAR = frozenset({"editor", "fill", "fill-first", "fill-verbose", "web"})
+_PR_WAHR = frozenset({"1", "t", "T", "true", "TRUE", "True"})
 
 
-def _pr_create_befehle(befehl: str, eingabe: dict) -> list:
-    """Die Teilbefehle `gh pr create` eines Aufrufs (Kopf nach `_gh_kopf`)."""
-    return [b for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
-            if b.name == "gh" and _gh_kopf(b.args) == ("pr", "create")]
+def _ist_pr_kopf(args: list) -> bool:
+    """`gh pr create`, `gh pr new` oder `gh pr <unbestimmt>` (das Wort kann `create` sein)."""
+    kopf = _gh_kopf(args)
+    return kopf[:1] == ("pr",) and kopf[1:] in (("create",), ("new",), (None,))
 
 
-def _pr_optionen(args: list) -> dict:
-    """`body_file` (Liste der Werte), `base` (letzter Wert, None = nicht bestimmbar, fehlt = nicht gesetzt) und `draft` der
-    Optionen hinter `gh pr create`; in dieser Form nur `--body-file`/`-F`, `--base`/`-B` und `--draft`/`-d`."""
-    i = 0
-    for _ in range(2):                                  # `pr` und `create`, davor ein `-R <repo>` überspringen
-        while i < len(args) and args[i] is not None and args[i].startswith("-"):
-            i += 2 if args[i] in ("-R", "--repo") else 1
+def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
+    """`(Zerlegung, Teilbefehle nach `_ist_pr_kopf`)` eines Aufrufs."""
+    zerlegung = shellzerlegung.zerlege_mit_text(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
+    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args)]
+
+
+def _pr_optionswoerter(args: list, args_roh: list) -> list:
+    """Die Optionen hinter `gh` als `(Name, roh, wert)` nach pflag: `--name wert`, `--name=wert`, `-xwert`, `-x wert`, `-x=wert`,
+    Kurzbündel (`-dB main`); ein Wert-Wort gehört der Option, auch wenn es mit `-` beginnt (`--title -d`). Optionen ohne Wert
+    haben `"true"` oder den Wert hinter `=`. `roh` ist der Wert vor, `wert` nach der Expansion (None = nicht bestimmbar)."""
+    aus, i = [], 0
+    while i < len(args_roh):
+        roh, wort = args_roh[i], args[i]
         i += 1
-    optionen: dict = {"body_file": [], "draft": False}
-    rest = args[i:]
-    j = 0
-    while j < len(rest):
-        arg = rest[j]
-        j += 1
-        if arg is None:
+        if roh.startswith("--"):
+            name = roh[2:].split("=", 1)[0]
+            schritte = [(name, len(name) + 3 if "=" in roh else None)]          # Index des Werts im Wort
+        elif roh.startswith("-") and roh != "-":
+            schritte, j = [], 1
+            while j < len(roh) and roh[j] in _PR_KURZ:
+                name, rest = _PR_KURZ[roh[j]], roh[j + 1:]
+                gleich = rest[:1] == "=" and len(rest) > 1
+                if name in _PR_WERT or gleich:                                  # der Rest des Worts ist der Wert
+                    schritte.append((name, j + 1 + gleich if rest else None))
+                    break
+                schritte.append((name, None))
+                j += 1
+        else:
             continue
-        wert = rest[j] if j < len(rest) else None
-        if arg in ("--body-file", "-F"):
-            optionen["body_file"].append(wert)
-            j += 1
-        elif arg.startswith("--body-file="):
-            optionen["body_file"].append(arg[len("--body-file="):])
-        elif arg in ("--base", "-B"):
-            optionen["base"] = wert
-            j += 1
-        elif arg.startswith("--base="):
-            optionen["base"] = arg[len("--base="):]
-        elif arg in ("--draft", "-d"):
-            optionen["draft"] = True
-    return optionen
+        for name, ab in schritte:
+            if ab is not None:
+                aus.append((name, roh[ab:], None if wort is None else wort[ab:]))
+            elif name in _PR_WERT:                                              # das nächste Wort ist der Wert
+                aus.append((name, *((args_roh[i], args[i]) if i < len(args_roh) else (None, None))))
+                i += 1
+            else:
+                aus.append((name, "true", "true"))
+    return aus
+
+
+def _pr_optionen(args: list, args_roh: list, cat_heredoc) -> dict:
+    """Was die Prüfung von den Optionen von `gh pr create` braucht: `quellen` (je `--body`/`-b` und `--body-file`/`-F` ein Paar
+    `(Option, Wert)`; Wert None = unlesbar), `base` (letzter Wert, None = nicht bestimmbar, Eintrag fehlt = nicht gesetzt),
+    `head` (Liste), `repo` (`-R` gesetzt), `draft` und `unlesbar` (Gründe: `--fill`, `--web`, `--template` …)."""
+    o: dict = {"quellen": [], "head": [], "repo": False, "draft": False, "unlesbar": []}
+    for name, roh, wert in _pr_optionswoerter(args, args_roh):
+        if name == "body":
+            o["quellen"].append(("--body", wert if wert is not None else cat_heredoc(roh)))
+        elif name == "body-file":
+            o["quellen"].append(("--body-file", wert))
+        elif name == "base":
+            o["base"] = wert
+        elif name == "head":
+            o["head"].append(wert)
+        elif name == "repo":
+            o["repo"] = True
+        elif name in ("template", "recover"):
+            o["unlesbar"].append(f"--{name}")
+        elif name == "draft" or name in _PR_UNLESBAR:
+            if wert is None:
+                o["unlesbar"].append(f"--{name} mit nicht bestimmbarem Wert")
+            elif name == "draft":
+                o["draft"] = wert in _PR_WAHR
+            elif wert in _PR_WAHR:
+                o["unlesbar"].append(f"--{name}")
+    return o
+
+
+def _pr_body(b, optionen: dict, zerlegung) -> tuple:
+    """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). `--body-file` gilt nur, wenn `gh pr
+    create` neben `cd` der einzige Teilbefehl ist: ein früherer Teilbefehl könnte die Datei erst schreiben."""
+    quellen = optionen["quellen"]
+    if _gh_kopf(b.args)[1:] == (None,):
+        return None, "Unterbefehl von gh pr nicht bestimmbar"
+    if optionen["unlesbar"]:
+        return None, "Option " + ", ".join(optionen["unlesbar"])
+    if len(quellen) != 1:
+        return None, "kein Body" if not quellen else "mehr als eine Body-Quelle"
+    option, wert = quellen[0]
+    if option == "--body":
+        return (wert, None) if wert is not None else (None, "Body mit nicht bestimmbarer Expansion ($, Backtick, `cat`)")
+    if wert is None:
+        return None, "Pfad von --body-file nicht bestimmbar"
+    if wert == "-":
+        return None, "--body-file - liest stdin"
+    if any(x is not b and x.name != "cd" for x in zerlegung.befehle):
+        return None, "--body-file in einem Aufruf mit weiteren Teilbefehlen (die Datei kann erst dort entstehen)"
+    pfad = os.path.join(b.verz, wert)
+    try:
+        if os.path.getsize(pfad) > MAX_BODY_BYTES:
+            raise OSError("Datei größer als 1 MB")
+        with open(pfad, encoding="utf-8") as datei:
+            return datei.read(), None
+    except (OSError, UnicodeDecodeError) as fehler:
+        return None, f"{pfad} ({type(fehler).__name__})"
 
 
 def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
-    """`NS-PR` für `gh pr create`: liest den Body aus `--body-file`/`-F` und prüft ihn mit `prpruefung.pruefe`. Das Feature-File
-    kommt nur aus den Startdaten der Marke (ohne sie `NS-MARKE`). Hinweise (kein Block) sind `Ergebnis`se der Art `hinweis`."""
+    """`NS-PR` für `gh pr create` und `gh pr new`: liest den Body aus `--body`, `-b`, dem Heredoc `$(cat <<…)`, `--body-file` oder
+    `-F` und prüft ihn mit `prpruefung.pruefe`; ein unlesbarer Body (Spec § 4.3) blockt. Das Feature-File kommt nur aus den
+    Startdaten der Marke (ohne sie `NS-MARKE`). Hinweise (kein Block) sind `Ergebnis`se der Art `hinweis`."""
     import prpruefung                                   # erst hier: ein Importfehler trifft nur den Modus `pr`
     befehl = eingabe.get("tool_input", {}).get("command")
     feature_pfad = marke.verlange_daten(eingabe, "auto-feature", "feature_file")
+    zerlegung, pr_befehle = _pr_create_befehle(befehl, eingabe)
     ergebnisse = []
-    for b in _pr_create_befehle(befehl, eingabe):
-        optionen = _pr_optionen(b.args)
+    for b in pr_befehle:
         if b.verz is None:
-            ergebnisse.append(Ergebnis("block", "NS-PR", "gh pr create bei nicht bestimmbarem Verzeichnis (cd). "
-                                                         f"Stattdessen: {ERSATZ_CD}."))
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Verzeichnis nicht bestimmbar für gh pr create (cd). "
+                                                         f"Stattdessen: {ERSATZ_VERZ}."))
             continue
-        quellen = optionen["body_file"]
-        if len(quellen) != 1 or quellen[0] is None:
-            was = "kein Body" if not quellen else "mehr als eine Body-Quelle oder nicht bestimmbarer Pfad"
-            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {was} (command). Stattdessen: {ERSATZ_BODY}."))
-            continue
-        pfad = os.path.join(b.verz, quellen[0])
-        try:
-            if os.path.getsize(pfad) > MAX_BODY_BYTES:
-                raise OSError("Datei größer als 1 MB")
-            with open(pfad, encoding="utf-8") as datei:
-                text = datei.read()
-        except (OSError, UnicodeDecodeError) as fehler:
-            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {pfad} ({type(fehler).__name__}) (--body-file). "
-                                                         f"Stattdessen: {ERSATZ_BODY}."))
+        optionen = _pr_optionen(b.args, b.args_roh, zerlegung.cat_heredoc)
+        text, grund = _pr_body(b, optionen, zerlegung)
+        if text is None:
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {grund} (command). Stattdessen: {ERSATZ_BODY}."))
             continue
         basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
-        ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"])
+        head = (optionen["head"][-1] or "?") if optionen["head"] else None      # "?" ist kein Branch-Name: nicht bestimmbar
+        ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"],
+                                     head=head, fremdes_repo=optionen["repo"])
         ergebnisse += [Ergebnis("block", "NS-PR", a) for a in ergebnis.abweichungen]
         ergebnisse += [Ergebnis("hinweis", "NS-PR", h) for h in ergebnis.hinweise]
     return ergebnisse
@@ -966,12 +1035,12 @@ def _pruefe(skill: str, modus: str, eingabe: dict, kontext: Kontext) -> list:
 
 
 def _ist_pr_create(befehl, eingabe: dict) -> bool:
-    """Vorfilter des Modus `pr`: enthält der Aufruf einen Teilbefehl `gh pr create`? Kein String und Zerlegungsfehler
-    (`bash` sperrt `gh` dann über das Regelwort) sind kein Treffer."""
+    """Vorfilter des Modus `pr`: enthält der Aufruf einen Teilbefehl `gh pr create` (oder `new`, oder ein unbestimmtes Wort an
+    dieser Stelle)? Kein String und Zerlegungsfehler (`bash` sperrt `gh` dann über das Regelwort) sind kein Treffer."""
     if not isinstance(befehl, str):
         return False
     try:
-        return bool(_pr_create_befehle(befehl, eingabe))
+        return bool(_pr_create_befehle(befehl, eingabe)[1])
     except (shellzerlegung.NichtZerlegbar, Blockiert):
         return False
 
@@ -985,8 +1054,10 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0
         zustand["befehl"] = befehl                  # für das Regelwort beim Fehlerverhalten von `bash`
-    if modus == "pr" and not _ist_pr_create(befehl, eingabe):
-        return 0                                    # Vorfilter vor jedem Markenzugriff (Spec § 4.2)
+    if modus == "pr":
+        if not _ist_pr_create(befehl, eingabe):
+            return 0                                # Vorfilter vor jedem Markenzugriff (Spec § 4.2)
+        zustand["pr_create"] = True                 # ab hier sperrt `_fehler` mit aktiver Marke (fail-closed)
     sitzung = marke.sitzung_aus(eingabe)
     if modus == "once":
         marke.once(skill, sitzung)
@@ -1020,16 +1091,21 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     return 0
 
 
-def _fehler_text(fehler: Exception, art: str) -> str:
+HANDAUFRUF = "Von Hand prüfen: `pr-check.py pruefe --basis <b> --body-file <f> --feature-file <pfad>` (auto-feature/scripts)."
+
+
+def _fehler_text(fehler: Exception, art: str, modus: str = "") -> str:
     """Meldung eines eigenen Fehlers mit aktiver Marke. Ein `NS-HOOK` aus dem Prüfer trägt seinen Rat selbst (`wiederholbar`);
     ein Befehl, den der Parser nicht zerlegt, ist ein Fehler des Befehls (ein geschlossenes Anführungszeichen geht durch); bei
-    jedem anderen Fehler ändert ein Wiederholen nichts."""
+    jedem anderen Fehler ändert ein Wiederholen nichts. Im Modus `pr` folgt der Handaufruf der Prüfung."""
     if isinstance(fehler, Blockiert) and fehler.regel == "NS-HOOK":
-        return str(fehler)
-    if isinstance(fehler, shellzerlegung.NichtZerlegbar):
-        return (f"NS-HOOK: Prüfung fehlgeschlagen ({art}). Der Befehl lässt sich nicht sicher zerlegen. "
+        text = str(fehler)
+    elif isinstance(fehler, shellzerlegung.NichtZerlegbar):
+        text = (f"NS-HOOK: Prüfung fehlgeschlagen ({art}). Der Befehl lässt sich nicht sicher zerlegen. "
                 "Stattdessen: in einfachere Einzelbefehle aufteilen, Anführungszeichen schließen.")
-    return str(hookbasis.hook_fehler(art))
+    else:
+        text = str(hookbasis.hook_fehler(art))
+    return f"{text} {HANDAUFRUF}" if modus == "pr" else text
 
 
 def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
@@ -1038,8 +1114,10 @@ def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
     if modus == "once":
         hookbasis.fehler_loggen(f"once: Lauf-Marke {skill} nicht angelegt ({art}).")
         return 0
-    if sitzung is not None and (modus in FAIL_CLOSED or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
-        _melde(f"{_fehler_text(fehler, art)} {ausweg(skill, sitzung)}")
+    # Fail-closed: `agent`, `bash` mit Regelwort und `pr` nach erkanntem `gh pr create` (Spec § 4.2), jeweils mit aktiver Marke.
+    if sitzung is not None and (modus in FAIL_CLOSED or (modus == "pr" and zustand.get("pr_create"))
+                                or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
+        _melde(f"{_fehler_text(fehler, art, modus)} {ausweg(skill, sitzung)}")
         return 2
     hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({art}); die Prüfung entfällt, der Aufruf läuft weiter.")
     return 0
