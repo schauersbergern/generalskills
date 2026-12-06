@@ -19,7 +19,7 @@ Der aktuelle Stand des Repos umfasst zehn produktiv nutzbare Skills, den F&E-Ski
 | `feature-file` | Macht aus Kundenwunsch, Call-Notiz oder Idee ein Feature-File fuer `auto-feature`: Ist-Stand im Code zuerst, Interview nur fuer Entscheidungen von User oder Kunde, Recherche nur als Default mit Quelle, Builder-Check durch einen frischen `opus-xhigh`, Freigabe-Zeile erst nach OK | `feature-file/SKILL.md` |
 | `security-audit` | Auditiert ganze Node/TS-Repos auf ausnutzbare Luecken: Karte der Angriffsflaeche, bis zu 6 Opus-Reviewer, 2 Pruefer, die jeden P1/P2 widerlegen oder per Docker-PoC im internen Netz belegen; dazu Abhaengigkeiten (osv-scanner, CISA KEV, Erreichbarkeit im Code), Lieferkette (Lockfile, `npm install` statt `npm ci`, offene Install-Skripte) und Secrets in der Git-Historie (gitleaks, Arbeitskopie vor dem Lesen geschwaerzt, Werte nie im Bericht); KI- und Agenten-Apps: Erkennung ueber `package.json` (`ki.py`), eigene Pruefpunkte K1 bis K7 (fremde Inhalte steuern Agenten, Tools mit Wirkung, Modellausgabe in Senken, Geheimnisse im Prompt), belegt per Modell-Mock im internen Docker-Netz, nie gegen eine echte Modell-API; einzige Ausnahme ist der Schalter `dynamisch`: dann spielt `replay.py` den Mitschnitt jedes bestaetigten K1-, K2- und K4-Befunds dreimal gegen Claude Sonnet 5.5 ein (ueber die `claude`-CLI mit dem Abo des Users, als Zusatzbeleg am Befund) und `pentest.py` laesst einen Pentest-Agenten (Claude Sonnet 5.5, die Docker-Instanz und mit `ziel=<host>` zusaetzlich ein von dir in `~/.claude/security-audit/ziele.json` freigegebener Staging-Klon, Funde als Kandidaten mit `quelle` im Bericht, Belege nur aus Docker, der Host nirgends im Bericht) angreifen; Bericht ausserhalb des Repos unter `~/.claude/security-reviews/<repo>/`, Befundliste fuer `/fix-findings` (Eingang ohne PR ab TF5); dazu ein Kundenbericht (Markdown und PDF, Sie-Form, Kundenstufen, Risiko und Massnahme je Befund, ohne Exploit-Details; Kopf mit dem Projektnamen aus `projekt=`); aendert das Repo nie | `security-audit/SKILL.md`, `security-audit/references/*`, `security-audit/scripts/bericht.py`, `security-audit/scripts/poc.py`, `security-audit/scripts/netzregel.py`, `security-audit/scripts/gitkopie.py`, `security-audit/scripts/lieferkette.py`, `security-audit/scripts/ki.py`, `security-audit/scripts/replay.py`, `security-audit/scripts/pentest.py`, `security-audit/scripts/laufrahmen.py`, `security-audit/scripts/prozess.py`, `security-audit/scripts/ziele.py`, `security-audit/scripts/staging.py`, `security-audit/scripts/kundenbericht.py`, `security-audit/scripts/kundenbericht.html5`, `security-audit/docker/llm-mock.mjs`, `security-audit/docker/staging-anfrage.mjs`, `security-audit/evals/run_eval.py` |
 | `architektur-rat` | **Forschung und Entwicklung, in keinen Workflow eingebunden, nur auf ausdruecklichen Wunsch.** Zwei unabhaengige `sonnet-high`-Voten (Pragmatiker, Risiko) zu einer offenen, schwer umkehrbaren Code-/Betriebsentscheidung; Hauptsession entscheidet und dokumentiert beide Voten. Test 2026-11-09: keine bessere Entscheidung als ohne Rat, ~360k Sonnet-Input-Aequivalent je Runde; per `ln -sfn ~/Projects/skillz/nikskills/architektur-rat ~/.claude/skills/architektur-rat` verlinkt (nicht Teil der Standard-Installation unten); er startet nur, wenn der User ausdruecklich einen Architektur-Rat verlangt, nie aus einem anderen Skill; entfernen mit `unlink ~/.claude/skills/architektur-rat` | `architektur-rat/SKILL.md` |
-| `agents/opus-xhigh`, `agents/opus-high`, `agents/sonnet-xhigh`, `agents/sonnet-high` | Subagent-Definitionen mit `effort: xhigh` fuer Reviews bzw. Umsetzung, genutzt von `pr-review-loop`, `auto-feature`, `feature-file` (Builder-Check) und `security-audit` (Reviewer und Pruefer); `sonnet-high` (`effort: high`) fuer die Delta-Reviews in `pr-review-loop`, die Abschlaege nach der Effort-Regel in `auto-feature` und die Voten im F&E-Skill `architektur-rat`; `opus-high` (`effort: high`) nur fuer die Messphase Opus-Effort in `auto-feature` | `agents/*.md` |
+| `agents/opus-xhigh`, `agents/opus-high`, `agents/sonnet-xhigh`, `agents/sonnet-high` | Subagent-Definitionen mit `effort: xhigh` fuer Reviews bzw. Umsetzung, genutzt von `pr-review-loop`, `auto-feature`, `feature-file` (Builder-Check) und `security-audit` (Reviewer und Pruefer); `sonnet-high` (`effort: high`) fuer die Delta-Reviews in `pr-review-loop`, die Abschlaege nach der Effort-Regel in `auto-feature` und die Voten im F&E-Skill `architektur-rat`; `opus-high` (`effort: high`) nur fuer die Messphase Opus-Effort in `auto-feature`; alle vier tragen im Frontmatter Hooks (`auto-feature/hooks/`, Abschnitt „Hooks der Agent-Typen“) | `agents/*.md` |
 
 ## Repository-Struktur
 
@@ -61,6 +61,16 @@ nikskills/
     SKILL.md
   auto-feature/
     SKILL.md
+    evals/
+      hooks/
+        live_probe.py
+    hooks/
+      frontmatter.py
+      hookbasis.py
+      hooktest_hilfe.py
+      shellzerlegung.py
+      subagent.py
+      test_*.py
     references/
       feature-file.md
     scripts/
@@ -432,6 +442,40 @@ Gemeinsame harte Regel: Kein Skill merged oder deployt von sich aus. `fix-findin
 nur auf ausdrückliches Befehlswort des Users (in den Argumenten oder im eigenen Begleitsatz,
 bzw. ein „ja“ auf die Rückfrage, wenn der Merge automatisch deployt); die anderen nie. Auf dem Audit-Weg (Befundliste aus `security-audit`, kein PR) tut es auch `fix-findings` nie.
 
+## Hooks der Agent-Typen (`auto-feature/hooks/`)
+
+Die vier Agent-Typen in `agents/*.md` tragen im Frontmatter Hooks, die `auto-feature/hooks/subagent.py` (`/usr/bin/python3`, nur Standardbibliothek) je Werkzeugaufruf des Subagenten ausführt. Ein Block meldet `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` mit Exit 2. Die Hooks gelten nur im Subagenten, nie in der Hauptsession. **Neue Hooks greifen erst nach dem Merge über die Symlinks `~/.claude/skills` und `~/.claude/agents`**; davor wirkt nur die Prosa im Rumpf der Agent-Typen und in den Skills.
+
+| Regel-ID | Gesperrt | Ersatz |
+|---|---|---|
+| `NS-GIT` | in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push` (auch `--dry-run`), `merge`, `pull`, `cherry-pick`, `clean`, `worktree add/remove/move/prune`, `branch` mit Löschen, Umbenennen oder `--force`. Frei sind `add`, `commit` und lesende Befehle sowie jedes Wegwerf-Repo unter einer Temp-Wurzel | von Hand zurücknehmen (Edit), alten Stand per `git show HEAD:<pfad>` nur lesen; Verlauf mit neuem Commit korrigieren; Push, Merge und Worktrees macht die Hauptsession |
+| `NS-CD` | `cd`/`pushd` mit leerem Ziel oder ungesetzter Variable im Ziel | Pfad wörtlich einsetzen (Variablen gelten nur im selben Bash-Aufruf) |
+| `NS-RM` | `rm` mit ungesetzter Variable im Ziel; `rm -r` als erster Befehl einer Kette | Pfad wörtlich, erst `cd <absoluter Pfad> &&` oder `rm -r` als eigener Aufruf mit absolutem Pfad |
+| `NS-AGENT` | jeder `Agent`-/`Task`-Aufruf | Aufgabe selbst erledigen oder im Bericht als offen melden |
+| `NS-ENDSTAND` | Übergabe (Bericht) mit uncommitteten eigenen Edits (Edit, Write, MultiEdit, NotebookEdit) in einem echten Repo | committen, wenn das Briefing Commits erlaubt, sonst von Hand zurücknehmen (neue Datei: `rm <absoluter Pfad>`), dann erneut übergeben |
+| `NS-HOOK` | Fehler des Hooks selbst (git-Timeout, ungültige Eingabe, nicht zerlegbarer Befehl mit `git`, `cd`, `pushd` oder `rm`, unbekannter Modus) | Befehl vereinfachen; bei `edit`, `handback` und `stop` sperrt der Fehler nie, die Meldung steht dann in `~/.claude/state/generalskills/hookfehler.log` |
+
+Wegwerf-Repos und Messskripte laufen in `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen mit dem Pfad wörtlich statt `$d`. Der Hook-Befehl liegt unter `$HOME/.claude/skills/auto-feature/hooks/`; ohne den Symlink `~/.claude/skills/auto-feature` blockt `bash` in den Agent-Typen, weil das Skript fehlt.
+
+Grenzen, die Betreiber und Agenten kennen müssen:
+
+- Nicht erkannt: Schreiben per Bash (`sed -i`, Umleitung, Skripte; zählt für `NS-ENDSTAND` nie), git-Aliasse, `xargs git`, `find -exec git`, git in Skriptdateien, `python -c` oder `… | bash`, Agentenstart per `claude -p` in Bash, `git apply -R`, `checkout-index` und `read-tree -u`.
+- `general-purpose` als Ersatztyp hat keine Hooks. Dort gelten die Regeln nur als Prosa im Briefing, das deshalb die Befehle nennt.
+- Ein Subagent, der ohne Bericht endet (Hinweis der CLI), gilt als abgebrochen; vor jeder Weiterarbeit in seinem Worktree `git status` prüfen. Ein Auftrag „ändern, aber nicht committen“ endet mit Zurücknehmen oder ohne Bericht.
+- Prüfer, deren `SECURITY_AUDIT_AUSGABE` in einem git-Repo liegt, bekommen `NS-ENDSTAND`: den Ausgabeordner außerhalb von Repos legen.
+- Repos mit inhaltsändernden Filtern (git-lfs, git-crypt) können `NS-ENDSTAND` fälschlich auslösen; der Agent führt dann einmal `git status` aus.
+- Alles unter `$TMPDIR` gilt als Wegwerf; ein breites `$TMPDIR` öffnet die Sperren. Die Hook-Umgebung verantwortet der Betreiber. git vor 2.31 ist ungeprüft (die Annahme lautet sperren); ein lokalisiertes git erkennt „not a git repository“ nicht.
+
+Tests und Live-Probe:
+
+```bash
+/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
+# Live-Probe (startet `claude -p` mit Haiku, keine Testdatei; prüft Matcher, Interpreter und Wirkung im echten Subagenten)
+python3 auto-feature/evals/hooks/live_probe.py <worktree>
+```
+
+Die Probe zeigt nicht, wie Claude Code das Frontmatter unter `~/.claude/agents/` liest; das zeigt erst ein Lauf nach dem Merge.
+
 ## Laufzeitannahmen
 
 Die Skills sind nicht als generisches NPM-Paket aufgebaut, sondern als
@@ -454,3 +498,4 @@ insbesondere Pfade und Ausgabehandling anpassen.
 - `SKILL.md` ist jeweils die kanonische Quelle fuer Trigger und Workflow.
 - Support-Dateien in `references/` und Scripts muessen zur `SKILL.md` passen.
 - **Keine Retro-Regeln.** Die Retro, die aus Review-Befunden Fehlerklassen-Kandidaten für neue Prüfpunkte ableitete, ist seit 2026-11-12 abgeschaltet. Ihr Material waren Fehler, die Reviews und Härtung schon gefangen hatten. Mehr Regeln in den Skills kosten in jedem Lauf Aufmerksamkeit und Tokens, ohne nachweisbar zu helfen. Gelernt wird nur noch aus Ausreißern, also Produktionsbugs und Kundenrückmeldungen, die auf einen Fehler zurückgehen. Daraus folgt bevorzugt eine deterministische Prüfung im betroffenen Repo (Regressionstest, Lint-Regel, CI-Schritt), keine neue Prosa-Regel im Skill. Die bisherigen Kandidaten liegen als Archiv in `~/.claude/fehlerklassen/kandidaten.md`.
+- **Prüfung vor Prosa.** Neue Regeln, die sich ohne Urteil am Werkzeugaufruf, am Repo-Zustand oder an einer Datei entscheiden lassen, entstehen zuerst als Prüfung (Hook oder Skript), Prosa nur für Urteile. Eine neue Regel-ID braucht Zeile in der Tabelle „Hooks der Agent-Typen“, Test in `auto-feature/hooks/` und, wenn sie ein Briefing betrifft, den Satz in den Agent-Typen.

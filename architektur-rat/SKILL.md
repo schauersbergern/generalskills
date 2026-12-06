@@ -32,7 +32,7 @@ Der Rat tritt nur auf Wunsch des Users zusammen. Sinnvoll ist er, wenn **alle dr
    - 2–3 Optionen, „weitere sind erlaubt“
    - Vorgaben wörtlich aus dem Feature-File (`Entschieden`, `Default`, betroffene DoD-IDs), sonst aus Spec oder Vorgaben des Users; Pfad der Repo-`CLAUDE.md`
    - Ist-Stand mit Pfaden und Repo-Pfad
-   - Verbote: nichts ändern, keine schreibenden git-Befehle, keine Subagenten
+   - Verbote: nichts ändern, keine schreibenden git-Befehle, keine Subagenten (NS-AGENT)
 2. **Beide in einer Nachricht parallel starten**, jeweils `Agent(subagent_type: "sonnet-high", model: "sonnet")`, Briefing plus Rolle:
    - **Pragmatiker:** „Empfiehl die einfachste Option, die alle DoD-Punkte und Vorgaben erfüllt. Prüfe gegen den Code, was sie wirklich kostet und was eine spätere Änderung kosten würde.“
    - **Risiko:** „Prüfe jede Option gegen den Code auf Fehlermodi, Datenverlust, Sicherheit, Lock-in und Migrationspfad: Wie käme man zurück? Lies dafür auch die Quellen der beteiligten Bibliotheken.“
