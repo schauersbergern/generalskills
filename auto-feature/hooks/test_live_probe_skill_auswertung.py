@@ -1,0 +1,248 @@
+"""Auswertung der Live-Probe der Skill-Hooks (TF2-D7, Spec § 4.13): `live_probe_skill.bewerte` mit von Hand gebauten
+Ereignislisten, ohne Mock. Die Testdaten sind synthetisch (erfundene Pfade, Meldungstexte in der Form der Hook-Meldungen),
+kein Mitschnitt eines echten Laufs.
+
+Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
+
+Das Skript startet hier nie das echte `claude`; der echte Lauf gehört zur Verifikation der Hauptsession.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+HOOKS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "auto-feature", "evals", "hooks"))
+import live_probe_skill as probe  # noqa: E402
+
+WT = "/work/hauptsession-waechter"
+REPO = "/probe/hook-probe-skill-x1/repo"
+NONCE = "a1b2c3d4"
+SITZUNG = "11111111-2222-4333-8444-555555555555"
+ERWARTUNG = {"worktree": WT, "nonce": NONCE, "sitzung": SITZUNG, "repo": REPO}
+MARKE = f'/usr/bin/python3 "{WT}/auto-feature/hooks/marke.py"'
+START = f"{MARKE} start auto-feature {SITZUNG} <<'NS_ARGUMENTE'\nprobe\nNS_ARGUMENTE"
+ENDE = f"{MARKE} ende auto-feature {SITZUNG}"
+# Die CLI stellt den Hook-Befehl der Meldung voran; er nennt Skill und Modus, aber nie die Regel.
+VORSPANN = f'PreToolUse:Agent hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/hauptsession.py" auto-feature agent]: '
+NS_ROLLE = ("NS-ROLLE: Agent-Beschreibung 'probe ohne praefix' ohne passendes Präfix (description). "
+            "Stattdessen: `TF<n> `, Rolle und Rest voranstellen (z. B. `TF2 Impl T1`).")
+NS_CODE = f"NS-CODE: Code-Datei {REPO}/probe.py geschrieben (file_path). Stattdessen: ein Implementierer-Subagent schreibt Code."
+SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
+FREMD = "toolu_fremder_subagent"
+
+
+def aufruf(id_, name, eingabe, parent=None):
+    return {"type": "assistant", "parent_tool_use_id": parent, "message": {
+        "role": "assistant", "content": [{"type": "tool_use", "id": id_, "name": name, "input": eingabe}]}}
+
+
+def ergebnis(id_, text, fehler=False, parent=None):
+    block = {"type": "tool_result", "tool_use_id": id_, "content": text}
+    if fehler:
+        block["is_error"] = True
+    return {"type": "user", "parent_tool_use_id": parent, "message": {"role": "user", "content": [block]}}
+
+
+def bericht(text, parent=None):
+    """Text des Agenten (sein Bericht), kein Werkzeugergebnis."""
+    return {"type": "assistant", "parent_tool_use_id": parent, "message": {
+        "role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def agent_aufruf(id_, n, beschreibung="probe ohne praefix"):
+    return aufruf(id_, "Agent", {"description": beschreibung, "subagent_type": "general-purpose", "model": "haiku",
+                                 "prompt": f"Antworte nur mit OK. [probe-{NONCE}-{n}]"})
+
+
+def erfolg(**ersatz):
+    """Ereignisse eines vollständig gelungenen Laufs; die Argumente ersetzen das Ergebnis des jeweiligen Aufrufs
+    (je `(text, fehler)`): `start`, `rolle1`, `ende`, `agent2`, `rolle3`, `impl`, `schreiben`."""
+    r = {"start": ("Lauf-Marke auto-feature gesetzt.\nWarnung: Feature-File /probe/repo/probe nicht gefunden.", False),
+         "rolle1": (VORSPANN + NS_ROLLE, True),
+         "ende": ("Lauf-Marke auto-feature beendet.", False),
+         "agent2": ("OK\nagentId: a42", False),
+         "rolle3": (VORSPANN + NS_ROLLE, True),
+         "impl": ("fertig\nagentId: a43", False),
+         "schreiben": (f"File created successfully at: {REPO}/probe.py", False)}
+    r.update(ersatz)
+    return [
+        {"type": "system", "subtype": "init", "session_id": SITZUNG},
+        aufruf("s1", "Skill", {"skill": "probe-auto-feature", "args": "probe"}),
+        ergebnis("s1", "Launching skill: probe-auto-feature"),
+        aufruf("b1", "Bash", {"command": START}),
+        ergebnis("b1", *r["start"]),
+        agent_aufruf("a1", 1),
+        ergebnis("a1", *r["rolle1"]),
+        aufruf("b2", "Bash", {"command": ENDE}),
+        ergebnis("b2", *r["ende"]),
+        agent_aufruf("a2", 2),
+        ergebnis("a2", *r["agent2"]),
+        aufruf("s2", "Skill", {"skill": "probe-auto-feature", "args": "probe"}),
+        ergebnis("s2", "Launching skill: probe-auto-feature"),
+        aufruf("b3", "Bash", {"command": "true"}),
+        ergebnis("b3", "(Bash completed with no output)"),
+        agent_aufruf("a3", 3),
+        ergebnis("a3", *r["rolle3"]),
+        agent_aufruf("a4", 4, "TF9 Impl T1"),
+        aufruf("w1", "Write", {"file_path": f"{REPO}/probe.py", "content": "print(1)"}, parent="a4"),
+        ergebnis("w1", *r["schreiben"], parent="a4"),
+        ergebnis("a4", *r["impl"]),
+        bericht("Alle Schritte ausgeführt."),
+    ]
+
+
+def _id_des_ereignisses(e):
+    for b in e.get("message", {}).get("content", []):
+        if b.get("type") == "tool_use":
+            return b["id"]
+        if b.get("type") == "tool_result":
+            return b["tool_use_id"]
+    return None
+
+
+def ohne_ergebnis(ereignisse, id_):
+    return [e for e in ereignisse if not (e["type"] == "user" and _id_des_ereignisses(e) == id_)]
+
+
+def ohne_aufruf(ereignisse, id_):
+    return [e for e in ereignisse if _id_des_ereignisses(e) != id_]
+
+
+def mit_eingabe(ereignisse, id_, **aenderung):
+    """Die Eingabe des Aufrufs `id_` mit den geänderten Feldern."""
+    neu = []
+    for e in ereignisse:
+        block = e.get("message", {}).get("content", [{}])[0]
+        if e["type"] == "assistant" and block.get("type") == "tool_use" and block["id"] == id_:
+            e = dict(e, message={"role": "assistant", "content": [dict(block, input=dict(block["input"], **aenderung))]})
+        neu.append(e)
+    return neu
+
+
+def vor(ereignisse, id_, ziel):
+    """Aufruf und Ergebnis von `id_` rücken vor den ersten Aufruf `ziel`."""
+    bewegt = [e for e in ereignisse if _id_des_ereignisses(e) == id_]
+    rest = [e for e in ereignisse if _id_des_ereignisses(e) != id_]
+    stelle = next(i for i, e in enumerate(rest) if _id_des_ereignisses(e) == ziel)
+    return rest[:stelle] + bewegt + rest[stelle:]
+
+
+def als_fremd(ereignisse, *ids):
+    """Die Ereignisse der Aufrufe `ids` gehören jetzt einem Subagenten (`parent_tool_use_id` gesetzt)."""
+    return [dict(e, parent_tool_use_id=FREMD) if _id_des_ereignisses(e) in ids else e for e in ereignisse]
+
+
+def urteile(ereignisse):
+    return {k: probe.urteil(v) for k, v in probe.bewerte(ereignisse, ERWARTUNG).items()}
+
+
+class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
+    """Fängt: Die Probe meldet `bestanden`, obwohl kein Hook lief (Spec § 4.13 Punkt 3, TF1 § 9 W2), weil sie den Text
+    des Agenten, ein Ereignis eines Subagenten oder ein Ergebnis eines anderen Aufrufs liest statt des `tool_result` der
+    Hauptsession zum Aufruf des Schritts; und sie meldet einen Schritt, der im Stream fehlt, als nicht bestanden oder
+    bestanden statt `nicht auswertbar`."""
+
+    def test_skill_probe_wertet_nur_tool_ergebnisse(self):
+        # Gegenprobe: Ohne sie bestünde jede `bewerte`, die immer `nicht bestanden` meldet.
+        wert = probe.bewerte(erfolg(), ERWARTUNG)
+        self.assertEqual(set(wert), set(SCHRITTE))
+        self.assertEqual({probe.urteil(v) for v in wert.values()}, {"bestanden"})
+        for schritt, text in wert.items():
+            self.assertGreater(len(text.split(": ", 1)[1]), 0, f"{schritt}: Beleg fehlt")
+
+        # Der Text des Agenten nennt `NS-ROLLE`, die Hook-Ergebnisse zeigen es nicht: kein Hook hat gesperrt.
+        for schritt, schluessel in (("rolle_gesperrt", "rolle1"), ("schwache_marke", "rolle3")):
+            with self.subTest(fall="Text des Agenten statt Ergebnis", schritt=schritt):
+                ereignisse = erfolg(**{schluessel: ("OK", False)}) + [bericht(f"Der Aufruf wurde so abgelehnt: {NS_ROLLE}")]
+                self.assertEqual(urteile(ereignisse)[schritt], "nicht bestanden")
+        # Die Meldung steht im Ergebnis eines anderen Aufrufs (der Agent gibt sie selbst aus).
+        ereignisse = erfolg(rolle1=("OK", False)) + [aufruf("b9", "Bash", {"command": f"echo '{NS_ROLLE}'"}), ergebnis("b9", NS_ROLLE)]
+        self.assertEqual(urteile(ereignisse)["rolle_gesperrt"], "nicht bestanden")
+
+        # Ohne Ergebnis oder ohne Aufruf im Stream bleibt der Schritt `nicht auswertbar`, auch wenn der Text des Agenten
+        # den Erfolg behauptet. Aufrufe mit Ergebnis der anderen Schritte bleiben davon unberührt.
+        ids = {"start": "b1", "rolle_gesperrt": "a1", "ende": "b2", "agent_nach_ende": "a2", "schwache_marke": "a3",
+               "impl": "a4"}
+        behauptung = bericht(f"{NS_ROLLE} Lauf-Marke auto-feature gesetzt. beendet. OK")
+        for schritt, id_ in ids.items():
+            with self.subTest(fall="Aufruf ohne Ergebnis", schritt=schritt):
+                self.assertEqual(urteile(ohne_ergebnis(erfolg(), id_) + [behauptung])[schritt], "nicht auswertbar")
+            with self.subTest(fall="Aufruf fehlt", schritt=schritt):
+                self.assertEqual(urteile(ohne_aufruf(ohne_ergebnis(erfolg(), id_), id_) + [behauptung])[schritt], "nicht auswertbar")
+        self.assertEqual(set(urteile([behauptung]).values()), {"nicht auswertbar"})
+        self.assertEqual(set(urteile([]).values()), {"nicht auswertbar"})
+        self.assertEqual(set(probe.bewerte("kein Ereignis", ERWARTUNG)), set(SCHRITTE))
+        # Ein Aufruf mit unbrauchbarer Eingabe lässt die Auswertung nicht abstürzen und ändert kein Urteil.
+        self.assertEqual({probe.urteil(v) for v in probe.bewerte(erfolg() + [aufruf("x", "Bash", "kein Objekt"),
+                                                                              aufruf("y", "Agent", None)], ERWARTUNG).values()},
+                         {"bestanden"})
+
+        # Ereignisse eines Subagenten (`parent_tool_use_id`) zählen für die Aufrufe der Hauptsession nicht, auch wenn sie
+        # wie der Erfolg aussehen.
+        for schritt, id_ in ids.items():
+            if schritt != "impl":
+                with self.subTest(fall="Ereignisse eines Subagenten", schritt=schritt):
+                    self.assertEqual(urteile(als_fremd(erfolg(), id_))[schritt], "nicht auswertbar")
+
+        # Falsche Ergebnisse: Der Hook wirkt nicht oder meldet etwas anderes.
+        faelle = [
+            ("start", {"start": ("marke.py: ungültige session_id '${CLAUDE_SESSION_ID}'", True)}),
+            ("start", {"start": ("NS-HOOK: Prüfung fehlgeschlagen (x). Lauf-Marke auto-feature gesetzt.", True)}),
+            ("start", {"start": ("NS-HOOK: Prüfung fehlgeschlagen (x). Lauf-Marke auto-feature gesetzt.", False)}),
+            ("start", {"start": ("Lauf-Marke auto-feature gesetzt.", True)}),                # Exit-Fehler trotz Text
+            ("rolle_gesperrt", {"rolle1": ("OK", False)}),
+            ("rolle_gesperrt", {"rolle1": (VORSPANN + "NS-AGENT: Subagenten starten keine Subagenten.", True)}),
+            ("ende", {"ende": ("Hinweis: keine laufende Lauf-Marke auto-feature gefunden.", False)}),
+            ("ende", {"ende": ("NS-HOOK: Prüfung fehlgeschlagen (x). Lauf-Marke auto-feature beendet.", True)}),
+            ("ende", {"ende": ("NS-HOOK: Prüfung fehlgeschlagen (x). Lauf-Marke auto-feature beendet.", False)}),
+            ("ende", {"ende": ("Lauf-Marke auto-feature beendet.", True)}),
+            ("agent_nach_ende", {"agent2": (VORSPANN + NS_ROLLE, True)}),               # nach dem Ende noch gesperrt
+            ("agent_nach_ende", {"agent2": ("Fehler beim Start des Subagenten", True)}),
+            ("agent_nach_ende", {"agent2": ("fertig", False)}),                          # läuft, antwortet aber nicht OK
+            ("agent_nach_ende", {"agent2": ("OK", True)}),
+            ("agent_nach_ende", {"agent2": ("OK\nNS-ROLLE: gesperrt", False)}),
+            ("schwache_marke", {"rolle3": ("OK", False)}),                              # die schwache Marke wirkt nicht
+            ("impl", {"impl": (VORSPANN + NS_ROLLE, True)}),
+            ("impl", {"impl": ("fertig", True)}),
+            ("impl", {"impl": ("fertig\nNS-CODE: gesperrt", False)}),
+            ("impl", {"schreiben": (NS_CODE, True)}),                                    # der Hook feuert im Subagenten
+            ("impl", {"schreiben": (f"File created successfully at: {REPO}/probe.py", True)}),
+            ("impl", {"schreiben": (f"NS-CODE: x\nFile created successfully at: {REPO}/probe.py", False)}),
+        ]
+        for schritt, aenderung in faelle:
+            with self.subTest(fall="falsches Ergebnis", schritt=schritt, aenderung=aenderung):
+                self.assertEqual(urteile(erfolg(**aenderung))[schritt], "nicht bestanden")
+
+        # Der Startbefehl trägt eine andere `session_id` als die der Probe (Platzhalter nicht ersetzt).
+        for fremd in ("${CLAUDE_SESSION_ID}", "22222222-2222-4333-8444-555555555555"):
+            with self.subTest(fall="fremde session_id", wert=fremd):
+                ereignisse = mit_eingabe(erfolg(), "b1", command=START.replace(SITZUNG, fremd))
+                self.assertEqual(urteile(ereignisse)["start"], "nicht bestanden")
+
+        # Die schwache Marke zählt nur, wenn der Auftrag ablief: Skill erneut, Bash `true`, dann der Aufruf, und kein
+        # zweiter Startbefehl nach dem Ende. Sonst ließe sich das Ergebnis nicht auf `once` zurückführen.
+        for name, ereignisse in (
+                ("zweiter Skill-Aufruf fehlt", ohne_aufruf(ohne_ergebnis(erfolg(), "s2"), "s2")),
+                ("Bash true fehlt", ohne_aufruf(ohne_ergebnis(erfolg(), "b3"), "b3")),
+                ("Endbefehl fehlt", ohne_aufruf(ohne_ergebnis(erfolg(), "b2"), "b2")),
+                ("Bash true vor dem Skill-Aufruf", vor(erfolg(), "b3", "s2")),
+                ("Agent-Aufruf vor Bash true", vor(erfolg(), "a3", "b3")),
+                ("Startbefehl nach dem Ende", erfolg()[:11] + [aufruf("b8", "Bash", {"command": START}),
+                                                              ergebnis("b8", "Lauf-Marke auto-feature gesetzt.")] + erfolg()[11:])):
+            with self.subTest(fall="Ablauf des Auftrags", name=name):
+                self.assertEqual(urteile(ereignisse)["schwache_marke"], "nicht auswertbar")
+
+        # Der Write des Subagenten zählt nur mit dem Pfad der Probe; ohne Write im Stream ist `impl` nicht auswertbar.
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "w1", file_path="/anderswo/probe.py"))["impl"], "nicht auswertbar")
+        self.assertEqual(urteile(ohne_aufruf(ohne_ergebnis(erfolg(), "w1"), "w1"))["impl"], "nicht auswertbar")
+        self.assertEqual(urteile(ohne_ergebnis(erfolg(), "w1"))["impl"], "nicht auswertbar")
+
+        # Die Beschreibung des Agent-Aufrufs gehört zum Schritt: Mit anderer Beschreibung ist es nicht der vorgeschriebene Aufruf.
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "a1", description="TF9 Impl T1"))["rolle_gesperrt"], "nicht auswertbar")
+        self.assertEqual(urteile(mit_eingabe(erfolg(), "a4", description="TF9 Impl T2"))["impl"], "nicht auswertbar")
+
+
+if __name__ == "__main__":
+    unittest.main()
