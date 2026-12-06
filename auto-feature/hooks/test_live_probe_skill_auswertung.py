@@ -161,15 +161,22 @@ def vor(ereignisse, id_, ziel):
 def als_fremd(ereignisse, *ids):
     """Die Ereignisse der Aufrufe `ids` gehören jetzt einem Subagenten (`parent_tool_use_id` gesetzt)."""
     return [dict(e, parent_tool_use_id=FREMD) if _id_des_ereignisses(e) in ids else e for e in ereignisse]
+# `tool_result` des Agent-Aufrufs, wenn die CLI den Agenten im Hintergrund startet (`run_in_background` fehlt): weder Bericht noch
+# Handback-Hinweis; der Bericht kommt später in der `task_notification`.
+ASYNC_HINWEIS = ("Async agent launched successfully. (This tool result is internal metadata)\nagentId: a42 (internal ID)\n"
+                 "The agent is working in the background. You will be notified automatically when it completes.")
 
 
 def handback(text, quelle="notification", notification_id="a2", parent=None, aufruf_parent="a2", hinweis=HANDBACK_HINWEIS,
-             fehler=False, davor=()):
+             fehler=False, davor=(), gestartet=None):
     """Der Agent-Aufruf `a2` liefert den Bericht `text` per `SubagentHandback`: Sein `tool_result` ist `hinweis`. Der Bericht
     steht in der `task_notification` (`quelle="notification"`; `tool_use_id` `notification_id`, `parent_tool_use_id` `parent`),
-    im `SubagentHandback`-Aufruf des Subagenten unter `aufruf_parent` (`"aufruf"`), in beiden (`"beide"`) oder nirgends (`None`)."""
+    im `SubagentHandback`-Aufruf des Subagenten unter `aufruf_parent` (`"aufruf"`), in beiden (`"beide"`) oder nirgends (`None`).
+    `gestartet`: `is_backgrounded` des `task_started`-Ereignisses des Aufrufs (`None`: kein solches Ereignis)."""
     neu = []
     for e in erfolg(agent2=(hinweis, fehler)):
+        if gestartet is not None and e["type"] == "user" and _id_des_ereignisses(e) == "a2":
+            neu.append({"type": "system", "subtype": "task_started", "tool_use_id": "a2", "is_backgrounded": gestartet})
         if e["type"] == "user" and _id_des_ereignisses(e) == "a2":
             if quelle in ("aufruf", "beide"):
                 neu.extend(davor)
@@ -291,7 +298,20 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
                  "nicht auswertbar"),
                 ("Bericht steht schon im tool_result", handback("NICHT", hinweis="OK\nagentId: a42"), "bestanden"),
                 ("NS- im tool_result", handback("OK", hinweis=HANDBACK_HINWEIS + "\nNS-ROLLE: gesperrt"), "nicht bestanden"),
-                ("Fehler im tool_result", handback("OK", fehler=True), "nicht bestanden")):
+                ("Fehler im tool_result", handback("OK", fehler=True), "nicht bestanden"),
+                # Fehlt `run_in_background`, startet die CLI den Agenten im Hintergrund: Das `tool_result` ist ein Start-Hinweis.
+                ("im Hintergrund gestartet, Bericht in der Notification", handback("OK", hinweis=ASYNC_HINWEIS), "bestanden"),
+                ("im Hintergrund gestartet, anderer Bericht", handback("NICHT", hinweis=ASYNC_HINWEIS), "nicht bestanden"),
+                ("im Hintergrund gestartet, Bericht im Aufruf", handback("OK", quelle="aufruf", hinweis=ASYNC_HINWEIS),
+                 "bestanden"),
+                ("im Hintergrund gestartet, Bericht in keiner Quelle", handback("OK", quelle=None, hinweis=ASYNC_HINWEIS),
+                 "nicht auswertbar"),
+                ("im Hintergrund gestartet, Hinweis unbekannt", handback("OK", hinweis="Agent gestartet.", gestartet=True),
+                 "bestanden"),
+                ("im Hintergrund gestartet, Hinweis unbekannt, kein Bericht",
+                 handback("OK", quelle=None, hinweis="Agent gestartet.", gestartet=True), "nicht auswertbar"),
+                ("im Vordergrund gestartet, Bericht im tool_result", handback("NICHT", hinweis="OK\nagentId: a42", gestartet=False),
+                 "bestanden")):
             with self.subTest(fall="Bericht per SubagentHandback", name=name):
                 self.assertEqual(urteile(ereignisse)["agent_nach_ende"], soll)
 

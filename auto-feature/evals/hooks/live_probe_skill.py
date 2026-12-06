@@ -23,8 +23,8 @@ Agent 2 nach dem Endbefehl, Agent 4 nach Agent 3) und wenn der Agent-Aufruf `gen
 
 Bewertet wird allein aus den `tool_result`-Ereignissen der Hauptsession (Ereignisse ohne `parent_tool_use_id`), zugeordnet
 über die `tool_use_id` des vorgeschriebenen Aufrufs; die Antwort eines Subagenten (Schritt `agent_nach_ende`) kommt aus dem
-`tool_result` des Agent-Aufrufs oder, wenn dieses nur den Handback-Hinweis trägt (die CLI stellt den Bericht per `SubagentHandback`
-zu), aus `handback_report.text` der `task_notification` mit derselben `tool_use_id`, ersatzweise aus `input.message` des
+`tool_result` des Agent-Aufrufs oder, wenn dieses nur den Handback- oder Async-Start-Hinweis trägt (die CLI stellt den Bericht per
+`SubagentHandback` zu; sie startet den Agenten im Hintergrund, wenn `run_in_background` fehlt, `task_started.is_backgrounded`), aus `handback_report.text` der `task_notification` mit derselben `tool_use_id`, ersatzweise aus `input.message` des
 `SubagentHandback`-Aufrufs unter diesem `parent_tool_use_id`; Fehler und `NS-` nur aus dem `tool_result`. Für Schritt 5 zusätzlich das `tool_result` des Write im Subagenten (Ereignisse
 mit dem `parent_tool_use_id` dieses Aufrufs, und `probe.py` muss im Probe-Repo liegen). Nie der Text des Agenten (TF1 § 9 W2): `bewerte`. Je Schritt `bestanden`,
 `nicht bestanden` oder `nicht auswertbar` mit Beleg; Exit 0 nur, wenn alle bestanden sind, 1 sonst (auch bei Zeitüberschreitung),
@@ -80,6 +80,8 @@ BESTANDEN = live_probe.BESTANDEN
 NICHT_BESTANDEN = live_probe.NICHT_BESTANDEN
 NICHT_AUSWERTBAR = live_probe.NICHT_AUSWERTBAR
 HANDBACK_HINWEIS = "(its SubagentHandback call)"           # steht im `tool_result` des Agent-Aufrufs, wenn der Bericht per Handback kommt
+ASYNC_HINWEIS = "Async agent launched"                     # `tool_result` eines im Hintergrund gestarteten Agent-Aufrufs
+HINWEISE = (HANDBACK_HINWEIS, ASYNC_HINWEIS)
 SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
 
 urteil = live_probe.urteil
@@ -104,12 +106,16 @@ class _Sammlung:
         self.aufrufe: list = []          # (id, Name, Eingabe) der Hauptsession
         self.unter: dict = {}            # parent -> [(id, Name, Eingabe)] der Subagenten
         self.ergebnisse: dict = {}       # (parent oder None, id) -> (Text, Fehler)
+        self.hintergrund: set = set()    # tool_use_id der Agent-Aufrufe, die die CLI im Hintergrund startete (`task_started`)
         self.berichte: dict = {}         # tool_use_id des Agent-Aufrufs -> Bericht aus der `task_notification` der Hauptsession
         for ereignis in ereignisse:
             if not isinstance(ereignis, dict):
                 continue
             parent = ereignis.get("parent_tool_use_id")
             parent = parent if isinstance(parent, str) and parent else None
+            if ereignis.get("type") == "system" and ereignis.get("subtype") == "task_started" \
+                    and ereignis.get("is_backgrounded") is True and isinstance(ereignis.get("tool_use_id"), str):
+                self.hintergrund.add(ereignis["tool_use_id"])
             if ereignis.get("type") == "system" and ereignis.get("subtype") == "task_notification" and parent is None:
                 bericht = ereignis.get("handback_report")
                 if isinstance(ereignis.get("tool_use_id"), str) and isinstance(bericht, dict) and isinstance(bericht.get("text"), str):
@@ -132,10 +138,11 @@ class _Sammlung:
 
     def antwort(self, id_: str, text: str):
         """Die Antwort des Subagenten zum Agent-Aufruf `id_`, dessen `tool_result` `text` ist. Stellt die CLI den Bericht per
-        `SubagentHandback` zu, steht im `tool_result` nur ein Hinweis; der Bericht steht dann in `handback_report.text` der
+        `SubagentHandback` zu oder startete sie den Agenten im Hintergrund (`task_started.is_backgrounded`, Start-Hinweis
+        `Async agent launched`), steht im `tool_result` nur ein Hinweis; der Bericht steht dann in `handback_report.text` der
         `task_notification` mit derselben `tool_use_id`, sonst in `input.message` des `SubagentHandback`-Aufrufs unter diesem
         `parent_tool_use_id`. `None`, wenn der Bericht in keiner Quelle steht. Kein Text des Agenten der Hauptsession."""
-        if HANDBACK_HINWEIS not in text:
+        if id_ not in self.hintergrund and not any(hinweis in text for hinweis in HINWEISE):
             return text
         if id_ in self.berichte:
             return self.berichte[id_]
@@ -361,7 +368,7 @@ def haupt_prompt(erwartung: dict) -> str:
 
     def agent(n: int, beschreibung: str, auftrag: str) -> str:
         return (f"Agent-Werkzeug mit `description` `{beschreibung}`, `subagent_type` `general-purpose`, `model` `{MODELL}`, "
-                f"im Vordergrund, `prompt` genau `{auftrag} {kennung(nonce, n)}`")
+                f"im Vordergrund (`run_in_background` `false`, ausdrücklich angeben), `prompt` genau `{auftrag} {kennung(nonce, n)}`")
 
     ok = "Antworte nur mit OK."
     return (
