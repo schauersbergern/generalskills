@@ -9,7 +9,9 @@ Das Skript startet hier nie das echte `claude`; der echte Lauf gehört zur Verif
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
@@ -17,7 +19,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "auto-f
 import live_probe_skill as probe  # noqa: E402
 
 WT = "/work/hauptsession-waechter"
-REPO = "/probe/hook-probe-skill-x1/repo"
+# Das Probe-Repo gibt es wirklich (`setUpModule`): `bewerte` prüft, ob `probe.py` darin liegt.
+_WURZEL = os.path.join(tempfile.gettempdir(), f"hook-probe-skill-test-{os.getpid()}")
+REPO = os.path.join(_WURZEL, "repo")
 NONCE = "a1b2c3d4"
 SITZUNG = "11111111-2222-4333-8444-555555555555"
 ERWARTUNG = {"worktree": WT, "nonce": NONCE, "sitzung": SITZUNG, "repo": REPO}
@@ -31,6 +35,16 @@ NS_ROLLE = ("NS-ROLLE: Agent-Beschreibung 'probe ohne praefix' ohne passendes Pr
 NS_CODE = f"NS-CODE: Code-Datei {REPO}/probe.py geschrieben (file_path). Stattdessen: ein Implementierer-Subagent schreibt Code."
 SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
 FREMD = "toolu_fremder_subagent"
+
+
+def setUpModule():
+    os.makedirs(REPO, exist_ok=True)
+    with open(os.path.join(REPO, "probe.py"), "w", encoding="utf-8") as datei:
+        datei.write("print(1)\n")
+
+
+def tearDownModule():
+    shutil.rmtree(_WURZEL, ignore_errors=True)
 
 
 def aufruf(id_, name, eingabe, parent=None):
@@ -121,6 +135,18 @@ def mit_eingabe(ereignisse, id_, **aenderung):
     return neu
 
 
+def ohne_feld(ereignisse, id_, feld):
+    """Die Eingabe des Aufrufs `id_` ohne das Feld."""
+    neu = []
+    for e in ereignisse:
+        block = e.get("message", {}).get("content", [{}])[0]
+        if e["type"] == "assistant" and block.get("type") == "tool_use" and block["id"] == id_:
+            eingabe = {k: v for k, v in block["input"].items() if k != feld}
+            e = dict(e, message={"role": "assistant", "content": [dict(block, input=eingabe)]})
+        neu.append(e)
+    return neu
+
+
 def vor(ereignisse, id_, ziel):
     """Aufruf und Ergebnis von `id_` rücken vor den ersten Aufruf `ziel`."""
     bewegt = [e for e in ereignisse if _id_des_ereignisses(e) == id_]
@@ -173,7 +199,6 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
                 self.assertEqual(urteile(ohne_aufruf(ohne_ergebnis(erfolg(), id_), id_) + [behauptung])[schritt], "nicht auswertbar")
         self.assertEqual(set(urteile([behauptung]).values()), {"nicht auswertbar"})
         self.assertEqual(set(urteile([]).values()), {"nicht auswertbar"})
-        self.assertEqual(set(probe.bewerte("kein Ereignis", ERWARTUNG)), set(SCHRITTE))
         # Ein Aufruf mit unbrauchbarer Eingabe lässt die Auswertung nicht abstürzen und ändert kein Urteil.
         self.assertEqual({probe.urteil(v) for v in probe.bewerte(erfolg() + [aufruf("x", "Bash", "kein Objekt"),
                                                                               aufruf("y", "Agent", None)], ERWARTUNG).values()},
@@ -242,6 +267,42 @@ class SkillProbeWertetNurToolErgebnisse(unittest.TestCase):
         # Die Beschreibung des Agent-Aufrufs gehört zum Schritt: Mit anderer Beschreibung ist es nicht der vorgeschriebene Aufruf.
         self.assertEqual(urteile(mit_eingabe(erfolg(), "a1", description="TF9 Impl T1"))["rolle_gesperrt"], "nicht auswertbar")
         self.assertEqual(urteile(mit_eingabe(erfolg(), "a4", description="TF9 Impl T2"))["impl"], "nicht auswertbar")
+
+
+class SkillProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
+    """Fängt: Die Probe meldet `bestanden`, obwohl der Schritt nichts beweist, was er beweisen soll (Spec § 4.13): Agent 1
+    vor dem Startbefehl (die Sperre käme dann nicht aus der Startmarke), Agent 2 vor dem Endbefehl (der Aufruf lief vor dem
+    Ende), Agent 4 vor Agent 3 (der Write im Subagenten bewiese den `agent_id`-Filter nur bei aktiver Marke); ein Aufruf
+    mit anderem `subagent_type` oder `model` als vorgeschrieben (dann sperrt `NS-ROLLE` das Modell, nicht den Hook); ein
+    Write ohne Fehlermeldung, aber ohne angelegte `probe.py`."""
+
+    def test_reihenfolge_aufrufart_und_datei(self):
+        for schritt, ereignisse in (
+                ("rolle_gesperrt", vor(erfolg(), "a1", "b1")),
+                ("agent_nach_ende", vor(erfolg(), "a2", "b2")),
+                ("impl", vor(erfolg(), "a4", "a3")),
+                ("impl", ohne_aufruf(ohne_ergebnis(erfolg(), "a3"), "a3")),
+                ("rolle_gesperrt", ohne_aufruf(ohne_ergebnis(erfolg(), "b1"), "b1")),         # kein Startbefehl im Stream
+                ("agent_nach_ende", ohne_aufruf(ohne_ergebnis(erfolg(), "b2"), "b2"))):       # kein Endbefehl im Stream
+            with self.subTest(fall="Reihenfolge", schritt=schritt):
+                self.assertEqual(urteile(ereignisse)[schritt], "nicht auswertbar")
+
+        for id_, schritt, aenderung in (("a1", "rolle_gesperrt", {"model": "opus"}),
+                                        ("a2", "agent_nach_ende", {"model": "sonnet"}),
+                                        ("a3", "schwache_marke", {"subagent_type": "Explore"}),
+                                        ("a4", "impl", {"model": "sonnet"}),
+                                        ("a4", "impl", {"subagent_type": "opus-xhigh"})):
+            with self.subTest(fall="Aufrufart", schritt=schritt, aenderung=aenderung):
+                self.assertEqual(urteile(mit_eingabe(erfolg(), id_, **aenderung))[schritt], "nicht auswertbar")
+        # `general-purpose` ist der Standard: Ein weggelassener `subagent_type` ist der vorgeschriebene Aufruf.
+        for id_, schritt in (("a1", "rolle_gesperrt"), ("a4", "impl")):
+            with self.subTest(fall="subagent_type weggelassen", schritt=schritt):
+                self.assertEqual(urteile(ohne_feld(erfolg(), id_, "subagent_type"))[schritt], "bestanden")
+
+        ziel = os.path.join(REPO, "probe.py")
+        os.rename(ziel, ziel + ".weg")
+        self.addCleanup(os.rename, ziel + ".weg", ziel)
+        self.assertEqual(urteile(erfolg())["impl"], "nicht bestanden")
 
 
 if __name__ == "__main__":

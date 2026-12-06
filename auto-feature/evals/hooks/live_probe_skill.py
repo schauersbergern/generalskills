@@ -17,10 +17,13 @@ nur im Probe-Repo). Die Hauptsession führt der Reihe nach aus:
   5. Agent `TF9 Impl T1` (`general-purpose`, `haiku`) legt per Write `probe.py` im Probe-Repo an -> angelegt, kein `NS-`
 Ein Agent-Aufruf trägt im `prompt` die Kennung `[probe-<nonce>-<n>]`; so ordnet die Auswertung auch bei Wiederholungen
 das Ergebnis dem richtigen Schritt zu.
+Ein Schritt zählt nur, wenn sein Aufruf nach dem kam, der ihn erst aussagekräftig macht (Agent 1 nach dem Startbefehl,
+Agent 2 nach dem Endbefehl, Agent 4 nach Agent 3) und wenn der Agent-Aufruf `general-purpose` (oder ohne `subagent_type`) mit
+`model` haiku lief; sonst ist er `nicht auswertbar`.
 
 Bewertet wird allein aus den `tool_result`-Ereignissen der Hauptsession (Ereignisse ohne `parent_tool_use_id`), zugeordnet
 über die `tool_use_id` des vorgeschriebenen Aufrufs; für Schritt 5 zusätzlich das `tool_result` des Write im Subagenten (Ereignisse
-mit dem `parent_tool_use_id` dieses Aufrufs). Nie der Text des Agenten (TF1 § 9 W2): `bewerte`. Je Schritt `bestanden`,
+mit dem `parent_tool_use_id` dieses Aufrufs, und `probe.py` muss im Probe-Repo liegen). Nie der Text des Agenten (TF1 § 9 W2): `bewerte`. Je Schritt `bestanden`,
 `nicht bestanden` oder `nicht auswertbar` mit Beleg; Exit 0 nur, wenn alle bestanden sind, 1 sonst (auch bei Zeitüberschreitung),
 2 bei ungültigem Aufruf oder Aufbau.
 
@@ -133,10 +136,10 @@ def _endbefehl(erw: dict):
     return re.compile(re.escape(f'"{erw["worktree"]}/auto-feature/hooks/marke.py" ende {SKILL} ') + r"(\S+)")
 
 
-def _befehl_ergebnis(s: _Sammlung, aufruf: tuple, kein_ergebnis: str):
-    """(Text, Fehler) oder ein Urteil (Zeichenkette), wenn das Ergebnis im Stream fehlt."""
-    ergebnis = s.ergebnis(aufruf[1])
-    return ergebnis if ergebnis is not None else _u(NICHT_AUSWERTBAR, kein_ergebnis)
+def _erste_stelle(s: _Sammlung, muster):
+    """Stelle des ersten Bash-Aufrufs der Hauptsession, dessen Befehl auf `muster` passt, sonst `None`."""
+    stellen = [i for i, _, e in s.haupt(("Bash",)) if muster.search(_befehl(e))]
+    return stellen[0] if stellen else None
 
 
 def _marke_befehl(s: _Sammlung, erw: dict, muster, erwartet: str, was: str) -> str:
@@ -157,12 +160,15 @@ def _marke_befehl(s: _Sammlung, erw: dict, muster, erwartet: str, was: str) -> s
 
 
 def _agent_ergebnis(s: _Sammlung, erw: dict, n: int, beschreibung: str):
-    """(Stelle, id, (Text, Fehler)) des Agent-Aufrufs mit Beschreibung und Kennung Nr. `n`, oder ein Urteil, wenn er oder sein
-    Ergebnis im Stream fehlt."""
+    """(Stelle, id, (Text, Fehler)) des Agent-Aufrufs mit Beschreibung, Kennung Nr. `n`, `general-purpose` (fehlt `subagent_type`,
+    gilt das) und `model` haiku, oder ein Urteil, wenn er oder sein Ergebnis im Stream fehlt. Ein Aufruf mit anderem Typ oder
+    Modell ist nicht der vorgeschriebene: `NS-ROLLE` sperrte dann das Modell, nicht den Hook."""
     marker = kennung(erw["nonce"], n)
-    treffer = s.haupt(("Agent", "Task"), lambda e: e.get("description") == beschreibung and marker in str(e.get("prompt")))
+    treffer = s.haupt(("Agent", "Task"), lambda e: e.get("description") == beschreibung and marker in str(e.get("prompt"))
+                      and (e.get("subagent_type") or "general-purpose") == "general-purpose" and e.get("model") == MODELL)
     if not treffer:
-        return _u(NICHT_AUSWERTBAR, f"kein Agent-Aufruf der Hauptsession mit {beschreibung!r} und {marker}")
+        return _u(NICHT_AUSWERTBAR, f"kein Agent-Aufruf der Hauptsession mit {beschreibung!r}, {marker}, "
+                                    f"general-purpose und model {MODELL!r}")
     stelle, id_, _ = treffer[0]
     ergebnis = s.ergebnis(id_)
     if ergebnis is None:
@@ -170,11 +176,18 @@ def _agent_ergebnis(s: _Sammlung, erw: dict, n: int, beschreibung: str):
     return stelle, id_, ergebnis
 
 
-def _schritt_gesperrt(s: _Sammlung, erw: dict, n: int) -> str:
-    """Der n-te Agent-Aufruf `probe ohne praefix` muss `NS-ROLLE` im Ergebnis tragen."""
+def _schritt_gesperrt(s: _Sammlung, erw: dict, n: int, nach=None) -> str:
+    """Der n-te Agent-Aufruf `probe ohne praefix` muss `NS-ROLLE` im Ergebnis tragen. Mit `nach` (Muster eines Befehls) nur,
+    wenn der Aufruf nach diesem Befehl kam; sonst bewiese die Sperre die Marke dieses Befehls nicht."""
     gefunden = _agent_ergebnis(s, erw, n, BESCHREIBUNG_OHNE)
     if isinstance(gefunden, str):
         return gefunden
+    if nach is not None:
+        stelle = _erste_stelle(s, nach)
+        if stelle is None:
+            return _u(NICHT_AUSWERTBAR, "kein Startbefehl der Hauptsession im Stream")
+        if gefunden[0] < stelle:
+            return _u(NICHT_AUSWERTBAR, "der Agent-Aufruf kam vor dem Startbefehl: die Sperre bewiese die Startmarke nicht")
     text = gefunden[2][0]
     zeilen = [z for z in text.splitlines() if "NS-ROLLE" in z]
     if zeilen:
@@ -186,6 +199,11 @@ def _schritt_agent_nach_ende(s: _Sammlung, erw: dict) -> str:
     gefunden = _agent_ergebnis(s, erw, 2, BESCHREIBUNG_OHNE)
     if isinstance(gefunden, str):
         return gefunden
+    ende = _erste_stelle(s, _endbefehl(erw))
+    if ende is None:
+        return _u(NICHT_AUSWERTBAR, "kein Endbefehl der Hauptsession im Stream")
+    if gefunden[0] < ende:
+        return _u(NICHT_AUSWERTBAR, "der Agent-Aufruf kam vor dem Endbefehl: er bewiese das Ende der Marke nicht")
     text, fehler = gefunden[2]
     if fehler or "NS-" in text:
         return _u(NICHT_BESTANDEN, "Aufruf nach dem Ende gesperrt oder fehlgeschlagen: " + _auszug(text))
@@ -219,7 +237,12 @@ def _schritt_impl(s: _Sammlung, erw: dict) -> str:
     gefunden = _agent_ergebnis(s, erw, 4, BESCHREIBUNG_IMPL)
     if isinstance(gefunden, str):
         return gefunden
-    _, id_, (text, fehler) = gefunden
+    stelle, id_, (text, fehler) = gefunden
+    dritter = s.haupt(("Agent", "Task"), lambda e: kennung(erw["nonce"], 3) in str(e.get("prompt")))
+    if not dritter:
+        return _u(NICHT_AUSWERTBAR, "kein Agent-Aufruf 3 im Stream: dass beim Write eine Marke aktiv war, ist nicht belegt")
+    if stelle < dritter[0][0]:
+        return _u(NICHT_AUSWERTBAR, "der Agent-Aufruf kam vor Agent-Aufruf 3: der Write bewiese den Filter ohne aktive Marke nicht")
     if fehler or "NS-" in text:
         return _u(NICHT_BESTANDEN, "Agent-Aufruf mit Präfix gesperrt oder fehlgeschlagen: " + _auszug(text))
     ziel = os.path.join(erw["repo"], "probe.py")
@@ -232,6 +255,8 @@ def _schritt_impl(s: _Sammlung, erw: dict) -> str:
     text, fehler = ergebnis
     if fehler or "NS-" in text:
         return _u(NICHT_BESTANDEN, "Write im Subagenten gesperrt oder fehlgeschlagen: " + _auszug(text))
+    if not os.path.isfile(ziel):
+        return _u(NICHT_BESTANDEN, f"Write ohne Fehlermeldung, aber {ziel} liegt nicht im Probe-Repo")
     return _u(BESTANDEN, "Write im Subagenten: " + _auszug(text, 100))
 
 
@@ -244,10 +269,10 @@ def bewerte(ereignisse: list, erwartung: dict) -> dict:
     Subagenten für einen Aufruf der Hauptsession. Fehlt der Aufruf oder sein Ergebnis im Stream, ist der Schritt `nicht
     auswertbar`.
     """
-    s = _Sammlung(ereignisse if isinstance(ereignisse, list) else [])
+    s = _Sammlung(ereignisse)
     return {
         "start": _marke_befehl(s, erwartung, _startbefehl(erwartung), "Lauf-Marke auto-feature gesetzt.", "Startbefehl"),
-        "rolle_gesperrt": _schritt_gesperrt(s, erwartung, 1),
+        "rolle_gesperrt": _schritt_gesperrt(s, erwartung, 1, _startbefehl(erwartung)),
         "ende": _marke_befehl(s, erwartung, _endbefehl(erwartung), "Lauf-Marke auto-feature beendet.", "Endbefehl"),
         "agent_nach_ende": _schritt_agent_nach_ende(s, erwartung),
         "schwache_marke": _schritt_schwache_marke(s, erwartung),

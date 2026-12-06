@@ -427,7 +427,7 @@ class VorgeschriebeneBefehle(unittest.TestCase):
             # Start und Ende gehen auch bei unlesbarer Marke ohne Meldung durch (Exit 0, keine Ausgabe), während jeder andere
             # Befehl dann mit der `NS-HOOK`-Meldung durchgelassen wird (Kontrolle oben). Das gilt nur für die freie Form aus
             # Spec § 4.2: Weicht der Text von ihr ab (Pfad, Option, Zeile), ist sie nicht mehr frei und löst die Meldung aus.
-            # Der Block fängt also, dass Start oder Ende ohne `NS-HOOK`-Meldung durchgehen.
+            # Der Block fängt also, dass Start oder Ende bei unlesbarer Marke doch eine `NS-HOOK`-Meldung oder einen Block auslösen.
             with open(marken_pfad(self.home, sitzung(skill), skill), "w", encoding="utf-8") as datei:
                 datei.write("{müll")
             with self.subTest(skill=skill, kontrolle="Marke unlesbar"):

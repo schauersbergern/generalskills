@@ -54,7 +54,7 @@ Feature-File: `$ARGUMENTS`
 
 ## Start
 
-**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke auto-feature gesetzt.`). Sie schaltet die Wächter-Hooks dieses Skills ein; ohne sie prüfen sie nichts. Der Befehl gilt auch bei einer Fortsetzung (Schritt 0), nach Kompaktierung und nach `/clear`, denn dann sind die Hooks des Skills fort, die Marke bleibt liegen.
+**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke auto-feature gesetzt.`). Sie schaltet die Wächter-Hooks dieses Skills ein; ohne sie prüfen sie nichts. Der Befehl gilt auch bei einer Fortsetzung (Schritt 0) und nach Kompaktierung; nach `/clear` und `/resume` sind die Hooks des Skills fort (die Marke bleibt liegen) und kommen erst mit dem neuen Skill-Aufruf zurück, dessen erster Schritt dieser Befehl ist.
 
 ```
 /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" start auto-feature ${CLAUDE_SESSION_ID} <<'NS_ARGUMENTE'

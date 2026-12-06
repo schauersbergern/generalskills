@@ -3,7 +3,8 @@
     marke.py start <skill> <sitzung>   Startbefehl; der Argumenttext kommt von stdin (nur bei `auto-feature` gelesen)
     marke.py ende <skill> <sitzung>    Endbefehl
 
-Die CLI antwortet mit einer Zeile auf stdout und Exit 0; jeder Fehler (ungültige ID, unbekannter Skill, nicht
+Die CLI antwortet auf stdout mit der Meldung (`Lauf-Marke <skill> gesetzt.` bzw. `beendet.`, danach höchstens eine Warnung oder
+ein Hinweis) und Exit 0; jeder Fehler (ungültige ID, unbekannter Skill, nicht
 schreibbarer Ordner) ist Exit 1 mit der Meldung auf stderr. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 Eine Marke je Skill und Sitzung unter `<Zustandsordner>/marken/<session_id>/<skill>.json`. Letzte Aktivität ist die

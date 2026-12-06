@@ -3,10 +3,10 @@
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
 Marke-CLI und Hook laufen als Kindprozess (`hooktest_hilfe`), mit festem `HOME` je Test, damit die Marken über mehrere
-Aufrufe bestehen bleiben. Gelesen wird danach mit dem Modul `marke`; dafür steht `HOME` auch im Testprozess auf dem
-Testordner, sonst läsen `aktive_marke` und `verlange_daten` den echten `~/.claude/state`.
-
-Die Wirkung der Marke auf einen Prüfer (Block mit und ohne aktive Marke) prüft Task 2 am ersten echten Prüfer.
+Aufrufe bestehen bleiben. Ob ein Wächter wirkt, liest `wirkt` am Hook-Prozess ab (Sonde: ein Agent-Aufruf ohne Präfix ist
+mit aktiver Marke gesperrt, sonst frei), nie am Innenleben des Moduls. Nur die Modul-API für TF3/TF4 (`verlange_daten`,
+`aktive_marke` mit ihrem `ValueError`-Vertrag) wird direkt aufgerufen; dafür steht `HOME` auch im Testprozess auf dem
+Testordner, sonst läsen sie den echten `~/.claude/state`.
 """
 from __future__ import annotations
 
@@ -69,8 +69,16 @@ class MarkeTestBasis(unittest.TestCase):
         # `once` endet immer mit Exit 0 ohne Ausgabe: nur dann gilt der Hook als erfolgreich und wird entfernt.
         self.assertEqual(self.haupt(skill, "once", sitzung), (0, "", ""))
 
-    def aktiv(self, skill, sitzung=SITZUNG):
-        return marke.aktive_marke(skill, sitzung)
+    SONDE = {"description": "ohne praefix", "subagent_type": "sonnet-high", "model": "sonnet"}
+
+    def wirkt(self, skill, sitzung=SITZUNG):
+        """Wirkt der Wächter des Skills in der Sitzung? Ein Agent-Aufruf ohne Präfix sperrt `NS-ROLLE` nur bei aktiver Marke."""
+        code, out, err = self.haupt(skill, "agent", sitzung, tool_name="Agent", tool_input=self.SONDE)
+        if code == 2:
+            self.assertIn("NS-ROLLE", err)
+            return True
+        self.assertEqual((code, out, err), (0, "", ""))
+        return False
 
 
 class Startbefehl(MarkeTestBasis):
@@ -96,11 +104,16 @@ class Startbefehl(MarkeTestBasis):
         self.assertEqual(marke.verlange_daten(abfrage, "auto-feature", "feature_file"),
                          os.path.join(self.arbeit, "docs", "ff.md"))
 
+        # Ohne Argument bleiben die Daten leer: `verlange_daten` fragt nach dem Startbefehl, statt das Arbeitsverzeichnis als
+        # Feature-File zu liefern.
+        self.start("auto-feature", stdin=" \n")
+        with self.assertRaises(Blockiert):
+            marke.verlange_daten(abfrage, "auto-feature", "feature_file")
+
     def test_once_ohne_daten_und_verlange_daten_blockt(self):
         """Eine Marke ohne Startdaten ließe TF3/TF4 still ohne Feature-File laufen."""
         self.once("auto-feature")
-        gelesen = marke.lies("auto-feature", SITZUNG)
-        self.assertEqual((gelesen["quelle"], gelesen["ende"], gelesen["daten"]), ("once", None, None))
+        self.assertTrue(self.wirkt("auto-feature"))         # die Marke gibt es; nur ihre Daten fehlen
         with self.assertRaises(Blockiert) as ctx:
             marke.verlange_daten({"session_id": SITZUNG}, "auto-feature", "feature_file")
         self.assertEqual(ctx.exception.regel, "NS-MARKE")
@@ -113,52 +126,50 @@ class Startbefehl(MarkeTestBasis):
         """Ein zweiter Skill-Aufruf (Fortsetzung) registriert `once` neu; es darf die Startdaten nicht überschreiben."""
         self.start("auto-feature", stdin="ff.md\n")
         self.once("auto-feature")
-        gelesen = marke.lies("auto-feature", SITZUNG)
-        self.assertEqual(gelesen["quelle"], "start")
         self.assertEqual(marke.verlange_daten({"session_id": SITZUNG}, "auto-feature", "feature_file"),
                          os.path.join(self.arbeit, "ff.md"))
 
 
 class WechselUndEnde(MarkeTestBasis):
-    def test_start_beendet_fremde_once_nicht(self):
-        """Beendete Start fremde Läufe nicht, liefen zwei Skills mit Wächtern; beendete `once` sie, stürbe der Review,
-        sobald eine Skill-Datei nur gelesen wird."""
-        self.start("pr-review-loop")
-        self.once("auto-feature")
-        self.assertIsNotNone(self.aktiv("pr-review-loop"))
-        # Die schwache Marke ruht, solange die fremde Startmarke läuft; vorhanden ist sie.
-        self.assertEqual(marke.lies("auto-feature", SITZUNG)["quelle"], "once")
-        self.assertIsNone(self.aktiv("auto-feature"))
-
-        self.start("fix-findings")
-        self.assertIsNone(self.aktiv("pr-review-loop"))
-        self.assertIsNotNone(self.aktiv("fix-findings"))
-
     def test_once_nach_ende_legt_schwache_marke_an(self):
         """Ohne neue Marke fiele der Rückfall nach einem beendeten Lauf still aus (Live-Probe Schritt 4)."""
         self.start("auto-feature")
-        self.ende("auto-feature")
-        self.assertIsNone(self.aktiv("auto-feature"))
+        # Der Wortlaut ist eine Zusage: `live_probe_skill` erwartet ihn im Ergebnis des Endbefehls.
+        self.assertIn("Lauf-Marke auto-feature beendet.", self.ende("auto-feature"))
+        self.assertFalse(self.wirkt("auto-feature"))
         self.once("auto-feature")
-        schwach = self.aktiv("auto-feature")
-        self.assertEqual((schwach["quelle"], schwach["daten"]), ("once", None))
+        self.assertTrue(self.wirkt("auto-feature"))
+        with self.assertRaises(Blockiert):                  # die neue Marke trägt keine Startdaten
+            marke.verlange_daten({"session_id": SITZUNG}, "auto-feature", "feature_file")
 
         # Ebenso nach 49 h ohne Aktivität: Die Marke zählt nicht mehr, `once` ersetzt sie.
         marke_setzen(self.home, "alt", "auto-feature", alter_s=49 * STUNDE)
-        self.assertIsNone(self.aktiv("auto-feature", "alt"))
+        self.assertFalse(self.wirkt("auto-feature", "alt"))
         self.once("auto-feature", "alt")
-        schwach = self.aktiv("auto-feature", "alt")
-        self.assertEqual((schwach["quelle"], schwach["daten"]), ("once", None))
+        self.assertTrue(self.wirkt("auto-feature", "alt"))
 
     def test_endbefehl_raeumt_schwache_marken(self):
         """Eine nur gelesene Skill-Datei wirkte sonst nach dem Lauf bis zu 48 h weiter."""
         self.start("pr-review-loop")
         self.once("auto-feature")
-        self.assertIsNone(self.aktiv("auto-feature"))     # ruht
-        self.ende("pr-review-loop")
-        self.assertIsNone(self.aktiv("pr-review-loop"))
-        self.assertIsNone(self.aktiv("auto-feature"))     # sonst jetzt aktiv: keine fremde Startmarke läuft mehr
-        self.assertIsNotNone(marke.lies("auto-feature", SITZUNG)["ende"])
+        self.assertFalse(self.wirkt("auto-feature"))      # ruht
+        self.assertIn("Lauf-Marke pr-review-loop beendet.", self.ende("pr-review-loop"))
+        self.assertFalse(self.wirkt("pr-review-loop"))
+        self.assertFalse(self.wirkt("auto-feature"))      # sonst jetzt aktiv: keine fremde Startmarke läuft mehr
+
+    def test_zwei_nur_gelesene_skills_wirken_beide(self):
+        """Ruhte eine schwache Marke schon wegen einer anderen schwachen, wirkte in einer Session, die zwei Skills nur geladen
+        hat, gar kein Wächter."""
+        self.once("auto-feature")
+        self.once("pr-review-loop")
+        self.assertTrue(self.wirkt("auto-feature"))
+        self.assertTrue(self.wirkt("pr-review-loop"))
+
+    def test_ende_eines_skills_beendet_keinen_fremden_lauf(self):
+        """Ein verspäteter oder doppelter Endbefehl eines Skills beendete sonst den laufenden Lauf eines anderen."""
+        self.start("fix-findings")
+        self.assertIn("Hinweis: keine laufende Lauf-Marke pr-review-loop", self.ende("pr-review-loop"))
+        self.assertTrue(self.wirkt("fix-findings"))
 
     def test_skill_modus_nur_bei_security_audit(self):
         """Der Fixer verlöre seine Wächter, sobald er `auto-feature` zum Lesen lädt."""
@@ -167,7 +178,7 @@ class WechselUndEnde(MarkeTestBasis):
             with self.subTest(skill=ziel):
                 eingabe = {"tool_name": "Skill", "tool_input": {"skill": ziel}}
                 self.assertEqual(self.haupt("fix-findings", "skill", **eingabe), (0, "", ""))
-                self.assertEqual(self.aktiv("fix-findings") is not None, bleibt)
+                self.assertEqual(self.wirkt("fix-findings"), bleibt)
 
 
 class NurHauptsession(MarkeTestBasis):
@@ -175,12 +186,12 @@ class NurHauptsession(MarkeTestBasis):
         """Feuerte ein Skill-Hook doch in einem Subagenten (Spec § 4.1: laut Programmtext wohl nicht), legte `once` dort
         eine Marke an oder ein `security-audit`-Aufruf des Subagenten beendete den Lauf der Hauptsession."""
         self.assertEqual(self.haupt("auto-feature", "once", agent_id="a1"), (0, "", ""))
-        self.assertIsNone(marke.lies("auto-feature", SITZUNG))
+        self.assertFalse(self.wirkt("auto-feature"))
 
         self.start("fix-findings")
         eingabe = {"agent_id": "a1", "tool_name": "Skill", "tool_input": {"skill": "security-audit"}}
         self.assertEqual(self.haupt("fix-findings", "skill", **eingabe), (0, "", ""))
-        self.assertIsNotNone(self.aktiv("fix-findings"))
+        self.assertTrue(self.wirkt("fix-findings"))
 
 
 class Fehlerverhalten(MarkeTestBasis):
@@ -197,6 +208,18 @@ class Fehlerverhalten(MarkeTestBasis):
         log = os.path.join(self.home, ".claude", "state", "generalskills", "hookfehler.log")
         with open(log, encoding="utf-8") as datei:
             self.assertIn("NS-HOOK: ", datei.read())
+
+    def test_ungueltiger_markeninhalt_ist_value_error(self):
+        """TF3 und TF4 fangen laut Vertrag das `ValueError` einer unlesbaren Marke; jede andere Ausnahme (KeyError,
+        TypeError) stürzte sie ab. Das ist die einzige Stelle, an der die Ausnahmeklasse sichtbar wird: Der Hook meldet jede."""
+        pfad = marke_setzen(self.home, SITZUNG, "auto-feature")
+        for inhalt in ("5", "[]", '{"quelle": "start"}', '{"ende": null}', '{"ende": null, "quelle": "x"}',
+                       '{"ende": 5, "quelle": "start"}', '{"ende": null, "quelle": "start", "daten": [1]}'):
+            with self.subTest(inhalt=inhalt):
+                with open(pfad, "w", encoding="utf-8") as datei:
+                    datei.write(inhalt)
+                with self.assertRaises(ValueError):
+                    marke.aktive_marke("auto-feature", SITZUNG)
 
 
 class Aktivitaet(MarkeTestBasis):
@@ -216,7 +239,7 @@ class Aktivitaet(MarkeTestBasis):
         self.assertLess(time.time() - os.stat(lang).st_mtime, 60)
         self.assertEqual(os.stat(frisch).st_mtime, frisch_vorher)
         self.assertEqual(os.stat(abgelaufen).st_mtime, abgelaufen_vorher)
-        self.assertIsNone(self.aktiv("fix-findings"))
+        self.assertFalse(self.wirkt("fix-findings"))
 
 
 class Ablage(MarkeTestBasis):
