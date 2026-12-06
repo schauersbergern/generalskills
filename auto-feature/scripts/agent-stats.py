@@ -1325,6 +1325,20 @@ def typ_task(text):
     return text
 
 
+def typ_zahl(minimum, maximum=None):
+    """Ganzzahl-Typ für argparse mit Grenzen; außerhalb endet `typ` mit Exit 2."""
+    def pruefe(text):
+        try:
+            wert = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r}: Ganzzahl erwartet") from None
+        if wert < minimum or (maximum is not None and wert > maximum):
+            bereich = f"mindestens {minimum}" if maximum is None else f"{minimum} bis {maximum}"
+            raise argparse.ArgumentTypeError(f"{wert}: {bereich} erwartet")
+        return wert
+    return pruefe
+
+
 def typ_bereiche(text):
     liste = [b for b in text.split(",") if b]
     unbekannt = [b for b in liste if b not in TYP_BEREICHE]
@@ -1496,14 +1510,14 @@ def main():
     s.add_argument("rolle", choices=TYP_ROLLEN)
     s.add_argument("--tf", type=typ_tf, metavar="TF<n>")
     s.add_argument("--task", type=typ_task, metavar="T<n>", help="Task-ID unverändert (T2a, T1+T2); die Parität gilt für die erste Ziffernfolge")
-    s.add_argument("--runde", type=int, help="Review-Runde (spec-review, plan-review)")
-    s.add_argument("--korrektur", type=int, help="Korrekturdurchlauf (re-review)")
+    s.add_argument("--runde", type=typ_zahl(1), help="Review-Runde (spec-review, plan-review)")
+    s.add_argument("--korrektur", type=typ_zahl(1, 2), help="Korrekturdurchlauf 1 oder 2 (re-review)")
     s.add_argument("--bereiche", type=typ_bereiche, metavar=",".join(TYP_BEREICHE),
                    help="Bereiche des Tasks, bei fix die des Fixes (mit , getrennt)")
     s.add_argument("--mechanisch", action="store_true", help="Task ohne neue Verzweigung, Invariante oder Abfrage")
     s.add_argument("--impl", choices=("Impl", "Impl-M", "Impl-V"), help="Messphasen-Rolle des Implementierers (fix)")
     s.add_argument("--impl-typ", choices=("sonnet-high", "sonnet-xhigh"), help="Typ des Implementierers außerhalb der Messphase (fix)")
-    s.add_argument("--kontext", type=int, help="subagent_tokens der letzten Notification des Implementierers (fix)")
+    s.add_argument("--kontext", type=typ_zahl(0), help="subagent_tokens der letzten Notification des Implementierers (fix)")
     s.add_argument("--neue-logik", action="store_true", help="der Fix bringt eine neue Verzweigung, Invariante oder Abfrage")
     s.set_defaults(fn=cmd_typ)
 

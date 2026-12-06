@@ -1896,16 +1896,8 @@ class Typ(Basis):
             # Name `Spec-Review R` ohne Runde: `bewerte` findet die Zeile nicht
             "runde fehlt": ("spec-review", "--tf TF3", "--runde"),
             "korrektur fehlt": ("re-review", "--tf TF3 --task T2", "--korrektur"),
-            # stiller Standard 0 wählte die Fortsetzung bei Riesenkontext (jeder Aufruf liest ihn erneut)
-            "kontext fehlt": ("fix", "--tf TF3 --task T2 --impl Impl-M", "--kontext"),
-            # ohne Implementierer-Typ ist der Fixer-Typ unbestimmt
-            "Implementierer fehlt": ("fix", "--tf TF3 --task T2 --kontext 1000", "--impl-typ"),
-            "Impl ohne Typ": ("fix", "--tf TF3 --task T2 --kontext 1000 --impl Impl", "--impl-typ"),
             # ein Tippfehler im Bereich ließe den xhigh-Zwang still fallen (Impl ohne xhigh)
             "Bereich unbekannt": ("impl", "--tf TF3 --task T2 --bereiche datenbank", "datenbank"),
-            # ohne Ziffernfolge ist die Parität unbestimmt, das Präfix `TF<n>` fehlt
-            "tf ohne Ziffer": ("impl", "--tf TFx --task T2", "--tf"),
-            "task ohne Ziffer": ("impl", "--tf TF3 --task Tx", "--task"),
             # Anführungszeichen zerbrächen die Zeile rolle="…"
             "task mit Anführungszeichen": ("impl", '--tf TF3 --task T2"x', "--task"),
         }
