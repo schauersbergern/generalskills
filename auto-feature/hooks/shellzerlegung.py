@@ -10,6 +10,9 @@ Subshell-Kontext. Weggelassen sind die SQL-, DB-, `rm`-Ziel- und git-Teile. Geä
   (eigener Kettenanfang, zählt nicht zur äußeren Kette), mit dem Verzeichnis des Befehls, in dem sie steht.
 - `<(…)`/`>(…)` ist eine Subshell, kein Umleitungsziel.
 - Je Befehl: `kette_erster`, `kette_mehrere` und `alt_verz` (Spec § 10, R2-W2).
+- Je Befehl `umleitungen`: die Ausgabe-Umleitungen `(operator, ziel, roh)` (TF2 Spec § 4.4). Eine Umleitung ohne Kommando
+  (`> x.py`) oder nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) ergibt
+  einen `Befehl` mit leerem Namen. Er zählt weder für `kette_erster` noch für `kette_mehrere` (TF1 unverändert).
 - `gesetzte_variablen` liefert die Namen, die irgendwo im Aufruf gesetzt werden (Spec § 4.5); `NAME=$(mktemp …)` ohne
   Pfadvorlage setzt `NAME` auf einen Platzhalter unter `$TMPDIR` oder `/tmp` (Spec § 9 W6, § 10).
 
@@ -78,6 +81,9 @@ class Befehl:
     kette_mehrere: bool             # das Skript hat mindestens zwei einfache Befehle
     env_zuw: dict                   # `NAME=wert` vor dem Kommando
     exportiert: dict = field(default_factory=dict)   # vorher exportierte Variablen; None = Wert unbestimmbar
+    # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
+    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
+    umleitungen: list = field(default_factory=list)
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -372,11 +378,13 @@ def zerlege_roh(text, store, anfang="T"):
     return "".join(aus)
 
 
-OPERATOREN = ["<<<", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
+OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
               ")", "<", ">", "\n"]
 TRENNER = {"&&", "||", ";;", "|&", ";", "&", "|", "\n"}
 FORTSETZUNG = {"&&", "||", "|", "|&"}      # nach diesen Operatoren setzt ein Zeilenumbruch den Befehl fort
-UMLEITUNG = {"<<<", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
+UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
+AUSGABE = {"&>>", ">>", ">&", "&>", ">|", ">"}      # Umleitungen, die in eine Datei schreiben
+DESKRIPTOR = re.compile(r"^(?:\d+-?|-)$")           # `>&2`, `>&1-`, `>&-`: Dateideskriptor, kein Ziel
 
 
 def operatoren_teilen(tok):
@@ -420,22 +428,25 @@ def case_kopf(woerter):
 
 
 def einfache_befehle(toks):
-    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor), ('(',), (')',).
+    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor, ausgaben), ('(',), (')',).
+
+    `ausgaben`: die Ausgabe-Umleitungen `(operator, ziel)` des Befehls. Ein Befehl nur aus Ausgabe-Umleitungen (`> x`,
+    `} > x`, `done > x`) ist ebenfalls ein Ereignis, mit leeren Wörtern.
 
     Die Muster eines `case` (`a|b)`) sind weder Befehle noch Subshell-Klammern; eine Array-Zuweisung
     `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell.
     """
     ereignisse = []
-    woerter, here, ziele = [], [], []
+    woerter, here, ziele, ausgaben = [], [], [], []
     letzter = ""                                   # Trenner vor dem Befehl, der gerade gesammelt wird
     cases = []                                     # je offenes case: "muster" oder "rumpf"
     i = 0
 
     def abschliessen():
-        nonlocal woerter, here, ziele
-        if woerter or here:
-            ereignisse.append(("cmd", woerter, here, ziele, letzter))
-        woerter, here, ziele = [], [], []
+        nonlocal woerter, here, ziele, ausgaben
+        if woerter or here or ausgaben:
+            ereignisse.append(("cmd", woerter, here, ziele, letzter, ausgaben))
+        woerter, here, ziele, ausgaben = [], [], [], []
 
     while i < len(toks):
         t = toks[i]
@@ -476,6 +487,9 @@ def einfache_befehle(toks):
                     here.append(toks[i + 1])
                 else:
                     ziele.append(toks[i + 1])
+                    if t in AUSGABE and not (t == ">&" and DESKRIPTOR.match(toks[i + 1])) \
+                            and not all(c in ";&|()<>\n" for c in toks[i + 1]):
+                        ausgaben.append((t, toks[i + 1]))
                 i += 1                             # Ziel der Umleitung überspringen
         else:
             woerter.append(t)
@@ -626,13 +640,13 @@ class _Lauf:
         for e in einfache_befehle(tokens(ohne_koerper)):
             ereignisse.append(e + kommando_kern(e[1]) if e[0] == "cmd" else e)
         befehle = [e for e in ereignisse if e[0] == "cmd"]
-        mehrere = len(befehle) >= 2
-        erster = next((nr for nr, e in enumerate(befehle) if e[7]), None)
+        mehrere = sum(1 for e in befehle if e[1] or e[2]) >= 2     # Umleitungen allein zählen nicht (nur `Befehl` ohne Namen)
+        erster = next((nr for nr, e in enumerate(befehle) if e[8]), None)
         zu_shell = []                               # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
         for nr, e in enumerate(befehle):
             j, flag = nr + 1, False
             while j < len(befehle) and befehle[j][4] in ("|", "|&") and not flag:
-                flag = bool(befehle[j][6]) and befehle[j][6][0] in SHELLS
+                flag = bool(befehle[j][7]) and befehle[j][7][0] in SHELLS
                 j += 1
             zu_shell.append(flag)
         stapel = []
@@ -646,10 +660,10 @@ class _Lauf:
                     ctx = stapel.pop()
             else:
                 nr += 1
-                _, woerter, here, ziele, trenner, zuw, kern, echt = e
+                _, woerter, here, ziele, trenner, ausgaben, zuw, kern, echt = e
                 if nr == 0 and not trenner:
                     trenner = vor
-                self.befehl(woerter, here, ziele, trenner, zuw, kern, echt,
+                self.befehl(woerter, here, ziele, ausgaben, trenner, zuw, kern, echt,
                             nr == erster, mehrere, zu_shell[nr], ctx, tiefe)
         self.kinder([ohne_koerper], start, tiefe, vor)      # Substitutionen außerhalb von Befehlswörtern
 
@@ -693,9 +707,10 @@ class _Lauf:
         else:
             setze_var(ctx, name, roh)
 
-    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
+    def befehl(self, woerter, here, ziele, ausgaben, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
+        umleitungen = [(op, expandiere(roh, ctx), roh) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
         self.gesetzt.update(zuw)
         if ctx.alt is not None:
             eintritt = not ctx.alt_aktiv and trenner == "||" and ctx.nach_cd and woerter[:1] == ["{"]
@@ -714,6 +729,11 @@ class _Lauf:
                     ctx.alt_aktiv = True
         ctx.nach_cd = False
         if kern is None:
+            if umleitungen:                         # Umleitung ohne Kommando oder nach einer Gruppe: Befehl ohne Namen
+                self.befehle.append(Befehl(
+                    name="", args=[], args_roh=[], verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
+                    kette_erster=False, kette_mehrere=mehrere, env_zuw={}, exportiert=dict(ctx.exportiert),
+                    umleitungen=umleitungen))
             if not echt:                            # reine Zuweisung gilt für den Rest
                 for k, v in zuw.items():
                     self.setze(ctx, k, v)
@@ -730,7 +750,8 @@ class _Lauf:
         self.befehle.append(Befehl(
             name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
-            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert)))
+            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
+            umleitungen=umleitungen))
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_roh:

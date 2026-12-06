@@ -200,6 +200,13 @@ def unter(pfad: str, wurzeln: list) -> bool:
     return any(p == w or p.startswith(w + os.sep) for w in wurzeln)
 
 
+def ist_temp(pfad: str, eingabe: dict) -> bool:
+    """`pfad` liegt unter einer Temp-Wurzel (`temp_wurzeln`) und nicht unter einer `NS_HOOK_ECHT`-Wurzel (TF2 Spec § 4.4).
+
+    Der Vorrang von `NS_HOOK_ECHT` ist die Testnaht: Fixtures liegen unter `mkdtemp`, gelten aber als echt."""
+    return unter(pfad, temp_wurzeln(eingabe)) and not unter(pfad, echt_wurzeln())
+
+
 GIT_SICHER = ["-c", "core.fsmonitor=false", "--no-optional-locks"]
 # Von der Umgebung des Hooks geerbt würden diese Variablen das Repo des Agenten verbergen oder verfälschen.
 GIT_GEERBT = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES")

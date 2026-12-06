@@ -24,6 +24,7 @@ import sys
 
 import hookbasis
 import marke
+import shellzerlegung
 from hookbasis import Blockiert, GitLaeufer
 
 # `art` ist `block` (Verstoß, Exit 2) oder `frage` (Rückfrage). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
@@ -120,10 +121,158 @@ def pruefe_agent(eingabe: dict, kontext: Kontext) -> list:
 
 _BEISPIELE = {"TF": "`TF2 Impl T1`", "PR": "`PR12 Review R1 Tests`", "audit": "`audit Fix R1`"}
 
-# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; die Tasks 3–5 ersetzen die leeren Einträge.
+# ---- Schreibziele (Spec § 4.4) ---------------------------------------------------------------------------------
+
+DEV_FD = re.compile(r"/dev/fd/\d+")
+NIE_GESCHUETZT = ("/dev/null", "/dev/stdout", "/dev/stderr")
+
+
+def _tee_ziele(befehl) -> list:
+    """`tee`: jedes Nicht-Options-Argument (nach `--` alle) ist eine Datei. Liefert `(Wert, Wortlaut)`."""
+    ziele, nur_dateien = [], False
+    for wert, roh in zip(befehl.args, befehl.args_roh):
+        if not nur_dateien and roh == "--":
+            nur_dateien = True
+        elif nur_dateien or not roh.startswith("-"):
+            ziele.append((wert, roh))
+    return ziele
+
+
+def _sed_ziele(befehl) -> list:
+    """`sed -i`, `-i<suffix>`, `--in-place[=…]` (auch gebündelt, `-Ei`): die Dateiargumente. Ohne `-e`/`-f` ist das
+    erste Nicht-Options-Argument das Skript, mit `-e`/`-f` sind es alle. Die BSD-Form `-i ''` verbraucht ihren leeren
+    Suffix. Ohne `-i` schreibt `sed` keine Datei."""
+    args = list(zip(befehl.args, befehl.args_roh))
+    in_place = skript_option = False
+    positional, i = [], 0
+    while i < len(args):
+        wert, roh = args[i]
+        i += 1
+        if roh == "--":
+            positional += args[i:]
+            break
+        if roh.startswith("--"):
+            name, gleich, _wert = roh[2:].partition("=")
+            if name and "in-place".startswith(name):
+                in_place = True
+            elif name and ("expression".startswith(name) or "file".startswith(name)):
+                skript_option = True
+                i += 0 if gleich else 1             # `--expression SKRIPT`: das Argument folgt getrennt
+            elif name and "line-length".startswith(name):
+                i += 0 if gleich else 1
+        elif roh.startswith("-") and len(roh) > 1:
+            for stelle, zeichen in enumerate(roh[1:], 1):
+                am_ende = stelle == len(roh) - 1
+                if zeichen == "i":                  # der Rest des Bündels ist der Suffix
+                    in_place = True
+                    if am_ende and i < len(args) and args[i][1] == "":
+                        i += 1                      # BSD: `-i ''`
+                    break
+                if zeichen in "efl":                # der Rest des Bündels oder das nächste Argument gehört dazu
+                    skript_option = skript_option or zeichen != "l"
+                    i += 1 if am_ende else 0
+                    break
+        else:
+            positional.append((wert, roh))
+    if not in_place:
+        return []
+    return positional if skript_option else positional[1:]
+
+
+def _aufgeloest(wert, verz):
+    """Absoluter Pfad des Ziels (relativ zum wirksamen Verzeichnis); None = nicht bestimmbar (Variable ohne Wert,
+    Glob, Substitution, unbekanntes Verzeichnis)."""
+    if wert is None or shellzerlegung.hat_glob(wert):
+        return None
+    if not os.path.isabs(wert):
+        if verz is None:
+            return None
+        wert = os.path.join(verz, wert)
+    return os.path.normpath(wert)
+
+
+def schreibziele(befehl, eingabe: dict) -> list:
+    """Schreibziele eines Befehls als `(Ziel, Wortlaut)`: die Ziele seiner Ausgabe-Umleitungen, bei `tee` jede Datei, bei
+    `sed -i` jede Dateiangabe. `Ziel` ist der absolute Pfad oder None (nicht bestimmbar), `Wortlaut` der Text nach der
+    Quote-Entfernung. Nie geschützt und darum nicht enthalten sind `/dev/null`, `/dev/stdout`, `/dev/stderr`,
+    `/dev/fd/<n>` und Ziele unter einer Temp-Wurzel (`hookbasis.ist_temp`, `NS_HOOK_ECHT` hat Vorrang)."""
+    kandidaten = [(ziel, roh) for _operator, ziel, roh in befehl.umleitungen]
+    if befehl.name == "tee":
+        kandidaten += _tee_ziele(befehl)
+    elif befehl.name == "sed":
+        kandidaten += _sed_ziele(befehl)
+    ziele = []
+    for wert, roh in kandidaten:
+        pfad = _aufgeloest(wert, befehl.verz)
+        if pfad is not None and (pfad in NIE_GESCHUETZT or DEV_FD.fullmatch(pfad) or hookbasis.ist_temp(pfad, eingabe)):
+            continue
+        ziele.append((pfad, roh))
+    return ziele
+
+
+# ---- NS-CODE: auto-feature schreibt in der Hauptsession keinen Code (Spec § 4.6) ----------------------------------
+
+CODE_ENDUNG = re.compile(r"\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|cs|php|swift)", re.I)
+ERSATZ_CODE = "Code schreibt ein Implementierer-Subagent (Plan-Task oder Fix)"
+
+
+def ist_code(text: str) -> bool:
+    return CODE_ENDUNG.fullmatch(os.path.splitext(text)[1]) is not None
+
+
+def _anzeige(wortlaut: str) -> str:
+    """Wortlaut ohne die Marken der Substitutionen (private Zeichen) für die Meldung."""
+    return shellzerlegung.MARKE.sub("$(…)", wortlaut)
+
+
+def pruefe_code_edit(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-CODE` für Edit/Write/MultiEdit (`file_path`) und NotebookEdit (`notebook_path`) auf eine Code-Datei außerhalb
+    der Temp-Wurzeln. Ein Pfad, der kein String ist, wirft (`edit` meldet das nur, Spec § 4.3 Punkt 7)."""
+    werkzeug = eingabe.get("tool_input", {})
+    ergebnisse = []
+    for feld in ("file_path", "notebook_path"):
+        if feld not in werkzeug:
+            continue
+        pfad = werkzeug[feld]
+        if not isinstance(pfad, str):
+            raise hookbasis.EingabeFehler(f"{feld} ist kein String")
+        if not ist_code(pfad):
+            continue
+        absolut = pfad if os.path.isabs(pfad) else os.path.join(hookbasis.start_verzeichnis(eingabe), pfad)
+        if not hookbasis.ist_temp(absolut, eingabe):
+            ergebnisse.append(Ergebnis(
+                "block", "NS-CODE",
+                f"Die Hauptsession schreibt keinen Code: {eingabe.get('tool_name') or 'Schreiben'} auf {pfad!r} ({feld}). "
+                f"Stattdessen: {ERSATZ_CODE}."))
+    return ergebnisse
+
+
+def pruefe_code_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-CODE` für Bash: ein Schreibziel (Umleitung, `tee`, `sed -i`) mit Code-Endung außerhalb der Temp-Wurzeln, oder ein
+    nicht bestimmbares Ziel, dessen Wortlaut auf eine Code-Endung endet. Ein nicht zerlegbarer Befehl wirft."""
+    befehl = eingabe.get("tool_input", {}).get("command")
+    if not isinstance(befehl, str):
+        raise hookbasis.EingabeFehler("command ist kein String")
+    befehle = shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
+    ergebnisse = []
+    for b in befehle:
+        for ziel, wortlaut in schreibziele(b, eingabe):
+            if not ist_code(wortlaut if ziel is None else ziel):
+                continue
+            was = "Schreibziel" if ziel is not None else "nicht bestimmbares Schreibziel"
+            ergebnisse.append(Ergebnis(
+                "block", "NS-CODE",
+                f"Die Hauptsession schreibt keinen Code: {was} {_anzeige(wortlaut)!r} mit Code-Endung (command). "
+                f"Stattdessen: {ERSATZ_CODE}."))
+    return ergebnisse
+
+
+# (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; die Tasks 4–5 ersetzen die leeren Einträge.
 PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() for modus in modi}
 for _skill in PRAEFIX_ARTEN:
     PRUEFER[(_skill, "agent")] = pruefe_agent
+PRUEFER[("auto-feature", "edit")] = pruefe_code_edit
+PRUEFER[("auto-feature", "bash")] = pruefe_code_bash
 
 
 def ausweg(skill: str, sitzung: str) -> str:

@@ -108,7 +108,9 @@ class RmAmKettenanfang(unittest.TestCase):
                        "rm -f \"#a\" -r b && ls", "files=(a b); rm -rf \"${files[@]}\"; ls",
                        "rm -r a <<-EOF\n\tx\n\tEOF\nls",
                        "x+=b; rm -rf a; ls",
-                       "/bin/rm -rf a; ls"):          # der Rat von NS-ENDSTAND: Kommandoname zählt als Basename
+                       "/bin/rm -rf a; ls",          # der Rat von NS-ENDSTAND: Kommandoname zählt als Basename
+                       # Umleitungen ohne Kommando (TF2 Task 3) zählen weder als erster Befehl noch als weiterer:
+                       "> log; rm -rf x; ls", "> log; > log2; rm -rf a; ls", "x=1 > log; rm -rf a; ls"):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl)
 
@@ -117,7 +119,13 @@ class RmAmKettenanfang(unittest.TestCase):
                        "rm -rf a;", "rm -f -- -r && ls", "/bin/rm -r a", "/bin/rm a && ls",
                        "rm -r a <<'EOF'\n EOF\nls\nEOF",
                        "git commit -m \"docs: sh quoting\" -m \"$(cat <<'EOF'\nIt's git related\nEOF\n)\"",
-                       "git commit -m \"$(cat <<'EOF'\nfix `rm -r a; ls` call\nEOF\n)\""):
+                       "git commit -m \"$(cat <<'EOF'\nfix `rm -r a; ls` call\nEOF\n)\"",
+                       # Ergebnisse vor der Parser-Änderung gemessen (TF2 Task 3): Ein Befehl mit leerem Namen
+                       # (Umleitung ohne Kommando, nach Gruppen) lässt `kette_erster`/`kette_mehrere` unverändert.
+                       "> log; rm -rf x", "> log\nrm -rf x", "> log && rm -rf x", "rm -rf a; > log",
+                       "rm -rf a > log", "{ echo; } > log; rm -rf a; ls", "( : ) > l\nrm -rf a; ls",
+                       "case x in a) :;; esac > f; rm -rf a; ls", "if :; then :; fi > f; rm -rf a; ls",
+                       "cat < in; rm -rf a; ls"):          # Eingabe-Umleitungen bleiben außen vor
             with self.subTest(befehl=befehl):
                 self.frei(befehl)
 
