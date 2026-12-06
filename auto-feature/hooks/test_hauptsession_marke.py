@@ -21,7 +21,7 @@ import unittest
 
 import marke
 from hookbasis import Blockiert
-from hooktest_hilfe import marke_setzen, marken_pfad, starte_haupt, starte_marke
+from hooktest_hilfe import marke_setzen, marken_pfad, starte_haupt, starte_marke, tmp_von
 
 SITZUNG = "11111111-2222-3333-4444-555555555555"
 STUNDE = 3600
@@ -262,6 +262,200 @@ class Ablage(MarkeTestBasis):
                 self.assertNotEqual(err, "")
         self.assertEqual(glob.glob(os.path.join(self.home, "**", "*.json"), recursive=True), [])
         self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "state", "generalskills", "x")))
+
+
+class AuditMarke(MarkeTestBasis):
+    """Marke von `security-audit` mit Startdaten und `setze` (TF4 Spec § 4.1, § 4.2): Die Daten öffnen den Hooks Lese- und
+    Schreib-Wurzeln, darum prüft jeder Test am CLI-Kindprozess, was nach einem Aufruf in der Markendatei steht."""
+
+    def setUp(self):
+        super().setUp()
+        self.skill = os.path.join(self.home, "skills", "security-audit")
+        os.makedirs(os.path.join(self.skill, "scripts"))
+        for datei in ("SKILL.md", os.path.join("scripts", "poc.py")):
+            with open(os.path.join(self.skill, datei), "w", encoding="utf-8") as ziel:
+                ziel.write("x\n")
+        self.tmp = tmp_von(self.home)
+        self.repo = os.path.join(self.home, "repo")
+        os.makedirs(self.repo)
+        self.reviews = os.path.join(self.home, ".claude", "security-reviews")
+        os.makedirs(self.reviews)
+
+    def audit_start(self, sitzung=SITZUNG):
+        return self.start("security-audit", sitzung=sitzung, stdin=f"{self.skill}\nsrc/\n")
+
+    def daten(self, sitzung=SITZUNG):
+        with open(marken_pfad(self.home, sitzung, "security-audit"), encoding="utf-8") as datei:
+            return json.load(datei)["daten"]
+
+    def setze(self, feld, wert, env=None, sitzung=SITZUNG, skill="security-audit"):
+        return starte_marke("setze", skill, sitzung, feld, wert, home=self.home, cwd=self.arbeit, env=env)
+
+    def marke_roh(self, sitzung=SITZUNG, skill="security-audit"):
+        """Inhalt der Markendatei (Bytes) oder `None`, wenn es sie nicht gibt."""
+        try:
+            with open(marken_pfad(self.home, sitzung, skill), "rb") as datei:
+                return datei.read()
+        except FileNotFoundError:
+            return None
+
+    def ordner(self, *teile):
+        pfad = os.path.join(*teile)
+        os.makedirs(pfad, exist_ok=True)
+        return pfad
+
+    def datei(self, pfad):
+        os.makedirs(os.path.dirname(pfad), exist_ok=True)
+        with open(pfad, "w", encoding="utf-8") as ziel:
+            ziel.write("x\n")
+        return pfad
+
+    def test_audit_start_speichert_daten(self):
+        """Ein Skill-Ordner ohne realpath (Symlink) oder ein falsch gelesener Schalter öffnete die Lese-Wurzeln falsch bzw.
+        sperrte `replay.py` und `pentest.py` mit `dynamisch` oder gäbe sie ohne frei; ein `shlex`-Fehler bei einem
+        ungeschlossenen Anführungszeichen in den Argumenten stürzte den Start ab."""
+        link = os.path.join(self.home, "link-skill")
+        os.symlink(self.skill, link)
+        faelle = (("mit dynamisch", "src/ dynamisch", True), ("ohne Schalter", "src/", False),
+                  ("leere Argumente", "", False), ("Wort nur enthalten", "src/dynamischer nicht-dynamisch", False),
+                  ("gequotet", "src/ 'dynamisch'", True), ("shlex-Fehler", 'src/ "offen dynamisch', True))
+        for name, zweite, dynamisch in faelle:
+            with self.subTest(name):
+                ausgabe = self.start("security-audit", stdin=f"{link}\n{zweite}\n")
+                self.assertIn("Lauf-Marke security-audit gesetzt.", ausgabe)
+                self.assertEqual(self.daten(), {"skill_ordner": self.skill, "dynamisch": dynamisch,
+                                                "ausgabe": None, "arbeitskopie": None})
+
+    def test_audit_start_mit_ungueltigem_skill_ordner_ohne_marke(self):
+        """Falsche Startdaten öffneten Lese-Wurzeln oder sperrten `replay.py`; die alte Form `</dev/null` legte sonst eine
+        Marke ohne Skill-Ordner an, mit der jede Regel blockt."""
+        ohne_poc = self.datei(os.path.join(self.home, "ohne-poc", "SKILL.md"))
+        ohne_skill = self.datei(os.path.join(self.home, "ohne-skill", "scripts", "poc.py"))
+        faelle = (("ohne scripts/poc.py", f"{os.path.dirname(ohne_poc)}\nsrc/\n", self.arbeit),
+                  ("ohne SKILL.md", f"{os.path.dirname(os.path.dirname(ohne_skill))}\nsrc/\n", self.arbeit),
+                  ("nicht vorhanden", f"{self.home}/gibt-es-nicht\nsrc/\n", self.arbeit),
+                  ("leere Eingabe", "", self.arbeit),
+                  ("leere Zeile im Skill-Ordner als Arbeitsverzeichnis", "\nsrc/\n", self.skill))
+        for name, stdin, cwd in faelle:
+            with self.subTest(name):
+                code, _out, err = starte_marke("start", "security-audit", SITZUNG, home=self.home, stdin=stdin, cwd=cwd)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+                self.assertIsNone(self.marke_roh())
+
+    def test_verlange_daten_nennt_den_startbefehl_als_heredoc(self):
+        """Der Startbefehl in der Meldung `NS-MARKE` mit `</dev/null` führte in Exit 2 (kein Skill-Ordner): eine Hauptsession,
+        die ihn wörtlich ausführt, käme nie zu einer brauchbaren Marke."""
+        marke_setzen(self.home, SITZUNG, "security-audit", quelle="once")
+        with self.assertRaises(Blockiert) as ctx:
+            marke.verlange_daten({"session_id": SITZUNG}, "security-audit", "skill_ordner")
+        befehl = marke.startbefehl("security-audit", SITZUNG)
+        self.assertIn(befehl, str(ctx.exception))
+        zeilen = befehl.split("\n")
+        self.assertEqual(len(zeilen), 4, befehl)
+        self.assertTrue(zeilen[0].endswith(f"start security-audit {SITZUNG} <<'NS_ARGUMENTE'"), befehl)
+        self.assertEqual(zeilen[3], "NS_ARGUMENTE")
+
+    def test_setze_speichert_realpath_und_ueberschreibt(self):
+        """Ein nicht aufgelöster Pfad in der Marke liefe an den Hooks vorbei (Symlinks, `/var` gegen `/private/var`), ein
+        zweites `setze` nach neuem `vorbereiten` muss die alte Arbeitskopie ersetzen, und das Setzen eines Felds darf die
+        übrigen nicht löschen."""
+        self.audit_start()
+        x = self.ordner(self.reviews, "x")
+        y = self.ordner(self.reviews, "y")
+        os.symlink(y, os.path.join(self.reviews, "alias"))
+        k1 = self.ordner(self.tmp, "security-audit-0123abcd", "quelle")
+        k2 = self.ordner(self.tmp, "security-audit-89abcdef", "quelle")
+
+        self.assertEqual(self.setze("ausgabe", x)[0], 0)
+        self.assertEqual(self.setze("arbeitskopie", k1)[0], 0)
+        self.assertEqual(self.daten(), {"skill_ordner": self.skill, "dynamisch": False, "ausgabe": x, "arbeitskopie": k1})
+        self.assertEqual(self.setze("ausgabe", os.path.join(self.reviews, "alias"))[0], 0)       # Alias gespeichert als `y`
+        self.assertEqual(self.setze("arbeitskopie", k2)[0], 0)
+        self.assertEqual(self.daten(), {"skill_ordner": self.skill, "dynamisch": False, "ausgabe": y, "arbeitskopie": k2})
+
+        # Die Wurzeln selbst werden per realpath verglichen: Variable und TMPDIR als Symlink (macOS: /var ist einer).
+        echt = self.ordner(self.home, "aus-echt")
+        os.symlink(echt, os.path.join(self.home, "aus-link"))
+        sub = self.ordner(echt, "sub")
+        code, _out, err = self.setze("ausgabe", sub, env={"SECURITY_AUDIT_AUSGABE": os.path.join(self.home, "aus-link")})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.daten()["ausgabe"], sub)
+        tmp_echt = self.ordner(self.home, "tmp-echt")
+        os.symlink(tmp_echt, os.path.join(self.home, "tmp-link"))
+        k3 = self.ordner(tmp_echt, "security-audit-fedcba98", "quelle")
+        code, _out, err = self.setze("arbeitskopie", k3, env={"TMPDIR": os.path.join(self.home, "tmp-link")})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.daten()["arbeitskopie"], k3)
+
+    def test_setze_prueft_pfade(self):
+        """Ein beliebiger Pfad in der Marke öffnete Lesen und Schreiben überall (Repo, Home, Wurzel selbst)."""
+        self.audit_start()
+        self.assertEqual(self.setze("ausgabe", self.ordner(self.reviews, "x"))[0], 0)
+        vorher = self.marke_roh()
+        wurzel = self.ordner(self.home, "aus-wurzel")
+        gueltig = self.ordner(self.tmp, "security-audit-01234567", "quelle")      # als `arbeitskopie` zulässig
+        faelle = [
+            ("ausgabe Wurzel selbst", "ausgabe", self.reviews, None),
+            ("ausgabe nicht vorhanden", "ausgabe", os.path.join(self.reviews, "fehlt"), None),
+            ("ausgabe Datei statt Ordner", "ausgabe", self.datei(os.path.join(self.reviews, "datei")), None),
+            ("ausgabe Symlink nach außen", "ausgabe", os.path.join(self.reviews, "aus"), None),
+            ("ausgabe außerhalb der Wurzel", "ausgabe", self.ordner(self.home, "anderswo"), None),
+            ("ausgabe Geschwister mit gleichem Präfix", "ausgabe", self.ordner(self.reviews + "-x", "y"), None),
+            ("ausgabe Wurzel selbst per Variable", "ausgabe", wurzel, {"SECURITY_AUDIT_AUSGABE": wurzel}),
+            ("arbeitskopie Symlink nach außen", "arbeitskopie", os.path.join(self.tmp, "security-audit-aaaaaaaa", "quelle"), None),
+            ("arbeitskopie falscher Ordnername", "arbeitskopie", self.ordner(self.tmp, "security-audit-xyz", "quelle"), None),
+            ("arbeitskopie zu lange ID", "arbeitskopie", self.ordner(self.tmp, "security-audit-0123abcdef", "quelle"), None),
+            ("arbeitskopie im Repo statt im Temp-Ordner", "arbeitskopie",
+             self.ordner(self.repo, "security-audit-0123abcd", "quelle"), None),
+            ("arbeitskopie ohne quelle", "arbeitskopie", self.ordner(self.tmp, "security-audit-0123abcd"), None),
+            ("arbeitskopie anderer Ordner im Lauf-Ordner", "arbeitskopie",
+             self.ordner(self.tmp, "security-audit-0123abcd", "lieferkette"), None),
+            ("arbeitskopie nicht vorhanden", "arbeitskopie", os.path.join(self.tmp, "security-audit-bbbbbbbb", "quelle"), None),
+            ("arbeitskopie Datei statt Ordner", "arbeitskopie",
+             self.datei(os.path.join(self.tmp, "security-audit-cccccccc", "quelle")), None),
+            ("Feld skill_ordner", "skill_ordner", gueltig, None),
+            ("Feld dynamisch", "dynamisch", gueltig, None),
+        ]
+        os.symlink(self.repo, os.path.join(self.reviews, "aus"))
+        os.makedirs(os.path.join(self.tmp, "security-audit-aaaaaaaa"))
+        os.symlink(self.repo, os.path.join(self.tmp, "security-audit-aaaaaaaa", "quelle"))
+        for name, feld, wert, env in faelle:
+            with self.subTest(name):
+                code, _out, err = self.setze(feld, wert, env=env)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+                self.assertEqual(self.marke_roh(), vorher)
+
+    def test_setze_nur_auf_aktive_startmarke_von_security_audit(self):
+        """Ein `setze` auf eine beendete, abgelaufene oder schwache Marke, ohne Marke, für einen anderen Skill oder mit
+        falscher Argumentzahl legte Wurzeln für einen Lauf an, der keiner ist (oder aus einer Marke, die nicht zu ihm gehört)."""
+        ziel = self.ordner(self.reviews, "x")
+        daten = {"skill_ordner": self.skill, "dynamisch": False, "ausgabe": None, "arbeitskopie": None}
+        marke_setzen(self.home, "s-beendet", "security-audit", ende="2026-01-02T00:00:00Z", daten=daten)
+        marke_setzen(self.home, "s-alt", "security-audit", daten=daten, alter_s=49 * STUNDE)
+        marke_setzen(self.home, "s-schwach", "security-audit", quelle="once")
+        marke_setzen(self.home, "s-fremd", "auto-feature", daten={"feature_file": "x"})
+        faelle = (("beendet", "s-beendet", "security-audit"), ("49 h alt", "s-alt", "security-audit"),
+                  ("schwach", "s-schwach", "security-audit"), ("keine Marke", "s-keine", "security-audit"),
+                  ("anderer Skill", "s-fremd", "auto-feature"), ("anderer Skill ohne Marke", "s-keine", "auto-feature"))
+        for name, sitzung, skill in faelle:
+            with self.subTest(name):
+                vorher = (self.marke_roh(sitzung, "security-audit"), self.marke_roh(sitzung, skill))
+                code, _out, err = self.setze("ausgabe", ziel, sitzung=sitzung, skill=skill)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+                self.assertEqual((self.marke_roh(sitzung, "security-audit"), self.marke_roh(sitzung, skill)), vorher)
+
+        self.audit_start()
+        vorher = self.marke_roh()
+        for name, argumente in (("ohne Wert", ("ausgabe",)), ("zwei Werte", ("ausgabe", ziel, ziel))):
+            with self.subTest(name):
+                code, _out, err = starte_marke("setze", "security-audit", SITZUNG, *argumente, home=self.home,
+                                               cwd=self.arbeit)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+                self.assertEqual(self.marke_roh(), vorher)
 
 
 if __name__ == "__main__":

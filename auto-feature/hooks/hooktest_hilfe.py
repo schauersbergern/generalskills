@@ -118,10 +118,10 @@ def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None):
     return _lauf(HAUPTSESSION, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
 
 
-def starte_marke(*argumente, home, stdin="", cwd=None):
-    """Startet `marke.py <argumente>` (`start <skill> <sitzung>`, `ende <skill> <sitzung>`) mit festem `home` und
-    `stdin` als Argumenttext; liefert (Exit-Code, stdout, stderr)."""
-    return _lauf(MARKE, list(argumente), _roh(stdin), _umgebung(home, tmp_von(home), None), cwd)
+def starte_marke(*argumente, home, stdin="", cwd=None, env=None):
+    """Startet `marke.py <argumente>` (`start <skill> <sitzung>`, `ende <skill> <sitzung>`, `setze <skill> <sitzung> <feld>
+    <wert>`) mit festem `home` und `stdin` als Argumenttext; liefert (Exit-Code, stdout, stderr). `env` wie bei `starte`."""
+    return _lauf(MARKE, list(argumente), _roh(stdin), _umgebung(home, tmp_von(home), env), cwd)
 
 
 def marken_pfad(home, sitzung, skill):

@@ -1,11 +1,14 @@
 """Lauf-Marke der Workflow-Skills (TF2 Spec § 4.2): Bibliothek für `hauptsession.py`, TF3 und TF4 und CLI.
 
-    marke.py start <skill> <sitzung>   Startbefehl; der Argumenttext kommt von stdin (nur bei `auto-feature` gelesen)
+    marke.py start <skill> <sitzung>   Startbefehl; der Argumenttext kommt von stdin (nur bei `auto-feature` und
+                                       `security-audit` gelesen; bei `security-audit` zwei Zeilen: Skill-Ordner, Argumente)
     marke.py ende <skill> <sitzung>    Endbefehl
+    marke.py setze security-audit <sitzung> <feld> <wert>   Nachtrag `ausgabe` bzw. `arbeitskopie` (TF4 Spec § 4.2)
 
 Die CLI antwortet auf stdout mit der Meldung (`Lauf-Marke <skill> gesetzt.` bzw. `beendet.`, danach höchstens eine Warnung oder
 ein Hinweis) und Exit 0; jeder Fehler (ungültige ID, unbekannter Skill, nicht
-schreibbarer Ordner) ist Exit 1 mit der Meldung auf stderr. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
+schreibbarer Ordner) ist Exit 1 mit der Meldung auf stderr. Die neuen Fehler von `security-audit` (ungültiger Skill-Ordner,
+ungültiges `setze`) sind Exit 2 (`Abgelehnt`). Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 Eine Marke je Skill und Sitzung unter `<Zustandsordner>/marken/<session_id>/<skill>.json`. Letzte Aktivität ist die
 mtime der Datei (`auffrischen` setzt sie per `os.utime`, ohne die Datei neu zu schreiben, damit ein paralleles
@@ -17,6 +20,8 @@ import contextlib
 import datetime
 import json
 import os
+import re
+import shlex
 import sys
 import tempfile
 import time
@@ -29,6 +34,12 @@ MAX_ALTER_S = 48 * 3600       # so lange nach der letzten Aktivität gilt eine n
 AUFFRISCHEN_S = 60            # die mtime wird höchstens einmal in dieser Zeit neu gesetzt
 QUELLEN = ("start", "once")   # Startbefehl oder Rückfall des `once`-Hooks (schwache Marke)
 BEFEHL = '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py"'
+SETZBARE_FELDER = ("ausgabe", "arbeitskopie")   # Nachtrag `setze` von `security-audit` (TF4 Spec § 4.2)
+LAUF_ORDNER = re.compile(r"security-audit-[0-9a-f]{8}")   # `poc.py`: `<tmp>/security-audit-<lauf>/quelle`
+
+
+class Abgelehnt(ValueError):
+    """Neuer Fehler der CLI für `security-audit` (ungültiger Skill-Ordner, ungültiges `setze`): Exit 2 statt 1."""
 
 
 # ---- Ablage ----------------------------------------------------------------------------------------------------
@@ -197,9 +208,30 @@ def _beende_datei(skill: str, sitzung: str, nur_schwache: bool = False) -> bool:
     return True
 
 
+def _audit_startdaten(argumente: str, cwd: str) -> dict:
+    """Startdaten von `security-audit`: erste Zeile = Skill-Ordner (realpath; muss `SKILL.md` und `scripts/poc.py` enthalten,
+    sonst `Abgelehnt`), der Rest = Argumente des Aufrufs; `dynamisch`, wenn eines ihrer Wörter genau so heißt."""
+    erste, _trenner, rest = argumente.partition("\n")
+    erste = erste.strip()
+    if not erste:
+        raise Abgelehnt("Skill-Ordner fehlt: die erste Datenzeile des Startbefehls ist leer.")
+    ordner = os.path.realpath(os.path.join(cwd, erste))
+    for datei in ("SKILL.md", os.path.join("scripts", "poc.py")):
+        if not os.path.isfile(os.path.join(ordner, datei)):
+            raise Abgelehnt(f"Skill-Ordner {ordner} ist kein Ordner von security-audit ({datei} fehlt).")
+    try:
+        woerter = shlex.split(rest)
+    except ValueError:
+        woerter = rest.split()
+    return {"skill_ordner": ordner, "dynamisch": "dynamisch" in woerter, "ausgabe": None, "arbeitskopie": None}
+
+
 def _startdaten(skill: str, argumente: str, cwd: str):
-    """(daten, Warnung). Nur `auto-feature` braucht Startdaten: der ganze Argumenttext ohne Leerraum an den Enden ist der
-    Pfad des Feature-Files, `~` am Anfang expandiert, ein relativer Pfad vom Arbeitsverzeichnis des Befehls aus absolut."""
+    """(daten, Warnung). `security-audit`: siehe `_audit_startdaten`. Sonst braucht nur `auto-feature` Startdaten: der ganze
+    Argumenttext ohne Leerraum an den Enden ist der Pfad des Feature-Files, `~` am Anfang expandiert, ein relativer Pfad
+    vom Arbeitsverzeichnis des Befehls aus absolut."""
+    if skill == "security-audit":
+        return _audit_startdaten(argumente, cwd), None
     text = argumente.strip()
     if skill != "auto-feature" or not text:
         return {}, None
@@ -222,6 +254,54 @@ def starte(skill: str, sitzung: str, argumente: str, cwd: str) -> str:
     if warnung:
         zeilen.append(warnung)
     return "\n".join(zeilen)
+
+
+def _echt_unter(pfad: str, wurzel: str) -> bool:
+    """`pfad` liegt echt unter `wurzel` (nie gleich); beide sind realpaths."""
+    return pfad != wurzel and os.path.commonpath([wurzel, pfad]) == wurzel
+
+
+def _pruefe_ausgabe(wert: str) -> str:
+    """realpath eines vorhandenen Ordners echt unter `$SECURITY_AUDIT_AUSGABE` (gesetzt und nicht leer, wie in `bericht.py`)
+    bzw. `~/.claude/security-reviews/`; sonst `Abgelehnt`."""
+    basis = os.environ.get("SECURITY_AUDIT_AUSGABE")
+    wurzel = os.path.realpath(basis if basis else os.path.join(os.path.expanduser("~"), ".claude", "security-reviews"))
+    echt = os.path.realpath(wert)
+    if not os.path.isdir(echt) or not _echt_unter(echt, wurzel):
+        raise Abgelehnt(f"ausgabe {wert!r} ist kein vorhandener Ordner echt unter {wurzel}.")
+    return echt
+
+
+def _pruefe_arbeitskopie(wert: str) -> str:
+    """realpath eines vorhandenen Ordners `<realpath(tmp)>/security-audit-<8 hex>/quelle` (die Form von `poc.py`); sonst
+    `Abgelehnt`."""
+    echt = os.path.realpath(wert)
+    lauf = os.path.dirname(echt)
+    if not (os.path.isdir(echt) and os.path.basename(echt) == "quelle" and LAUF_ORDNER.fullmatch(os.path.basename(lauf))
+            and os.path.dirname(lauf) == os.path.realpath(tempfile.gettempdir())):
+        raise Abgelehnt(f"arbeitskopie {wert!r} ist kein vorhandener Ordner <Temp-Ordner>/security-audit-<8 hex>/quelle.")
+    return echt
+
+
+def setze(skill: str, sitzung: str, feld: str, wert: str) -> str:
+    """Nachtrag `setze` (TF4 Spec § 4.2): trägt `ausgabe` oder `arbeitskopie` in die aktive Startmarke von `security-audit`
+    ein (realpath des geprüften Werts), schreibt atomar und lässt die übrigen Felder. Jeder andere Fall ist `Abgelehnt`,
+    die Marke bleibt unverändert; ein zweites `setze` desselben Felds überschreibt."""
+    if skill != "security-audit":
+        raise Abgelehnt(f"setze gibt es nur für security-audit, nicht für {skill!r}.")
+    _pruefe_sitzung(sitzung)
+    if feld not in SETZBARE_FELDER:
+        raise Abgelehnt(f"setze kennt nur die Felder {', '.join(SETZBARE_FELDER)}, nicht {feld!r}.")
+    try:
+        aktiv = aktive_marke(skill, sitzung)
+    except ValueError as fehler:
+        raise Abgelehnt(f"Lauf-Marke security-audit nicht lesbar: {fehler}") from fehler
+    if aktiv is None or aktiv["quelle"] != "start":
+        raise Abgelehnt("keine aktive Startmarke security-audit: erst den Startbefehl aus Schritt 1 des Skills ausführen.")
+    echt = _pruefe_ausgabe(wert) if feld == "ausgabe" else _pruefe_arbeitskopie(wert)
+    aktiv["daten"] = {**(aktiv.get("daten") or {}), feld: echt}
+    _schreibe(skill, sitzung, aktiv)
+    return f"Lauf-Marke {skill}: {feld} gesetzt."
 
 
 def beende(skill: str, sitzung: str) -> str:
@@ -285,9 +365,14 @@ def endbefehl(skill: str, sitzung: str) -> str:
 
 
 def startbefehl(skill: str, sitzung: str) -> str:
-    """Der Startbefehl wie im Skilltext, mit echter `session_id`; bei `auto-feature` mit dem Feature-File als Heredoc."""
+    """Der Startbefehl wie im Skilltext, mit echter `session_id`; bei `auto-feature` mit dem Feature-File als Heredoc, bei
+    `security-audit` mit Skill-Ordner und Argumenten (genau vier Zeilen), die aus dem Skill zu übernehmen sind."""
     if skill == "auto-feature":
         return f"{BEFEHL} start auto-feature {sitzung} <<'NS_ARGUMENTE'\n<Pfad des Feature-Files>\nNS_ARGUMENTE"
+    if skill == "security-audit":
+        return (f"{BEFEHL} start security-audit {sitzung} <<'NS_ARGUMENTE'\n"
+                "<Skill-Ordner: aus Schritt 1 von security-audit übernehmen>\n"
+                "<Argumente: aus Schritt 1 von security-audit übernehmen>\nNS_ARGUMENTE")
     return f"{BEFEHL} start {skill} {sitzung} </dev/null"
 
 
@@ -312,12 +397,19 @@ def main(argv: list) -> int:
         if len(argv) == 3 and argv[0] == "start":
             skill, sitzung = argv[1], argv[2]
             _pruefe(skill, sitzung)
-            text = hookbasis.stdin_text() if skill == "auto-feature" else ""
+            text = hookbasis.stdin_text() if skill in ("auto-feature", "security-audit") else ""
             print(starte(skill, sitzung, text, os.getcwd()))
         elif len(argv) == 3 and argv[0] == "ende":
             print(beende(argv[1], argv[2]))
+        elif argv[:1] == ["setze"]:
+            if len(argv) != 5:
+                raise Abgelehnt("Aufruf: marke.py setze security-audit <sitzung> ausgabe|arbeitskopie '<pfad>'")
+            print(setze(*argv[1:]))
         else:
             raise ValueError("Aufruf: marke.py start|ende <skill> <sitzung>")
+    except Abgelehnt as fehler:
+        print(f"marke.py: {fehler}", file=sys.stderr)
+        return 2
     except (ValueError, OSError, EingabeFehler) as fehler:
         print(f"marke.py: {fehler}", file=sys.stderr)
         return 1
