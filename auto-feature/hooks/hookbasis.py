@@ -17,10 +17,11 @@ class Blockiert(Exception):
     Meldungsform: `NS-<REGEL>: <was gesperrt ist> (<Ort>). Stattdessen: <Ersatz>.`
     """
 
-    def __init__(self, regel: str, text: str):
+    def __init__(self, regel: str, text: str, art: str = ""):
         super().__init__(f"{regel}: {text}")
         self.regel = regel
         self.text = text
+        self.art = art          # nur bei `NS-HOOK`: die Art des eigenen Fehlers, ohne den Satz zur Sperre
 
 
 class EingabeFehler(Exception):
@@ -33,6 +34,7 @@ def hook_fehler(art: str) -> Blockiert:
         "NS-HOOK",
         f"Prüfung fehlgeschlagen ({art}). Der Aufruf bleibt gesperrt, bis der Hook läuft; "
         "melde das im Bericht.",
+        art,
     )
 
 
@@ -53,6 +55,52 @@ def start_verzeichnis(eingabe: dict) -> str:
     """Wirksames Startverzeichnis des Befehls: `cwd` der Eingabe als absoluter `realpath`, sonst das des Hooks."""
     cwd = eingabe.get("cwd")
     return os.path.realpath(cwd) if cwd is not None else os.getcwd()
+
+
+# ---- Zustand und eigene Fehler (Spec § 4.7, § 9 W4, § 10) --------------------------------------------------------
+
+LOG_NAME = "hookfehler.log"
+LOG_MAX_ZEILEN = 1000
+
+
+def zustand_ordner() -> str:
+    """`~/.claude/state/generalskills`: Vormerkungen der Agenten und das Fehlerlog (`HOME` des Hooks)."""
+    return os.path.join(os.path.expanduser("~"), ".claude", "state", "generalskills")
+
+
+def _log_anhaengen(zeile: str) -> None:
+    ordner = zustand_ordner()
+    os.makedirs(ordner, exist_ok=True)
+    pfad = os.path.join(ordner, LOG_NAME)
+    fd = os.open(pfad, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, (zeile + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    with open(pfad, encoding="utf-8", errors="replace") as datei:
+        zeilen = datei.read().splitlines()
+    if len(zeilen) > LOG_MAX_ZEILEN:
+        rest = pfad + f".{os.getpid()}.neu"
+        with open(rest, "w", encoding="utf-8") as datei:
+            datei.write("\n".join(zeilen[-LOG_MAX_ZEILEN:]) + "\n")
+        os.replace(rest, pfad)
+
+
+def fehler_melden(text: str) -> None:
+    """Eigener Fehler eines nie sperrenden Modus (`edit`, `handback`, `stop`): sichtbar, aber ohne Block.
+
+    stdout bekommt `{"systemMessage": "NS-HOOK: <text>"}` (Exit 0 des Aufrufers), `hookfehler.log` eine Zeile
+    (höchstens 1000). Scheitert das Log (z. B. nicht beschreibbares `HOME`), bleibt die Meldung auf stdout.
+    """
+    meldung = "NS-HOOK: " + " ".join(text.split())
+    try:
+        print(json.dumps({"systemMessage": meldung}), flush=True)
+    except (OSError, ValueError):
+        pass
+    try:
+        _log_anhaengen(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {meldung}")
+    except Exception:
+        pass
 
 
 # ---- Temp-Wurzeln und Repo-Art (Spec § 4.2, § 9 W5/W7, § 10) ----------------------------------------------------
@@ -155,7 +203,7 @@ class GitLaeufer:
         return opts
 
 
-def _existierender_vorfahre(verz: str) -> str:
+def existierender_vorfahre(verz: str) -> str:
     while not os.path.isdir(verz):
         eltern = os.path.dirname(verz)
         if eltern == verz:
@@ -198,7 +246,7 @@ def repo_art(verz, git_opts: list, env_extra: dict, eingabe: dict, laeufer: GitL
         return "unbestimmt"
     wurzeln = temp_wurzeln(eingabe)
     existiert = os.path.isdir(verz)
-    art = _art_im_verzeichnis(verz if existiert else _existierender_vorfahre(verz), git_opts, env_extra,
+    art = _art_im_verzeichnis(verz if existiert else existierender_vorfahre(verz), git_opts, env_extra,
                               wurzeln, laeufer)
     if art == "kein" and not existiert and unter(verz, wurzeln):
         art = "wegwerf"

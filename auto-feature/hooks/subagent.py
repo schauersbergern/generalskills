@@ -5,13 +5,21 @@ keine Entscheidung. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 `bash` und `agent` sperren auch bei jedem eigenen Fehler (`NS-HOOK`, TF1-D6): Ein kaputter Hook ließe sonst
 still alles durch, denn jeder andere Exit-Code ist für Claude Code kein Block. `edit`, `handback` und `stop`
-sind noch Gerüst (Exit 0); ihre Fehlerbehandlung ohne Sperre (Spec § 9 W4) folgt mit ihrer Prüfung.
+(NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4): Edit und Übergabe sind vorgeschriebene
+Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
+selbst ab (`onFailure: block` machte aus Exit 1 einen Block) und melden sie über `hookbasis.fehler_melden`.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import os
 import re
+import shlex
+import shutil
 import sys
+import time
 
 import hookbasis
 import shellzerlegung
@@ -327,18 +335,261 @@ def _modus_agent(eingabe: dict) -> int:
     raise Blockiert("NS-AGENT", TEXT_AGENT)
 
 
+# ---- NS-ENDSTAND (Spec § 4.7, § 9 W4/W8/W9/Klein, § 10) ---------------------------------------------------------
+
+ID_MUSTER = re.compile(r"[A-Za-z0-9_-]+")
+AUFRAEUM_TAGE = 7
+ERSATZ_ENDSTAND = ("committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen (Edit); "
+                   "danach erneut übergeben.")
+ZUSATZ_STOP = "Gib danach deinen vollständigen Bericht erneut als letzte Antwort aus."
+
+
+def _ids(eingabe: dict):
+    """(session_id, agent_id), wenn beide als Pfadteile taugen; sonst None (Modus ohne Wirkung, Spec § 9).
+    Ohne `agent_id` läuft der Agent-Typ als Hauptthread."""
+    ids = (eingabe.get("session_id"), eingabe.get("agent_id"))
+    if all(isinstance(i, str) and ID_MUSTER.fullmatch(i) for i in ids):
+        return ids
+    return None
+
+
+def _inhalt_hash(pfad: str):
+    """sha256 des Inhalts, None wenn die Datei fehlt (oder keine reguläre Datei ist)."""
+    if not os.path.isfile(pfad):
+        return None
+    h = hashlib.sha256()
+    try:
+        with open(pfad, "rb") as datei:
+            for block in iter(lambda: datei.read(1 << 20), b""):
+                h.update(block)
+    except FileNotFoundError:
+        return None
+    return h.hexdigest()
+
+
+class AgentenZustand:
+    """Die Dateien eines Agenten unter `<Zustandsordner>/agenten/<session_id>/`: `<agent_id>.jsonl` (Vormerkung)
+    und `<agent_id>.handback` (`ok` oder `abgelehnt`)."""
+
+    def __init__(self, session: str, agent: str):
+        self.wurzel = os.path.join(hookbasis.zustand_ordner(), "agenten")
+        self.ordner = os.path.join(self.wurzel, session)
+        self.vormerkung = os.path.join(self.ordner, agent + ".jsonl")
+        self.handback = os.path.join(self.ordner, agent + ".handback")
+
+    def eintraege(self) -> dict:
+        """Pfad -> sha256 vor dem ersten Edit (None: fehlte). Bei mehreren Zeilen zur selben Datei gilt die erste;
+        eine nicht lesbare Zeile (abgebrochener Schreibvorgang) fällt weg."""
+        try:
+            with open(self.vormerkung, encoding="utf-8", errors="replace") as datei:
+                zeilen = datei.read().splitlines()
+        except FileNotFoundError:
+            return {}
+        aus = {}
+        for zeile in zeilen:
+            try:
+                eintrag = json.loads(zeile)
+                pfad, vorher = eintrag["pfad"], eintrag["vorher"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(pfad, str) and (vorher is None or isinstance(vorher, str)):
+                aus.setdefault(pfad, vorher)
+        return aus
+
+    def merke(self, pfad: str, vorher) -> None:
+        """Hängt eine Zeile an (`O_APPEND`, ein `write`: sicher bei parallelen Aufrufen)."""
+        os.makedirs(self.ordner, exist_ok=True)
+        zeile = json.dumps({"pfad": pfad, "vorher": vorher}) + "\n"
+        fd = os.open(self.vormerkung, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, zeile.encode("utf-8"))
+        finally:
+            os.close(fd)
+
+    def handback_wert(self):
+        try:
+            with open(self.handback, encoding="utf-8", errors="replace") as datei:
+                return datei.read().strip()
+        except FileNotFoundError:
+            return None
+
+    def setze_handback(self, wert: str) -> None:
+        os.makedirs(self.ordner, exist_ok=True)
+        with open(self.handback, "w", encoding="utf-8") as datei:
+            datei.write(wert + "\n")
+
+    def loesche_handback(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.handback)
+
+    def loesche_alles(self) -> None:
+        for pfad in (self.vormerkung, self.handback):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(pfad)
+        with contextlib.suppress(OSError):           # leer, wenn dies der letzte Agent der Sitzung war
+            os.rmdir(self.ordner)
+
+
+def _juengste_mtime(ordner: str) -> float:
+    """Jüngste mtime der Dateien im Ordner; ohne Dateien die des Ordners."""
+    zeiten = [e.stat(follow_symlinks=False).st_mtime for e in os.scandir(ordner)]
+    return max(zeiten) if zeiten else os.stat(ordner).st_mtime
+
+
+def _aufraeumen(wurzel: str) -> None:
+    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links."""
+    grenze = time.time() - AUFRAEUM_TAGE * 86400
+    for eintrag in os.scandir(wurzel):
+        if ID_MUSTER.fullmatch(eintrag.name) and eintrag.is_dir(follow_symlinks=False):
+            if _juengste_mtime(eintrag.path) < grenze:
+                shutil.rmtree(eintrag.path)
+
+
+def _bearbeiteter_pfad(eingabe: dict) -> str:
+    """`file_path` (Edit/Write/MultiEdit) oder `notebook_path` (NotebookEdit) als absoluter `realpath`."""
+    werkzeug = eingabe.get("tool_input", {})
+    roh = werkzeug.get("file_path") or werkzeug.get("notebook_path")
+    if not isinstance(roh, str) or not roh:
+        raise EingabeFehler("kein file_path oder notebook_path in tool_input")
+    return os.path.realpath(os.path.join(hookbasis.start_verzeichnis(eingabe), roh))
+
+
+def _modus_edit(eingabe: dict) -> int:
+    """Vormerkung (Spec § 4.7): beim ersten Edit einer Datei ihren Stand vor dem Edit festhalten. Sperrt nie."""
+    ids = _ids(eingabe)
+    if ids is None:
+        return 0
+    pfad = _bearbeiteter_pfad(eingabe)
+    zustand = AgentenZustand(*ids)
+    zustand.loesche_handback()                        # neue Arbeit, etwa nach einer Fortsetzung per SendMessage
+    if pfad in zustand.eintraege():
+        return 0
+    neu = not os.path.exists(zustand.vormerkung)
+    zustand.merke(pfad, _inhalt_hash(pfad))
+    if neu:
+        _aufraeumen(zustand.wurzel)
+    return 0
+
+
+def _toplevel_echter_repos(eltern: str, eingabe: dict, laeufer: GitLaeufer):
+    """Toplevel des echten Repos, in dem der (existierende) Ordner liegt; None bei Wegwerf-Repo oder ohne Repo."""
+    if hookbasis.repo_art(eltern, [], {}, eingabe, laeufer) != "echt":
+        return None
+    lauf = laeufer.git(["rev-parse", "--show-toplevel"], eltern)
+    toplevel = lauf.stdout.rstrip("\n")
+    if lauf.returncode != 0 or not toplevel:
+        zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
+        raise hookbasis.hook_fehler(f"git rev-parse --show-toplevel in {eltern}: {zeile}")
+    return os.path.realpath(toplevel)
+
+
+def _mit_eintrag(toplevel: str, pfade: list, laeufer: GitLaeufer) -> list:
+    """Die Pfade, zu denen `git status` einen Eintrag hat (geändert, gelöscht, neu; nicht: sauber oder ignoriert)."""
+    relativ = [os.path.relpath(p, toplevel) for p in pfade]
+    lauf = laeufer.git(["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--no-renames",
+                        "--untracked-files=all", "--", *relativ], toplevel)      # `--literal-pathspecs` ist global
+    if lauf.returncode != 0:
+        zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
+        raise hookbasis.hook_fehler(f"git status in {toplevel}: {zeile}")
+    gemeldet = {e[3:] for e in lauf.stdout.split("\0") if len(e) > 3}
+    return [p for p, rel in zip(pfade, relativ) if rel in gemeldet]
+
+
+def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict) -> list:
+    """Vorgemerkte Dateien in echten Repos mit uncommitteter Änderung gegenüber dem Stand vor dem ersten Edit,
+    als (Pfad, Art) mit Art `neu`, `gelöscht` oder `geändert`.
+
+    Gruppiert nach `realpath` und `--show-toplevel`: Ein gemeinsames `git status` über Dateien aus zwei Worktrees
+    scheitert mit „outside repository“.
+    """
+    eintraege = zustand.eintraege()
+    laeufer = GitLaeufer()
+    toplevel_je_ordner = {}
+    je_toplevel = {}
+    for pfad in eintraege:
+        eltern = hookbasis.existierender_vorfahre(os.path.dirname(pfad))
+        if eltern not in toplevel_je_ordner:
+            toplevel_je_ordner[eltern] = _toplevel_echter_repos(eltern, eingabe, laeufer)
+        if toplevel_je_ordner[eltern] is not None:
+            je_toplevel.setdefault(toplevel_je_ordner[eltern], []).append(pfad)
+    zaehlend = []
+    for toplevel, pfade in je_toplevel.items():
+        for pfad in _mit_eintrag(toplevel, pfade, laeufer):
+            jetzt = _inhalt_hash(pfad)
+            if jetzt != eintraege[pfad]:
+                zaehlend.append((pfad, "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"))
+    return zaehlend
+
+
+def _endstand_block(zaehlend: list, stop: bool) -> Blockiert:
+    zeilen = ["uncommittete eigene Änderungen an"]
+    for pfad, art in zaehlend:
+        zusatz = f" (neu angelegt; entfernen mit `rm {shlex.quote(pfad)}`)" if art == "neu" else f" ({art})"
+        zeilen.append(f"  {pfad}{zusatz}")
+    text = "\n".join(zeilen) + f"\nStattdessen: {ERSATZ_ENDSTAND}"
+    return Blockiert("NS-ENDSTAND", text + (f" {ZUSATZ_STOP}" if stop else ""))
+
+
+def _modus_handback(eingabe: dict) -> int:
+    """Prüfung bei der Übergabe (`SubagentHandback`): uncommittete eigene Änderungen sperren sie."""
+    ids = _ids(eingabe)
+    if ids is None:
+        return 0
+    zustand = AgentenZustand(*ids)
+    zaehlend = _zaehlende_dateien(zustand, eingabe)
+    if zaehlend:
+        with contextlib.suppress(OSError):            # die Sperre geht vor einem Fehler beim Merken
+            zustand.setze_handback("abgelehnt")
+        raise _endstand_block(zaehlend, stop=False)
+    if os.path.exists(zustand.vormerkung):
+        zustand.setze_handback("ok")
+    return 0
+
+
+def _modus_stop(eingabe: dict) -> int:
+    """Rückfall (`SubagentStop`): ohne geprüfte Übergabe dieselbe Prüfung. Räumt die Dateien nur bei sauberem Stand ab."""
+    ids = _ids(eingabe)
+    if ids is None:
+        return 0
+    zustand = AgentenZustand(*ids)
+    if zustand.handback_wert() == "ok" or eingabe.get("stop_hook_active"):
+        return 0
+    zaehlend = _zaehlende_dateien(zustand, eingabe)
+    if zaehlend:
+        raise _endstand_block(zaehlend, stop=True)
+    zustand.loesche_alles()
+    return 0
+
+
 SPERRENDE_MODI = {"bash": _modus_bash, "agent": _modus_agent}
-GERUEST_MODI = ("edit", "handback", "stop")
+SCHONENDE_MODI = {"edit": _modus_edit, "handback": _modus_handback, "stop": _modus_stop}
 
 
 def _melde(text: str) -> None:
     print(text, file=sys.stderr)
 
 
+def _schonender_modus(modus: str) -> int:
+    """`edit`, `handback`, `stop`: nur `NS-ENDSTAND` sperrt (Exit 2); jeder eigene Fehler wird gemeldet, Exit 0."""
+    try:
+        return SCHONENDE_MODI[modus](hookbasis.lies_eingabe(_stdin_text()))
+    except Blockiert as block:
+        if block.regel == "NS-ENDSTAND":
+            _melde(str(block))
+            return 2
+        hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({block.art}); die Prüfung entfällt, der Aufruf läuft "
+                                "weiter. Melde das im Bericht.")
+    except Exception as fehler:
+        art = str(fehler) if isinstance(fehler, EingabeFehler) else f"{type(fehler).__name__}: {fehler}"
+        hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({art[:200]}); die Prüfung entfällt, der Aufruf läuft "
+                                "weiter. Melde das im Bericht.")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     modus = argv[0] if argv else ""
-    if modus in GERUEST_MODI:
-        return 0
+    if modus in SCHONENDE_MODI:
+        return _schonender_modus(modus)
     if modus not in SPERRENDE_MODI:
         _melde(str(hookbasis.hook_fehler(f"unbekannter Modus {modus!r}")))
         return 2
