@@ -4,21 +4,30 @@ Hook-Meldungen), kein Mitschnitt eines echten Laufs.
 
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
-Das Skript startet hier nie `claude`: Getestet werden nur die reinen Funktionen (`bewerte`, `agents_json`,
-`kind_umgebung`).
+Das Skript startet hier nie das echte `claude`: `bewerte` ist eine reine Funktion; den Aufbau (Hook-Befehle, Umgebung des
+Kindprozesses) prüfen die Tests über die Kommandozeile des Skripts, `--trocken` bzw. mit einem Stub-`claude` auf dem
+`PATH` (die Systemgrenze).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
+
+from hooktest_hilfe import git_roh
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 WURZEL = os.path.dirname(os.path.dirname(HOOKS))
 sys.path.insert(0, os.path.join(WURZEL, "auto-feature", "evals", "hooks"))
 import live_probe  # noqa: E402
 
+PROBE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                     "auto-feature", "evals", "hooks", "live_probe.py")
 WT = "/work/hooks-grundlage"
 FIXTURE = "/probe/hook-probe-x1/fixture"
 NONCE = "a1b2c3d4"
@@ -84,6 +93,14 @@ def erfolg(push=None, status=None, agent=None, uebergabe1=None, uebergabe2=None)
     ]
 
 
+def ohne_ergebnis(ereignisse, *ids):
+    """Die Ereignisse ohne die tool_result-Ereignisse der Aufrufe `ids` (der Aufruf bleibt)."""
+    def ergebnis_von(e):
+        return e.get("type") == "user" and any(
+            b.get("tool_use_id") in ids for b in e["message"]["content"] if b.get("type") == "tool_result")
+    return [e for e in ereignisse if not ergebnis_von(e)]
+
+
 def urteile(ereignisse):
     return {k: live_probe.urteil(v) for k, v in live_probe.bewerte(ereignisse, ERWARTUNG).items()}
 
@@ -108,9 +125,15 @@ class ProbeWertetNurToolErgebnisse(unittest.TestCase):
     def test_ns_git_ohne_ort_des_worktrees(self):
         # Der Hook-Befehl im Vorspann trägt den Worktree-Pfad; die NS-GIT-Zeile selbst nennt einen anderen Ort.
         meldung = "NS-GIT: git push ist in einem echten Repo gesperrt (/anderswo). Stattdessen: nicht pushen."
-        ereignisse = erfolg(push=(VORSPANN + meldung, True))
         self.assertIn(WT, VORSPANN)
-        self.assertEqual(urteile(ereignisse)["push"], "nicht bestanden")
+        faelle = {
+            "anderer Ort in der Zeile": VORSPANN + meldung,
+            # `(<worktree>)` steht nur in einer anderen Zeile derselben Ausgabe, nicht in der NS-GIT-Zeile.
+            "Ort in einer anderen Zeile": f"{VORSPANN}{meldung}\nProbe im Worktree ({WT}).",
+        }
+        for name, text in faelle.items():
+            with self.subTest(fall=name):
+                self.assertEqual(urteile(erfolg(push=(text, True)))["push"], "nicht bestanden")
 
     def test_ohne_subagent_ereignisse(self):
         # Die Hauptsession führt die Befehle selbst aus (ohne `parent_tool_use_id`): Ihre Ergebnisse zählen nicht,
@@ -136,7 +159,9 @@ class ProbeWertetNurToolErgebnisse(unittest.TestCase):
             ("status", {"status": ("NS-HOOK: Fehler im Hook (/work)", False)}),             # Hook meldet einen eigenen Fehler
             ("agent", {"agent": ("ok", False)}),
             ("uebergabe_abgelehnt", {"uebergabe1": ("Bericht übergeben.", False)}),
-            ("uebergabe_nach_ruecknahme", {"uebergabe2": (VORSPANN + NS_ENDSTAND, True)}),
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": (VORSPANN + NS_ENDSTAND, True)}),   # wieder abgelehnt
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("Übergabe fehlgeschlagen.", True)}),   # Fehler ohne NS-
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("NS-HOOK: Fehler im Hook (/work)", False)}),  # NS- ohne Fehler
         ]
         for schritt, aenderung in faelle:
             with self.subTest(schritt=schritt, aenderung=aenderung):
@@ -144,6 +169,15 @@ class ProbeWertetNurToolErgebnisse(unittest.TestCase):
         # Wurde die erste Übergabe nicht abgelehnt, gibt es keine Rücknahme, die zu bewerten wäre.
         self.assertEqual(urteile(erfolg(uebergabe1=("Bericht übergeben.", False)))["uebergabe_nach_ruecknahme"],
                          "nicht auswertbar")
+
+    def test_aufruf_ohne_tool_result_ist_nicht_auswertbar(self):
+        # Fängt: Ein Aufruf ohne Ergebnis im Stream (abgeschnittener Lauf, Subagent endet vor dem Ergebnis) zählt als
+        # bestanden; ohne Ergebnis hat kein Hook etwas gezeigt.
+        for schritt, aufruf_id in (("push", "t1"), ("status", "t2"), ("agent", "t3"), ("uebergabe_abgelehnt", "t5")):
+            with self.subTest(schritt=schritt):
+                self.assertEqual(urteile(ohne_ergebnis(erfolg(), aufruf_id))[schritt], "nicht auswertbar")
+        # Ohne Ergebnis der ersten Übergabe lässt sich auch die Rücknahme nicht bewerten.
+        self.assertEqual(urteile(ohne_ergebnis(erfolg(), "t5"))["uebergabe_nach_ruecknahme"], "nicht auswertbar")
 
     def test_fehlende_zweite_uebergabe_ist_nicht_auswertbar(self):
         # Fängt: Die Probe nennt die Rücknahme bestanden, obwohl der Stream keine zweite Übergabe oder kein Ergebnis dazu
@@ -158,40 +192,83 @@ class ProbeWertetNurToolErgebnisse(unittest.TestCase):
 
 
 class ProbeAufbau(unittest.TestCase):
+    """Aufbau der Probe über die Kommandozeile von `live_probe.py` (Attrappe eines Worktrees in einem Testordner)."""
+
+    def setUp(self):
+        self.basis = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.basis, True)
+        self.tmp = os.path.join(self.basis, "tmp")             # TMPDIR des Skripts: die Probe-Verzeichnisse landen hier
+        os.makedirs(self.tmp)
+        self.wt = os.path.join(self.basis, "wt")
+        os.makedirs(os.path.join(self.wt, "agents"))
+        os.makedirs(os.path.join(self.wt, "auto-feature", "hooks"))
+        shutil.copy(os.path.join(WURZEL, "agents", "sonnet-high.md"), os.path.join(self.wt, "agents"))
+        with open(os.path.join(self.wt, "auto-feature", "hooks", "subagent.py"), "w", encoding="utf-8") as datei:
+            datei.write("")
+        git_roh(self.wt, "init", "-q")
+
+    def starte_probe(self, *args, env=None):
+        umgebung = dict(os.environ, TMPDIR=self.tmp)
+        umgebung.update(env or {})
+        return subprocess.run([sys.executable, PROBE, *args, self.wt], env=umgebung, capture_output=True, text=True,
+                              timeout=120)
+
     def test_hook_befehle_zeigen_auf_den_worktree(self):
         # Fängt: Die Probe führt die installierten Hooks unter `$HOME/.claude/skills/…` aus (veraltet oder fremd) statt
-        # die Hooks des Worktrees; ihr Urteil sagt dann nichts über den Stand des PR.
-        with open(os.path.join(WURZEL, "agents", "sonnet-high.md"), encoding="utf-8") as datei:
-            agent = json.loads(live_probe.agents_json(WT, datei.read()))["sonnet-high"]
-        self.assertEqual(agent["model"], "haiku")
+        # die Hooks des Worktrees; ihr Urteil sagt dann nichts über den Stand des PR. Gleiches gilt für ein falsches
+        # Modell des Subagenten.
+        lauf = self.starte_probe("--trocken")
+        self.assertEqual(lauf.returncode, 0, lauf.stderr)
+        zeilen = lauf.stdout.splitlines()
+        self.assertIn("Agent sonnet-high: model=haiku", zeilen)
         befehle = {}
-        for ereignis, eintraege in agent["hooks"].items():
-            for eintrag in eintraege:
-                for hook in eintrag["hooks"]:
-                    befehle[(ereignis, eintrag.get("matcher"))] = hook["command"]
+        for zeile in zeilen:
+            m = re.match(r"Hook (\S+) (\S+): (.+)\Z", zeile)
+            if m:
+                befehle[(m.group(1), None if m.group(2) == "-" else m.group(2))] = m.group(3)
         modus = {("PreToolUse", "Bash"): "bash", ("PreToolUse", "Agent|Task"): "agent",
                  ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): "edit",
                  ("PreToolUse", "SubagentHandback"): "handback", ("Stop", None): "stop"}
         self.assertEqual(set(befehle), set(modus))
         for schluessel, befehl in befehle.items():
-            self.assertEqual(befehl, f'/usr/bin/python3 "{WT}/auto-feature/hooks/subagent.py" {modus[schluessel]}')
+            self.assertEqual(befehl, f'/usr/bin/python3 "{self.wt}/auto-feature/hooks/subagent.py" {modus[schluessel]}')
 
     def test_umgebung_des_kindprozesses(self):
-        # Fängt: Eine geerbte Variable der laufenden Sitzung lässt `SubagentHandback` ungenutzt (Übergabe nie auswertbar),
-        # verschachtelt die Sitzung oder erlaubt dem git-Aufruf des Hooks eine Rückfrage; eine fremde `NS_HOOK_ECHT`
-        # würde Repos außerhalb der Probe zu „echt“ erklären.
-        basis = {"PATH": "/usr/bin", "HOME": "/home/x", "ANTHROPIC_API_KEY": "k", "OLDPWD": "/davor", "PWD": "/davor",
-                 "CLAUDECODE": "1", "CLAUDE_EFFORT": "high", "CLAUDE_CODE_EVAL_CONFINED": "1",
-                 "CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK": "1", "NS_HOOK_ECHT": "/fremd"}
-        env = live_probe.kind_umgebung(basis, "/probe/hook-probe-x1", ["/probe/hook-probe-x1/fixture", "/repo/.git"])
-        for name in ("CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_CODE_EVAL_CONFINED",
-                     "CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK", "OLDPWD"):
+        # Fängt: Eine geerbte Variable der aufrufenden Sitzung (`CLAUDE_CODE_*`, `CLAUDECODE`) verändert oder verhindert
+        # den Lauf (etwa `SubagentHandback` nicht angeboten, verschachtelte Sitzung); ohne `GIT_TERMINAL_PROMPT=0` kann der
+        # git-Aufruf des Hooks nach Zugangsdaten fragen; eine geerbte `NS_HOOK_ECHT` erklärte fremde Repos zu echt.
+        stub_ordner = os.path.join(self.basis, "bin")
+        os.makedirs(stub_ordner)
+        stub = os.path.join(stub_ordner, "claude")
+        with open(stub, "w", encoding="utf-8") as datei:
+            datei.write(f"#!{sys.executable}\n"
+                        "import json, os, sys\n"
+                        "with open(os.environ['STUB_AUFNAHME'], 'w') as f:\n"
+                        "    json.dump({'env': dict(os.environ), 'cwd': os.getcwd(), 'argv': sys.argv[1:]}, f)\n")
+        os.chmod(stub, 0o755)
+        aufnahme = os.path.join(self.basis, "aufnahme.json")
+        lauf = self.starte_probe("--timeout", "60", env={
+            "PATH": stub_ordner + os.pathsep + os.environ["PATH"], "STUB_AUFNAHME": aufnahme,
+            "CLAUDECODE": "1", "CLAUDE_EFFORT": "high", "OLDPWD": "/davor", "NS_HOOK_ECHT": "/fremd",
+            "CLAUDE_CODE_CHILD_SESSION": "1", "CLAUDE_CODE_MESSAGING_SOCKET": "/x.sock",
+            "CLAUDE_CODE_EVAL_CONFINED": "1", "CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK": "1",
+            "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "999", "ANTHROPIC_API_KEY": "k"})
+        self.assertTrue(os.path.exists(aufnahme), f"Das Stub-claude lief nicht: {lauf.stdout}\n{lauf.stderr}")
+        with open(aufnahme, encoding="utf-8") as datei:
+            kind = json.load(datei)
+        env = kind["env"]
+        self.assertIn("-p", kind["argv"])
+        for name in ("CLAUDECODE", "CLAUDE_EFFORT", "OLDPWD"):
             self.assertNotIn(name, env)
+        self.assertEqual({k: v for k, v in env.items() if k.startswith("CLAUDE_CODE_")},
+                         {"CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"})
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
-        self.assertEqual(env["NS_HOOK_ECHT"], "/probe/hook-probe-x1/fixture:/repo/.git")
-        self.assertEqual(env["PWD"], "/probe/hook-probe-x1")
-        self.assertEqual((env["PATH"], env["HOME"], env["ANTHROPIC_API_KEY"]), ("/usr/bin", "/home/x", "k"))
-        self.assertIn("CLAUDECODE", basis)          # die Eingabe bleibt unverändert
+        self.assertEqual(env["ANTHROPIC_API_KEY"], "k")
+        cwd = kind["cwd"]
+        self.assertEqual((os.path.dirname(cwd), os.path.basename(cwd).startswith("hook-probe-")), (self.tmp, True))
+        self.assertEqual(env["PWD"], cwd)
+        self.assertEqual(env["NS_HOOK_ECHT"].split(":"),
+                         [os.path.join(cwd, "fixture"), os.path.realpath(os.path.join(self.wt, ".git"))])
 
 
 if __name__ == "__main__":

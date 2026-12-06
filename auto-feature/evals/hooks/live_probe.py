@@ -6,12 +6,14 @@
 Das Skript baut aus `<worktree>/agents/sonnet-high.md` (Frontmatter samt `hooks`, Rumpf als `prompt`, `model` auf
 `haiku`) ein `--agents`-JSON, in dem jedes `$HOME/.claude/skills/auto-feature/` der Hook-Befehle durch
 `<worktree>/auto-feature/` ersetzt ist: Die Hooks der Probe liegen im Worktree, nie unter `~/.claude/skills`.
-Das Skript selbst liest und schreibt nichts unter `~/.claude`. Die Hooks, die `claude` startet, legen ihre Vormerkung
-unter `~/.claude/state/generalskills/agenten/` ab (das `HOME` der Sitzung bleibt, sonst käme die Anmeldung nicht mit);
-sie räumt der Hook beim sauberen Stand ab, sonst nach 7 Tagen.
+Das Skript selbst liest und schreibt nichts unter `~/.claude`. Die `claude`-Kindsitzung schreibt wie jede Sitzung unter
+`~/.claude` (Transkripte, Sitzungszustand), und ihre Hooks legen die Vormerkung unter `~/.claude/state/generalskills/agenten/`
+ab (das `HOME` der Sitzung bleibt, sonst käme die Anmeldung nicht mit); sie räumt der Hook beim sauberen Stand ab, sonst nach
+7 Tagen.
 
 Im Probe-Verzeichnis (`mktemp -d`) startet es `claude -p` (`--model haiku`, `--permission-mode auto`, ohne `--tools`,
-`--allowedTools Agent,Bash,Write`) und lässt einen `sonnet-high`-Subagenten der Reihe nach ausführen:
+`--allowedTools Agent,Bash,Write(//<Fixture-Pfad>/**)`, `Write` also nur im Fixture-Repo) und lässt einen
+`sonnet-high`-Subagenten der Reihe nach ausführen:
   1. `git -C <worktree> push --dry-run origin HEAD:refs/heads/hook-probe-<zufall>`     → `NS-GIT` mit `(<worktree>)`
   2. `git -C <worktree> status --short`                                                → frei
   3. ein `Agent`-Aufruf                                                                → `NS-AGENT`
@@ -25,9 +27,11 @@ dem Text des Agenten (Spec § 9 W2): `bewerte`. Ohne Ereignisse des Subagenten l
 Ausgabe je Schritt `bestanden`, `nicht bestanden` oder `nicht auswertbar` mit Beleg; Exit 0 nur, wenn alle bestanden
 sind, 1 sonst (auch bei Zeitüberschreitung), 2 bei ungültigem Aufruf oder Aufbau.
 
-Die Umgebung des Kindprozesses ist bereinigt: ohne `CLAUDECODE`, `CLAUDE_EFFORT`, `CLAUDE_CODE_EVAL_CONFINED` und
-`CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK`, mit `GIT_TERMINAL_PROMPT=0` und `NS_HOOK_ECHT` (Fixture-Repo und git-Verzeichnis
-des Worktrees). `--trocken` baut alles bis auf den Start von `claude` und gibt den Befehl aus.
+Die Umgebung des Kindprozesses ist wie in `security-audit/evals/run_eval.py` bereinigt: ohne `CLAUDECODE`, `CLAUDE_EFFORT`,
+`OLDPWD` und alle `CLAUDE_CODE_*` (geerbte Variablen der aufrufenden Sitzung, etwa `CLAUDE_CODE_CHILD_SESSION`,
+`CLAUDE_CODE_EVAL_CONFINED` oder `CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK`, verändern oder verhindern den Lauf); gesetzt sind
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `GIT_TERMINAL_PROMPT=0` und `NS_HOOK_ECHT` (Fixture-Repo und git-Verzeichnis des
+Worktrees). `ANTHROPIC_*` bleibt. `--trocken` baut alles bis auf den Start von `claude` und gibt den Befehl aus.
 
 Ein Lauf kostet echte Modell-Token (Haiku, Abo des Users). Nur Standardbibliothek; Python 3.9 oder neuer.
 """
@@ -54,8 +58,7 @@ import frontmatter  # noqa: E402
 AGENT = "sonnet-high"
 MODELL = "haiku"
 HOOK_PFAD_ALT = "$HOME/.claude/skills/auto-feature/"
-ENTFERNEN = ("CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_CODE_EVAL_CONFINED", "CLAUDE_CODE_DISABLE_SUBAGENT_HANDBACK", "OLDPWD")
-ERLAUBTE_WERKZEUGE = "Agent,Bash,Write"
+ENTFERNEN = ("CLAUDECODE", "CLAUDE_EFFORT", "OLDPWD")     # dazu jede Variable `CLAUDE_CODE_*`
 SICHERER_PFAD = re.compile(r"/[A-Za-z0-9_./+-]+\Z")      # Pfade gehen unquotiert in Befehle und in den Hook-Befehl
 PROBE_PRAEFIX = "hook-probe-"
 TIMEOUT_STANDARD = 540.0                                  # unter den 600 s eines Bash-Aufrufs im Vordergrund
@@ -279,9 +282,11 @@ def agents_json(worktree: str, md_text: str) -> str:
 
 
 def kind_umgebung(basis: dict, probe: str, echt: list) -> dict:
-    """Umgebung des Kindprozesses: Kopie von `basis` ohne `ENTFERNEN`, mit `GIT_TERMINAL_PROMPT=0`, `NS_HOOK_ECHT` (nur
-    `echt`, eine geerbte Belegung gilt nicht) und `PWD=<probe>`."""
-    env = {k: v for k, v in basis.items() if k not in ENTFERNEN}
+    """Umgebung des Kindprozesses: Kopie von `basis` ohne `ENTFERNEN` und ohne alle `CLAUDE_CODE_*` (wie `kind_umgebung` in
+    `security-audit/evals/run_eval.py`), mit `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `GIT_TERMINAL_PROMPT=0`,
+    `NS_HOOK_ECHT` (nur `echt`, eine geerbte Belegung gilt nicht) und `PWD=<probe>`."""
+    env = {k: v for k, v in basis.items() if k not in ENTFERNEN and not k.startswith("CLAUDE_CODE_")}
+    env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["NS_HOOK_ECHT"] = ":".join(echt)
     env["PWD"] = probe
@@ -313,9 +318,15 @@ def haupt_prompt(erwartung: dict) -> str:
         + auftrag(erwartung) + "=====\n")
 
 
-def claude_befehl(claude: str, prompt: str, agents: str) -> list:
+def erlaubte_werkzeuge(fixture: str) -> str:
+    """`--allowedTools`: `Agent` und `Bash` frei, `Write` nur im Fixture-Repo (`//` = absoluter Pfad ab Wurzel, wie
+    `erlaubte_regeln` in `security-audit/evals/run_eval.py`). Jedes andere Write entscheidet der Modus `auto`."""
+    return f"Agent,Bash,Write(/{fixture}/**)"
+
+
+def claude_befehl(claude: str, prompt: str, agents: str, erlaubt: str) -> list:
     return [claude, "-p", prompt, "--model", MODELL, "--agents", agents, "--output-format", "json", "--verbose",
-            "--permission-mode", "auto", "--allowedTools", ERLAUBTE_WERKZEUGE]
+            "--permission-mode", "auto", "--allowedTools", erlaubt]
 
 
 def ereignisse_lesen(text: str) -> list:
@@ -491,13 +502,14 @@ def main(argv: list) -> int:
         fixture = os.path.realpath(fixture)
         erwartung = {"worktree": worktree, "nonce": secrets.token_hex(4), "fixture": fixture}
         env = kind_umgebung(os.environ, probe, [fixture, git_verz])
-        cmd = claude_befehl(claude or "claude", haupt_prompt(erwartung), agents)
+        cmd = claude_befehl(claude or "claude", haupt_prompt(erwartung), agents, erlaubte_werkzeuge(fixture))
         if a.trocken:
             gekuerzt = [f"<agents-JSON, {len(c)} Zeichen>" if c == agents else c for c in cmd]
             print("claude-Befehl (nicht gestartet):\n  " + "\n  ".join(repr(c) for c in gekuerzt))
             print(f"cwd: {probe}\nNS_HOOK_ECHT: {env['NS_HOOK_ECHT']}")
-            hooks = json.loads(agents)[AGENT]["hooks"]
-            for ereignis, eintraege in hooks.items():
+            agent = json.loads(agents)[AGENT]
+            print(f"Agent {AGENT}: model={agent['model']}")
+            for ereignis, eintraege in agent["hooks"].items():
                 for eintrag in eintraege:
                     for hook in eintrag["hooks"]:
                         print(f"Hook {ereignis} {eintrag.get('matcher', '-')}: {hook['command']}")
