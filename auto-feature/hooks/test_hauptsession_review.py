@@ -77,6 +77,7 @@ class Schreiben(ReviewTestBasis):
             with self.subTest(werkzeug=name):
                 self.assertNurlesen(self.werkzeug(name, **{feld: os.path.join(self.echt, "a.md")}), "a.md", f"({feld})")
         faelle = ((f"echo x > {self.echt}/b", "b"), (f"echo x | tee {self.home}/x", "x"), ("echo x > rel.md", "rel.md"),
+                  ('cd "$UNGESETZT" && echo x > notes.md', "notes.md"),
                   (f"sed -i s/a/b/ {self.echt}/a.txt", "a.txt"), ("echo x > $UNGESETZT/f", "$UNGESETZT/f"),
                   ("echo x > docs/*.md", "docs/*.md"), (f"echo x >> {self.echt}/log && echo y", "log"))
         for befehl, ziel in faelle:
@@ -90,7 +91,9 @@ class Schreiben(ReviewTestBasis):
         self.assertFrei(self.werkzeug("Write", file_path=os.path.join(self.memory, "MEMORY.md")))
         faelle = (f"{{ echo x; }} > {self.statistik}/r/f.md", 'echo x > "$HOME/.claude/agent-stats/r/g.md"',
                   f"echo x > {self.scratch}/y", "echo x > /dev/null", "echo x 2>&1 >/dev/null", "echo x >&2",
-                  'd=$(mktemp -d) && echo x > "$d/x"', f"echo x | tee -a {self.memory}/MEMORY.md")
+                  'd=$(mktemp -d) && echo x > "$d/x"', f"echo x | tee -a {self.memory}/MEMORY.md",
+                  # Nie geschützt (Spec § 4.4): Ausgabekanäle, auch als Ziel von `tee`; ein Deskriptor oder `>(…)` ist kein Ziel.
+                  "echo x > /dev/stderr", "echo x | tee /dev/stdout", "echo x > /dev/fd/2", "echo x >&-", "echo x > >(cat)")
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl))
@@ -113,6 +116,22 @@ class Schreiben(ReviewTestBasis):
         relativ = self.ein(tool_name="Write", tool_input={"file_path": os.path.join(self.echt, "memory", "x.md")},
                            transcript_path="sitzung.jsonl")
         self.assertNurlesen(starte_haupt(PRL, "edit", relativ, self.home, env=self.env, cwd=self.echt))
+
+
+    def test_verlinkte_ausnahmen_bleiben_frei(self):
+        """Dotfile-Setups verlinken `~/.claude/agent-stats` und `~/.claude/projects`: Der Zielpfad löst sich auf, die Wurzeln der
+        Ausnahmen müssen es auch, sonst sperrte jede Statistik- und Memory-Datei. Die Ziele liegen unter `HOME` (in
+        `NS_HOOK_ECHT`), damit sie nicht als Temp-Ziel gelten."""
+        for name in ("agent-stats", "projects"):
+            echt = os.path.join(self.home, "dotfiles", name)
+            os.makedirs(echt)
+            if name == "projects":
+                os.makedirs(os.path.join(echt, "-projekt"))
+            os.symlink(echt, os.path.join(self.home, ".claude", name))
+        self.assertFrei(self.werkzeug("Write", file_path=os.path.join(self.statistik, "r", "f.md")))
+        self.assertFrei(self.werkzeug("Write", file_path=os.path.join(self.memory, "MEMORY.md")))
+        self.assertFrei(self.bash(f"echo x > {self.statistik}/r/g.md"))
+        self.assertNurlesen(self.werkzeug("Write", file_path=os.path.join(self.home, "dotfiles", "x.md")), "(file_path)")
 
 
 class GitAenderndGesperrt(ReviewTestBasis):
@@ -138,7 +157,9 @@ class GitAenderndGesperrt(ReviewTestBasis):
                   ("cherry-pick", "git cherry-pick abc"), ("am", "git am p.patch"), ("apply", "git apply p.patch"),
                   ("commit", "git status && git commit -m x"), ("commit", "echo x; git -c a=b commit -m x"),
                   ("commit", f"git -C {self.echt} commit -m x"), ("diff", "git diff --output=x.patch"),
-                  ("log", "git log --output x.txt"), ("show", "git show HEAD --out=x"), ("diff", "git -c a=b diff HEAD --output=p"))
+                  ("log", "git log --output x.txt"), ("show", "git show HEAD --out=x"), ("diff", "git -c a=b diff HEAD --output=p"),
+                  ("stash", "git stash show -p --output=x.patch"), ("stash", "git stash show --output x.patch"),
+                  ("diff-tree", "git diff-tree --output=x.patch HEAD"))
         for sub, befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertNurlesen(self.bash(befehl), f"git {sub}", "echten Repo")
@@ -168,7 +189,8 @@ class GitLesenFrei(ReviewTestBasis):
                 "branch -v", "branch -vv", "branch -av", "branch --list 'f*'", "branch --show-current",
                 "branch --contains HEAD", "branch --merged main", "branch --no-merged main", "tag", "tag -l", "tag --list 'v*'",
                 "symbolic-ref HEAD", "symbolic-ref --short HEAD", "stash list", "stash show", "worktree list",
-                "worktree prune", f"worktree add --detach {wt} {sha}", f"worktree add --detach {wt}",
+                "stash show -p", "stash show --output-indicator-new=+", "worktree prune",
+                f"worktree add --detach {wt} {sha}", f"worktree add --detach {wt}",
                 f"worktree remove {wt}", f"worktree remove --force {wt}", "-c core.pager=cat log", "diff --output-indicator-new=+", "diff -- --output=x", f"-C {self.echt} status",
                 "--version", "status && git log -1 | cat", "diff --stat"]
         for befehl in frei:
@@ -246,6 +268,9 @@ class BashFehler(ReviewTestBasis):
                 code, out, err = self.bash(befehl)
                 self.assertEqual((code, out), (2, ""), err)
                 self.assertIn("NS-HOOK: Prüfung fehlgeschlagen", err)
+                # Der Fehler liegt im Befehl, nicht im Hook: Ein geschlossenes Anführungszeichen geht durch. „Bleibt gesperrt“ wäre falsch.
+                self.assertIn("Anführungszeichen schließen", err)
+                self.assertNotIn("bleibt gesperrt", err)
         for befehl in ("echo 'x", "ls \"x", "echo 'digital", "echo 'Sedan"):
             with self.subTest(befehl=befehl):
                 code, out, err = self.bash(befehl)

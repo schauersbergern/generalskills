@@ -202,6 +202,26 @@ def _sed_ziele(befehl) -> list:
     return positional if skript_option else positional[1:]
 
 
+BRACE_LISTE = re.compile(r"\{([^{}]*,[^{}]*)\}")      # `{a,b}`; geschachtelt wird von innen nach außen aufgelöst
+BRACE_FOLGE = re.compile(r"\{[^{}]*\.\.[^{}]*\}")        # `{1..3}`
+MAX_FORMEN = 64
+
+
+def _brace_formen(wort: str) -> list:
+    """Die Wörter, in die die Shell `wort` vor dem Aufruf zerlegt (Brace-Expansion: `a.{x,y}` → `a.x`, `a.y`); ohne Klammerliste
+    `[wort]`. Eine Zahlen- oder Buchstabenfolge (`{1..3}`) bleibt unverändert, ebenso ein Wort mit mehr als 64 Formen."""
+    formen = [wort]
+    while len(formen) <= MAX_FORMEN:
+        for i, form in enumerate(formen):
+            treffer = BRACE_LISTE.search(form)
+            if treffer:
+                formen[i:i + 1] = [form[:treffer.start()] + teil + form[treffer.end():] for teil in treffer.group(1).split(",")]
+                break
+        else:
+            return formen
+    return [wort]
+
+
 def _aufgeloest(wert, verz):
     """Absoluter Pfad des Ziels (relativ zum wirksamen Verzeichnis); None = nicht bestimmbar (Variable ohne Wert,
     Glob, Substitution, unbekanntes Verzeichnis)."""
@@ -216,9 +236,10 @@ def _aufgeloest(wert, verz):
 
 def schreibziele(befehl, eingabe: dict) -> list:
     """Schreibziele eines Befehls als `(Ziel, Wortlaut)`: die Ziele seiner Ausgabe-Umleitungen, bei `tee` jede Datei, bei
-    `sed -i` jede Dateiangabe. `Ziel` ist der absolute Pfad oder None (nicht bestimmbar), `Wortlaut` der Text nach der
-    Quote-Entfernung. Nie geschützt und darum nicht enthalten sind `/dev/null`, `/dev/stdout`, `/dev/stderr`,
-    `/dev/fd/<n>` und Ziele unter einer Temp-Wurzel (`hookbasis.ist_temp`, `NS_HOOK_ECHT` hat Vorrang)."""
+    `sed -i` jede Dateiangabe, je Form einer Klammerliste (`a.{x,y}`) ein Ziel. `Ziel` ist der absolute Pfad oder None (nicht
+    bestimmbar), `Wortlaut` der Text nach der Quote-Entfernung (bei einer Klammerliste die einzelne Form). Nie geschützt und
+    darum nicht enthalten sind `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/fd/<n>` und Ziele unter einer Temp-Wurzel
+    (`hookbasis.ist_temp`, `NS_HOOK_ECHT` hat Vorrang)."""
     kandidaten = [(ziel, roh) for _operator, ziel, roh in befehl.umleitungen]
     if befehl.name == "tee":
         kandidaten += _tee_ziele(befehl)
@@ -226,10 +247,12 @@ def schreibziele(befehl, eingabe: dict) -> list:
         kandidaten += _sed_ziele(befehl)
     ziele = []
     for wert, roh in kandidaten:
-        pfad = _aufgeloest(wert, befehl.verz)
-        if pfad is not None and (pfad in NIE_GESCHUETZT or DEV_FD.fullmatch(pfad) or hookbasis.ist_temp(pfad, eingabe)):
-            continue
-        ziele.append((pfad, roh))
+        formen = _brace_formen(roh if wert is None else wert)         # `tee a.{x,y}` schreibt `a.x` und `a.y`
+        for form in formen:
+            pfad = None if wert is None else _aufgeloest(form, befehl.verz)
+            if pfad is not None and (pfad in NIE_GESCHUETZT or DEV_FD.fullmatch(pfad) or hookbasis.ist_temp(pfad, eingabe)):
+                continue
+            ziele.append((pfad, roh if len(formen) == 1 else form))
     return ziele
 
 
@@ -418,6 +441,13 @@ def _worktree_liest(rest: list, ort, eingabe: dict) -> bool:
     return False
 
 
+def _ausgabe_nach_datei(sub: str, rest: list) -> bool:
+    """Schreibt `git <sub> <rest>` per `--output` eine Datei? `stash show` nimmt wie `diff` die Diff-Optionen."""
+    if sub == "stash":
+        return rest[:1] == ["show"] and _schreibt_ausgabe(rest[1:])
+    return sub in AUSGABE_GIT and _schreibt_ausgabe(rest)
+
+
 def _schreibt_ausgabe(rest: list) -> bool:
     """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log` und `show` schrieben
     eine Datei. `--output-indicator-*` ist eine andere Option."""
@@ -431,7 +461,7 @@ def _schreibt_ausgabe(rest: list) -> bool:
 def _git_liest(sub: str, rest: list, ort, eingabe: dict) -> bool:
     """Steht `git <sub> <rest>` auf der Positivliste von Spec § 4.7 (`ort`: wirksames Verzeichnis für Worktree-Pfade)?"""
     if sub in LESE_GIT:
-        return not (sub in AUSGABE_GIT and _schreibt_ausgabe(rest))
+        return not _ausgabe_nach_datei(sub, rest)
     if sub == "config":
         return any(a in ("--list", "-l") or a.startswith("--get") for a in rest)
     if sub == "remote":
@@ -444,7 +474,7 @@ def _git_liest(sub: str, rest: list, ort, eingabe: dict) -> bool:
     if sub == "symbolic-ref":
         return _symbolic_ref_liest(rest)
     if sub == "stash":
-        return rest[:1] in (["list"], ["show"])
+        return rest[:1] in (["list"], ["show"]) and not _ausgabe_nach_datei(sub, rest)
     if sub == "worktree":
         return _worktree_liest(rest, ort, eingabe)
     return False
@@ -457,7 +487,7 @@ def _nurlesen_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
     if sub is None and None not in b.args:
         return []                                       # kein Unterbefehl (`git`, `git --version`): ändert nichts
     bezeichnung = ("git mit nicht bestimmbarem Unterbefehl" if sub is None
-                   else f"git {sub} --output" if sub in AUSGABE_GIT and _schreibt_ausgabe(rest) else f"git {sub}")
+                   else f"git {sub} --output" if _ausgabe_nach_datei(sub, rest) else f"git {sub}")
     ergebnisse = []
     for ort, spaeter in _git_orte(b, c_pfade):          # `spaeter`: ein gescheitertes cd davor, der Befehl läuft dort
         if sub is not None and _git_liest(sub, rest, ort, eingabe):
@@ -493,8 +523,7 @@ def _gh_api_liest(rest: list) -> bool:
             continue
         if arg == "--method":
             if not _ist_get(rest[i] if i < len(rest) else None):
-                return False
-            i += 1
+                return False                            # der Wert `GET` selbst trifft keinen Zweig und braucht kein Überspringen
         elif arg.startswith("--method="):
             if not _ist_get(arg.split("=", 1)[1]):
                 return False
@@ -633,8 +662,18 @@ UNVERSIONIERT_UND_IGNORIERT = (("--untracked-files=all", "--ignored"), ("??", "!
 NUR_IGNORIERT = (("--untracked-files=all", "--ignored"), ("!!",))                         # clean -X
 
 
+def _pfade_formen(pfade: list) -> list:
+    """Die Pfade, wie git sie nach der Brace-Expansion der Shell bekommt (`a.{x,y}` → `a.x`, `a.y`): Git selbst kennt keine
+    Klammerlisten und fände zu `a.{x,y}` keine Änderung. Eine Zahlenfolge (`{1..3}`) ist nicht bestimmbar."""
+    formen = []
+    for pfad in pfade:
+        formen += [subagent.UNBESTIMMT_WORT] if BRACE_FOLGE.search(pfad) else _brace_formen(pfad)
+    return formen
+
+
 def _ohne_unbestimmt(pfade: list) -> list:
     """Ein nicht bestimmbarer Pfad (`git checkout -- "$F"`) lässt sich nicht an git geben: dann gilt das ganze Repo."""
+    pfade = _pfade_formen(pfade)
     return [] if any(subagent.UNBESTIMMT_WORT in p for p in pfade) else pfade
 
 
@@ -655,7 +694,7 @@ def _probe_umfang(sub: str, rest: list):
             return [], VERSIONIERT
         if "--" in rest:
             return _ohne_unbestimmt(rest[rest.index("--") + 1:]), VERSIONIERT
-        pfade = [p for p in _positionale(rest) if subagent.UNBESTIMMT_WORT not in p]
+        pfade = [p for p in _pfade_formen(_positionale(rest)) if subagent.UNBESTIMMT_WORT not in p]
         return (pfade, VERSIONIERT) if pfade else None
     if sub == "switch":
         return ([], VERSIONIERT) if erzwungen or "--discard-changes" in optionen else None
@@ -881,6 +920,18 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     return 0
 
 
+def _fehler_text(fehler: Exception, art: str) -> str:
+    """Meldung eines eigenen Fehlers mit aktiver Marke. Ein `NS-HOOK` aus dem Prüfer trägt seinen Rat selbst (`wiederholbar`);
+    ein Befehl, den der Parser nicht zerlegt, ist ein Fehler des Befehls (ein geschlossenes Anführungszeichen geht durch); bei
+    jedem anderen Fehler ändert ein Wiederholen nichts."""
+    if isinstance(fehler, Blockiert) and fehler.regel == "NS-HOOK":
+        return str(fehler)
+    if isinstance(fehler, shellzerlegung.NichtZerlegbar):
+        return (f"NS-HOOK: Prüfung fehlgeschlagen ({art}). Der Befehl lässt sich nicht sicher zerlegen. "
+                "Stattdessen: in einfachere Einzelbefehle aufteilen, Anführungszeichen schließen.")
+    return str(hookbasis.hook_fehler(art))
+
+
 def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
     art = hookbasis.fehler_art(fehler)
     sitzung = zustand.get("sitzung")
@@ -888,8 +939,7 @@ def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
         hookbasis.fehler_loggen(f"once: Lauf-Marke {skill} nicht angelegt ({art}).")
         return 0
     if sitzung is not None and (modus in FAIL_CLOSED or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
-        eigener = isinstance(fehler, Blockiert) and fehler.regel == "NS-HOOK"
-        _melde(f"{fehler if eigener else hookbasis.hook_fehler(art)} {ausweg(skill, sitzung)}")
+        _melde(f"{_fehler_text(fehler, art)} {ausweg(skill, sitzung)}")
         return 2
     hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({art}); die Prüfung entfällt, der Aufruf läuft weiter.")
     return 0

@@ -156,10 +156,13 @@ class MarkenWirkung(RolleTestBasis):
         self.laeuft(PRL)
         code, out, err = starte_haupt(AF, "once", self.eingabe(), self.home)
         self.assertEqual((code, out, err), (0, "", ""))
-        self.assertEqual(marke.lies(AF, SITZUNG)["quelle"], "once")
         self.assertFrei(self.agent(PRL, "PR12 Delta-Review R2"))
         self.assertFrei(self.sonde(AF))
         self.assertGesperrt(self.sonde(PRL), "NS-ROLLE")
+        # `once` hat eine schwache Marke angelegt: Sie ruht nur, solange die fremde Startmarke läuft, und wirkt danach.
+        marke_setzen(self.home, SITZUNG, PRL, ende="2026-01-02T00:00:00Z")
+        self.assertFrei(self.sonde(PRL))
+        self.assertGesperrt(self.sonde(AF), "NS-ROLLE")
 
 
 if __name__ == "__main__":

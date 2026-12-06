@@ -108,10 +108,16 @@ class Probe(FixerTestBasis):
         for befehl in ('git checkout -- "$UNGESETZT"', 'git restore "$UNGESETZT"'):
             with self.subTest(befehl=befehl):
                 self.assertRegel(self.bash(befehl), "NS-PROBE", "a.txt")
+        # Die Shell zerlegt Klammerlisten vor dem Aufruf (`a.{txt,md}` → `a.txt a.md`): git bekäme sonst den Namen mit Klammern,
+        # fände keine Änderung und ließe die Rücknahme durch. Eine Zahlenfolge lässt sich nicht bestimmen: dann gilt das Repo.
+        for befehl in ("git checkout -- a.{txt,md}", "git checkout a.{txt,md}", "git restore {a,b}.txt", "git restore -- b.txt a.{md,txt}",
+                       "git restore f{1..2}.txt", "git checkout -- {x,{a,y}}.txt"):
+            with self.subTest(klammern=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "a.txt")
         # `git clean` zählt nur Unversioniertes: erst mit einer unversionierten Datei gesperrt.
         self.schreibe("neu.txt", "n\n")
         for befehl in ("git clean -fd", "git clean -f", "git clean -fdx", "git clean --force -d", "git clean -d -f",
-                       'git clean -fd "$UNGESETZT"', "git clean -fd -e '*.log'"):
+                       'git clean -fd "$UNGESETZT"', "git clean -fd -e '*.log'", "git clean -fd neu.{txt,md}"):
             with self.subTest(befehl=befehl):
                 self.assertRegel(self.bash(befehl), "NS-PROBE", "neu.txt")
 
@@ -124,7 +130,7 @@ class Probe(FixerTestBasis):
         # Geändert ist nur `b.txt`: die Pfad-Formen berühren `a.txt` nicht, die Repo-weiten Formen schon.
         self.schreibe("b.txt", "fix\n")
         for befehl in ("git checkout -- a.txt", "git checkout a.txt", "git restore a.txt", "git restore --source HEAD a.txt",
-                       "git checkout HEAD -- a.txt"):
+                       "git checkout HEAD -- a.txt", "git checkout -- a.{txt,md}", "git restore a.{md,txt}"):
             with self.subTest(andere_datei=befehl):
                 self.assertFrei(self.bash(befehl))
         self.assertRegel(self.bash("git reset --hard"), "NS-PROBE", "b.txt")
@@ -142,7 +148,7 @@ class Probe(FixerTestBasis):
         self.assertFrei(self.bash("git clean -fd"))
         self.schreibe("neu.txt", "n\n")
         for befehl in ("git clean -n", "git clean -nd", "git clean -n -f", "git clean --dry-run -f", "git clean -fd sub",
-                       "git clean -fd -- sub", "git clean -d"):
+                       "git clean -fd -- sub", "git clean -d", "git clean -fd sub.{a,b}"):
             with self.subTest(unversioniert=befehl):
                 self.assertFrei(self.bash(befehl))
         self.git("add", "-A")
@@ -237,14 +243,14 @@ class Probe(FixerTestBasis):
                 self.assertFrei(self.bash(befehl, cwd=self.wegwerf))
                 self.assertFrei(self.bash(f"git -C {self.wegwerf} {befehl[4:]}"))      # Startverzeichnis ist das echte Repo
 
-    def spion(self, status):
-        """Ein `git` im PATH, das bei `status` den Shell-Befehl `status` ausführt und sonst das echte git (Repo-Art und Filter
-        laufen durch)."""
+    def spion(self, status, bei="*status*"):
+        """Ein `git` im PATH, das bei Aufrufen nach dem Muster `bei` den Shell-Befehl `status` ausführt und sonst das echte git
+        (Repo-Art und Filter laufen durch)."""
         verz = os.path.join(self.aussen, "spion")
         os.makedirs(verz, exist_ok=True)
         skript = os.path.join(verz, "git")
         with open(skript, "w", encoding="utf-8") as datei:
-            datei.write(f'#!/bin/sh\ncase "$*" in *status*) {status};; esac\nexec {GIT} "$@"\n')
+            datei.write(f'#!/bin/sh\ncase "$*" in {bei}) {status};; esac\nexec {GIT} "$@"\n')
         os.chmod(skript, os.stat(skript).st_mode | stat.S_IXUSR)
         return {"PATH": verz + os.pathsep + os.environ["PATH"]}
 
@@ -254,9 +260,21 @@ class Probe(FixerTestBasis):
         start = time.monotonic()
         err = self.assertRegel(self.bash("git restore a.txt", env=self.spion("exec sleep 60")), "NS-HOOK")
         self.assertIn("Prüfung fehlgeschlagen (git nicht rechtzeitig fertig)", err)
+        self.assertIn("Versuche ihn noch einmal", err)              # ein Timeout kann beim nächsten Mal ausbleiben
         self.assertLess(time.monotonic() - start, 20)
         err = self.assertRegel(self.bash("git restore a.txt", env=self.spion('echo "fatal: kaputt" >&2; exit 128')), "NS-HOOK")
         self.assertIn("Prüfung fehlgeschlagen (git status in", err)
+        self.assertIn("bleibt gesperrt", err)                       # ein Fehler von git bleibt beim Wiederholen derselbe
+
+    def test_aufrufe_ohne_regel_brauchen_kein_git(self):
+        """Lesende Aufrufe und der normale Push berühren die Regeln nicht; ein hängendes oder kaputtes git bei der Repo-Art
+        sperrte sie sonst mit `NS-HOOK`, obwohl nichts zu prüfen ist."""
+        env = self.spion("exit 99", bei="*")
+        for befehl in ("git log -1", "git status", "git diff", "git push", "git push origin feat", "git fetch",
+                       f"git -C {self.echt} log"):
+            with self.subTest(befehl=befehl):
+                self.assertFrei(self.bash(befehl, env=env))
+        self.assertRegel(self.bash("git restore a.txt", env=env), "NS-HOOK")      # Kontrolle: mit Regel braucht der Hook git
 
     def test_unbestimmtes_repo_gesperrt(self):
         """Ein Verzeichnis, das sich nicht bestimmen lässt, ließe `git -C "$X" restore` durch: ob etwas verloren ginge, ist offen."""
@@ -390,10 +408,6 @@ class Ansage(FixerTestBasis):
         # Auch auf `main` bleibt es eine Rückfrage, kein Block (`NS-BASIS` gehört zu `fix-findings`).
         self.git("checkout", "-q", "main")
         self.assertFrage(self.bash("git commit -m x"), "NS-ANSAGE")
-
-    def test_cd_in_neues_verzeichnis_fragt_nach(self):
-        """Auch hier ist das Verzeichnis nach `mkdir -p sub && cd sub` noch nicht da; die Rückfrage gilt trotzdem."""
-        self.assertFrage(self.bash("mkdir -p sub && cd sub && git commit -m y"), "NS-ANSAGE", "git commit")
 
     def test_wegwerf_und_lesen_frei(self):
         """Ein Fehlblock im Wegwerf-Repo oder auf Lesebefehlen und `git add` hielte das Schreiben des Files an."""

@@ -67,6 +67,16 @@ class CodePerEdit(CodeTestBasis):
             with self.subTest(werkzeug=name, ziel=ziel):
                 self.assertFrei(self.werkzeug(name, **{feld: self.pfad(ziel)}))
 
+    def test_relativer_pfad_gilt_im_cwd_der_eingabe(self):
+        """Ein relatives `file_path` meint das Arbeitsverzeichnis der Eingabe, nicht das des Hook-Prozesses: Mal ist es
+        Temp (frei), mal Arbeitsverzeichnis (gesperrt), je nach `cwd` der Eingabe."""
+        tmp = os.path.join(self.home, "tmp")
+        os.makedirs(tmp, exist_ok=True)
+        werkzeug = {"tool_name": "Write", "tool_input": {"file_path": "x.ts"}}
+        self.assertFrei(starte_haupt(AF, "edit", self.eingabe(cwd=tmp, **werkzeug), self.home, env=self.env, cwd=self.arbeit))
+        self.assertCodeGesperrt(starte_haupt(AF, "edit", self.eingabe(**werkzeug), self.home, env=self.env, cwd=tmp),
+                                "x.ts", "(file_path)")
+
     def test_write_unter_tmpdir_frei(self):
         """Ein Wegwerf-Skript im Temp-Ordner (Scratchpad, `mktemp`) ist keine Arbeit an der Codebasis."""
         tmp = os.path.join(self.home, "tmp")
@@ -88,7 +98,8 @@ class CodePerBash(CodeTestBasis):
                   ("{ echo; } > c.go", "c.go"), ("for f in 1; do echo; done > d.rs", "d.rs"), ("> e.js", "e.js"),
                   ("echo x &>> f.ts", "f.ts"), ("echo | tee -a g.kt", "g.kt"),
                   ("sed -i '' 's/a/b/' h.swift", "h.swift"), ("sed -Ei 's/a/b/' i.php", "i.php"),
-                  ('echo > "$X/j.ts"', "$X/j.ts"))      # unbestimmt, der Wortlaut endet auf eine Code-Endung
+                  ('echo > "$X/j.ts"', "$X/j.ts"),      # unbestimmt, der Wortlaut endet auf eine Code-Endung
+                  ("echo x > $(pwd)/k.ts", "$(…)/k.ts"))      # die Meldung zeigt die Substitution, nicht ihre interne Marke
         for befehl, ziel in faelle:
             with self.subTest(befehl=befehl):
                 self.assertCodeGesperrt(self.bash(befehl), ziel, "(command)")
@@ -98,7 +109,14 @@ class CodePerBash(CodeTestBasis):
         faelle = ("echo x >| a.ts", "echo x 2> b.jsx", "echo x &> c.mts", "echo x >&d.tsx", "( echo ) > e.rb",
                   "if :; then :; fi > f.java", "case x in a) :;; esac > g.cs", "echo | tee notes.md h.cjs",
                   "sed -i s/a/b/ notes.md i.mjs", "sed -i -e s/a/b/ j.kt", "sed --in-place=.bak s/a/b/ k.go",
-                  "bash -c 'echo x > l.py'", "echo 'x' | sudo tee m.rs")
+                  "bash -c 'echo x > l.py'", "echo 'x' | sudo tee m.rs",
+                  # Die Shell zerlegt Klammerlisten vor dem Aufruf: `tee` schriebe `a.md` und `a.ts`, `sed -i` jede Datei der Liste.
+                  "echo | tee notes.md a.{md,ts}", "sed -i s/a/b/ src/*.{ts,tsx}", "echo | tee dir/{x,y.go}",
+                  # Lange Optionen von `sed`: das Skript steht in `--expression`, nicht unter den Dateien.
+                  "sed --in-place --expression=s/a/b/ n.ts", "sed -i --file x.sed o.py",
+                  # Die Shell gibt `--` weiter: Danach ist jedes Wort eine Datei, auch eines mit `-` am Anfang. Lange Optionen
+                  # gelten auch abgekürzt, und GNU-`sed` nimmt `-e` nach den Dateien.
+                  "echo | tee -- -p.ts", "sed --in-pl s/a/b/ q.ts", "sed -i r.ts -e s/a/b/")
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertCodeGesperrt(self.bash(befehl), "(command)")
@@ -118,6 +136,8 @@ class CodePerBash(CodeTestBasis):
                   'd=$(mktemp -d); echo | tee "$d/g.kt"', 'd=$(mktemp -d); sed -i "" s/a/b/ "$d/h.swift"',
                   "cat a.ts", "cat < a.ts", "cat <<'E' > x.json\nconst a = 1\nE", "sed 's/a/b/' a.ts",
                   "sed -n p a.ts > out.md", "echo | tee out.md", "echo | tee", "sed -i '' 's/a/b/' notes.md",
+                  # Ein unbestimmtes Verzeichnis (`cd "$X"`) macht ein Ziel ohne Code-Endung nicht zum Fehler; Klammerlisten ohne Code:
+                  'cd "$UNGESETZT" && echo x > notes.md', "echo | tee notes.{md,txt}", "sed -i -e s/a/b.ts/ notes.md",
                   # Das Skript zählt nicht als Datei (GNU: erstes Argument, BSD: nach dem leeren Suffix von `-i ''`):
                   "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md")
         for befehl in faelle:
