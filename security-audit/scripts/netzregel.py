@@ -15,6 +15,8 @@ werden Host-Angaben anderer Werkzeuge (`openssl s_client -connect evil.test:443`
 `dig @8.8.8.8 evil.test`) und jeder andere Weg ins Netz (etwa ein Interpreter mit eigenem Socket-Code). Die echte Sperre ist die Rechtekonfiguration der
 Session (SKILL.md, Regel 9). Nur Standardbibliothek.
 """
+from __future__ import annotations
+
 import json
 import re
 import shlex

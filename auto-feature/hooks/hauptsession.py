@@ -40,7 +40,7 @@ Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-AUDIT_MODI = ("audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")   # nur `security-audit` (TF4)
+AUDIT_MODI = ("audit-bash", "audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")   # nur `security-audit` (TF4)
 MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree") + AUDIT_MODI
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
@@ -57,17 +57,35 @@ MARKE_PFAD = ".claude/skills/auto-feature/hooks/marke.py"
 
 # ---- Start und Ende der Lauf-Marke sind immer frei (Spec § 4.3 Punkt 2) ------------------------------------------------
 
-def ist_start_oder_ende(befehl: str) -> bool:
-    """Genau ein Start- oder Endbefehl aus Spec § 4.2: `<python> <marke.py> start|ende <skill> <session_id>`, mit dem Pfad als
-    `"$HOME/…"`, `~/…` oder ausgeschrieben; Startbefehle mit angehängtem ` </dev/null`; `auto-feature` im Heredoc (genau drei
-    Zeilen, die zweite ist der Argumenttext, die dritte `NS_ARGUMENTE`). Alles andere, auch jede Folgezeile, ist keiner."""
+def _marke_pfade() -> list:
+    """Schreibweisen des Pfads von `marke.py` in Start-, Setze- und Endbefehl: `"$HOME/…"`, `~/…`, `<home>/…` (auch in
+    Anführungszeichen) und das `marke.py` neben diesem Hook-Skript (ausgeschrieben, auch als realpath): Eval und Live-Probe
+    schreiben die Hookpfade auf den Worktree um (TF4 Spec § 4.3)."""
     home = os.path.expanduser("~")
-    pfade = "|".join(re.escape(p) for p in (f'"$HOME/{MARKE_PFAD}"', f"~/{MARKE_PFAD}", f"{home}/{MARKE_PFAD}",
-                                              f'"{home}/{MARKE_PFAD}"'))
+    neben = os.path.join(os.path.dirname(os.path.abspath(__file__)), "marke.py")
+    pfade = [f'"$HOME/{MARKE_PFAD}"', f"~/{MARKE_PFAD}", f"{home}/{MARKE_PFAD}", f'"{home}/{MARKE_PFAD}"']
+    for ort in dict.fromkeys((neben, os.path.realpath(neben))):
+        pfade += [ort, f'"{ort}"']
+    return pfade
+
+
+def ist_start_oder_ende(befehl: str) -> bool:
+    """Genau ein Start-, Setze- oder Endbefehl aus Spec § 4.2: `<python> <marke.py> start|ende <skill> <session_id>`, mit dem
+    Pfad als `"$HOME/…"`, `~/…`, ausgeschrieben oder als `marke.py` neben dem Hook-Skript; Startbefehle mit angehängtem
+    ` </dev/null`; `auto-feature` im Heredoc (genau drei Zeilen, die zweite ist der Argumenttext, die dritte `NS_ARGUMENTE`);
+    `security-audit` im Heredoc mit genau vier Zeilen (zwei Datenzeilen, keine davon der Begrenzer: sonst liefe, was danach
+    steht, als Befehl) und `setze security-audit <sid> ausgabe|arbeitskopie '<wert>'` (genau ein Wert in einfachen
+    Anführungszeichen). Alles andere, auch jede Folgezeile und jeder angehängte Befehl, ist keiner (`fullmatch`)."""
+    pfade = "|".join(re.escape(p) for p in _marke_pfade())
     kopf = f"/usr/bin/python3 (?:{pfade})"
     ident = "(?:" + "|".join(marke.WORKFLOW_SKILLS) + ") [A-Za-z0-9_-]+"
+    sitzung = "[A-Za-z0-9_-]+"
+    daten = "(?!NS_ARGUMENTE\n)[^\n]*"
     return (re.fullmatch(f"{kopf} (?:start|ende) {ident}(?: </dev/null)?", befehl) is not None
-            or re.fullmatch(f"{kopf} start auto-feature [A-Za-z0-9_-]+ <<'NS_ARGUMENTE'\n[^\n]*\nNS_ARGUMENTE", befehl) is not None)
+            or re.fullmatch(f"{kopf} start auto-feature {sitzung} <<'NS_ARGUMENTE'\n[^\n]*\nNS_ARGUMENTE", befehl) is not None
+            or re.fullmatch(f"{kopf} start security-audit {sitzung} <<'NS_ARGUMENTE'\n{daten}\n{daten}\nNS_ARGUMENTE", befehl)
+            is not None
+            or re.fullmatch(f"{kopf} setze security-audit {sitzung} (?:ausgabe|arbeitskopie) '[^'\n]*'", befehl) is not None)
 
 
 def _kein_pruefer(eingabe: dict, kontext: Kontext) -> list:
@@ -86,10 +104,12 @@ def pruefe_audit(eingabe: dict, kontext: Kontext) -> list:
     name = eingabe.get("tool_name")
     werkzeug = eingabe.get("tool_input", {})
     modus = kontext.modus
-    if modus in ("audit-lesen", "audit-schreiben"):
+    if modus in ("audit-bash", "audit-lesen", "audit-schreiben"):
         marke.verlange_daten(eingabe, "security-audit", "skill_ordner")      # schwache Marke: `NS-MARKE` mit Startbefehl
     daten = kontext.marke.get("daten") or {}
-    if modus == "audit-lesen":
+    if modus == "audit-bash":
+        treffer = auditregeln.pruefe_audit_bash(werkzeug.get("command"), eingabe.get("cwd"), daten, eingabe)
+    elif modus == "audit-lesen":
         treffer = auditregeln.pruefe_lesen(eingabe, daten)
     elif modus == "audit-schreiben":
         treffer = auditregeln.pruefe_schreiben(werkzeug.get("file_path") or werkzeug.get("notebook_path"), daten, eingabe)
@@ -1350,7 +1370,7 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
     if eingabe.get("agent_id") is not None:
         return 0
     befehl = eingabe.get("tool_input", {}).get("command") if (
-        modus in ("bash", "pr") or (modus == "audit-werkzeug" and eingabe.get("tool_name") == "Bash")) else None
+        modus in ("bash", "pr") or (modus in ("audit-werkzeug", "audit-bash") and eingabe.get("tool_name") == "Bash")) else None
     if isinstance(befehl, str):
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0

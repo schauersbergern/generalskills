@@ -12,13 +12,14 @@ import tempfile
 import unittest
 
 import marke
-from hooktest_hilfe import HOOKS, marke_setzen, starte_haupt, starte_marke
+from hooktest_hilfe import HOOKS, MARKE, marke_setzen, starte_haupt, starte_marke
 
 SITZUNG = "11111111-2222-3333-4444-555555555555"
 ANDERE = "99999999-2222-3333-4444-555555555555"
 STUNDE = 3600
 ABBRUCH = "Audit abgebrochen? Nur auf Anweisung des Users: Endbefehl aus Schritt 8 von `security-audit`."
-MODI = ("audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")
+MODI = ("audit-bash", "audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")
+SKRIPTE = ("bericht", "kundenbericht", "lieferkette", "ki", "poc", "replay", "pentest")
 
 
 class AuditBasis(unittest.TestCase):
@@ -260,7 +261,8 @@ class OhneAuditKeineWirkung(AuditBasis):
         with self.subTest("beendete Marke"):
             self.aktiv("s-ende", ende="2026-01-02T00:00:00Z")
             frei("s-ende")
-        for modus, werkzeug, eingabe in (("audit-netz", "WebFetch", {"url": "https://example.test/"}),
+        for modus, werkzeug, eingabe in (("audit-bash", "Bash", {"command": "npm --version"}),
+                                        ("audit-netz", "WebFetch", {"url": "https://example.test/"}),
                                         ("audit-agent", "Agent", {"subagent_type": "general-purpose"}),
                                         ("audit-schreiben", "Write", {"file_path": self.aussen}),
                                         ("audit-werkzeug", "mcp__terminal__run_in_terminal", {"command": "ls"})):
@@ -282,7 +284,8 @@ class Fehlerverhalten(AuditBasis):
         mit `NS-HOOK` sperren (ohne den Endbefehl zu nennen), ohne Marke darf er nichts sperren, und der Endbefehl bleibt frei,
         sonst gäbe es keinen Ausweg."""
         skript = self.kaputte_kopie()
-        eingaben = {"audit-lesen": ("Read", {"file_path": f"{self.kopie}/app.ts"}),
+        eingaben = {"audit-bash": ("Bash", {"command": "ls"}),
+                    "audit-lesen": ("Read", {"file_path": f"{self.kopie}/app.ts"}),
                     "audit-netz": ("WebFetch", {"url": "https://example.test/"}),
                     "audit-agent": ("Agent", {"subagent_type": "opus-xhigh"}),
                     "audit-schreiben": ("Write", {"file_path": f"{self.ausgabe}/x.json"}),
@@ -295,8 +298,9 @@ class Fehlerverhalten(AuditBasis):
                 self.gesperrt("NS-HOOK", self.haupt(modus, werkzeug, eingabe, skript=skript))
             with self.subTest(modus + " ohne Marke"):
                 self.frei(self.haupt(modus, werkzeug, eingabe, sitzung="s-keine", skript=skript))
-        with self.subTest("Endbefehl bleibt frei"):
-            self.frei(self.haupt("audit-werkzeug", "Bash", {"command": befehl}, skript=skript))
+        for modus in ("audit-werkzeug", "audit-bash"):
+            with self.subTest(f"Endbefehl bleibt frei ({modus})"):
+                self.frei(self.haupt(modus, "Bash", {"command": befehl}, skript=skript))
         with self.subTest("Endbefehl nur als Bash frei"):
             self.gesperrt("NS-HOOK", self.haupt("audit-werkzeug", "mcp__terminal__run_in_terminal",
                                                 {"command": befehl}, skript=skript))
@@ -314,24 +318,210 @@ class Fehlerverhalten(AuditBasis):
         self.assertNotIn("</dev/null", err)
         self.assertNotIn('marke.py" ende', err)
         self.gesperrt("NS-MARKE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}))
+        self.gesperrt("NS-MARKE", self.haupt("audit-bash", "Bash", {"command": "ls"}))
 
     def test_unlesbare_audit_marke_sperrt(self):
         """Eine kaputte Markendatei (`ValueError` aus `aktive_marke`) ließe den Audit mit Exit 0 ungeprüft weiterlaufen; sie
-        muss in jedem Audit-Modus mit `NS-HOOK` sperren (ohne Endbefehl), der Endbefehl bleibt frei, und andere Skills behalten
-        das TF2-Verhalten (fail-open mit Meldung)."""
+        muss in jedem Audit-Modus mit `NS-HOOK` sperren (ohne Endbefehl), der Endbefehl bleibt frei."""
         pfad = self.aktiv()
         with open(pfad, "w", encoding="utf-8") as datei:
             datei.write("{kaputt")
-        for modus, werkzeug, eingabe in (("audit-lesen", "Read", {"file_path": f"{self.kopie}/app.ts"}),
+        for modus, werkzeug, eingabe in (("audit-bash", "Bash", {"command": "ls"}),
+                                         ("audit-lesen", "Read", {"file_path": f"{self.kopie}/app.ts"}),
                                          ("audit-netz", "WebFetch", {"url": "https://example.test/"}),
                                          ("audit-agent", "Agent", {"subagent_type": "opus-xhigh"}),
                                          ("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}),
                                          ("audit-werkzeug", "Read", {"file_path": "x"})):
             with self.subTest(modus):
                 self.gesperrt("NS-HOOK", self.haupt(modus, werkzeug, eingabe))
-        with self.subTest("Endbefehl bleibt frei"):
-            befehl = f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit {SITZUNG}'
-            self.frei(self.haupt("audit-werkzeug", "Bash", {"command": befehl}))
+        befehl = f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit {SITZUNG}'
+        for modus in ("audit-werkzeug", "audit-bash"):
+            with self.subTest(f"Endbefehl bleibt frei ({modus})"):
+                self.frei(self.haupt(modus, "Bash", {"command": befehl}))
+
+
+class AuditBash(AuditBasis):
+    """`audit-bash` (Spec § 4.3): Bash der Hauptsession nur für die Skripte des Skills, `agent-stats.py add` und `ls`."""
+
+    def setUp(self):
+        super().setUp()
+        self.skill = self.ordner("skills", "kopie-des-skills")      # bewusst nicht `security-audit` (Plan-R1-K6)
+        self.datei(self.skill, "SKILL.md")
+        for name in SKRIPTE:
+            self.datei(self.skill, "scripts", name + ".py")
+        self.datei(self.skill, "references", "x.md")
+        self.daten = {**self.daten, "skill_ordner": self.skill}
+        self.zustand = os.path.dirname(self.kopie)
+        self.datei(self.zustand, "lieferkette", "geschwaerzt")
+        self.repo = os.path.dirname(self.aussen)                    # das geprüfte Repo
+        self.stat = "~/.claude/skills/auto-feature/scripts/agent-stats.py"
+        self.aktiv()
+        self.aktiv("s-dyn", daten={**self.daten, "dynamisch": True})
+
+    def bash(self, befehl, sitzung=SITZUNG, **zusatz):
+        return self.haupt("audit-bash", "Bash", {"command": befehl}, sitzung=sitzung, **zusatz)
+
+    def skript(self, regel, ergebnis, teil=None):
+        self.gesperrt(regel, ergebnis)
+        if teil:
+            self.assertIn(teil, ergebnis[2])
+
+    def test_positivliste(self):
+        """Jede Lücke ließe Kundencode auf dem Host laufen, Netz zu oder schriebe außerhalb des Ausgabeordners."""
+        s, a, st = self.skill, self.ausgabe, self.stat
+        for name, befehl in (
+                ("fremdes Programm", "cat x"),
+                ("./python3", f"./bin/python3 -I {s}/scripts/poc.py neu"),
+                ("env-Präfix", f"env python3 -I {s}/scripts/bericht.py rendern {a}/a.json"),
+                ("timeout-Präfix", f"timeout 5 python3 -I {s}/scripts/bericht.py rendern {a}/a.json"),
+                ("Zuweisung vor dem Kommando", f"PYTHONPATH={a} python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
+                ("Skriptpfad mit ..", f"python3 -I {s}/scripts/../x.py"),
+                ("Skript außerhalb von scripts/", f"python3 -I {s}/SKILL.md"),
+                ("ohne -I", f"python3 {s}/scripts/poc.py neu"),
+                ("andere Option statt -I", f"python3 -S {s}/scripts/poc.py neu"),
+                ("Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern x > {self.repo}/a.ts"),
+                ("Umleitung ohne Kommando", f"> {self.repo}/a.ts"),
+                ("agent-stats summarize", f"python3 {st} summarize {a}/s.md"),
+                ("agent-stats add außerhalb", f"python3 {st} add /etc/x --rolle x --typ y --tokens 1"),
+                ("agent-stats ohne Unterbefehl", f"python3 {st}"),
+                ("ls ohne Pfad", "ls"),
+                ("ls mit Pfad", f"{a}/ls {a}"),
+                ("ls hinter env", f"env ls {a}"),
+                ("ls im Repo", f"ls {self.repo}"),
+                ("ls mit Klammern", f"ls {a}/{{a,b}}"),
+                ("ls mit Stern", f"ls {a}/*"),
+                ("ls mit ..", f"ls {a}/../x"),
+                ("ls mit .. innerhalb der Wurzel", f"ls {a}/sub/../a.json"),
+                ("ls mit Variable", "ls $X"),
+                ("ls mit Zuweisung", f"LC_ALL=C ls {a}"),
+                ("replay ohne dynamisch", f"python3 -I {s}/scripts/replay.py starten --lauf 0123abcd"),
+                ("pentest ohne dynamisch", f"python3 -I {s}/scripts/pentest.py starten --lauf 0123abcd"),
+                ("kontext --dynamisch ohne dynamisch", f"python3 -I {s}/scripts/bericht.py kontext --dynamisch"),
+                ("nicht zerlegbar", f"ls '{a}")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl))
+        with self.subTest("Monitor mit beliebigem Befehl"):
+            self.skript("NS-SKRIPT", self.haupt("audit-bash", "Monitor", {"command": f"ls {a}"}))
+        with self.subTest("Bash ohne command"):
+            self.skript("NS-SKRIPT", self.haupt("audit-bash", "Bash", {}))
+        for name, befehl in (("npm", "npm --version"), ("npx", "npx x"), ("sudo node", "sudo node a.js"),
+                             ("node im Pfad", "/usr/local/bin/node a.js"), ("npm in bash -c", "bash -c 'npm i'"),
+                             ("npm neben erlaubtem Befehl", f"ls {a} && npm i")):
+            with self.subTest("NS-HOST " + name):
+                self.skript("NS-HOST", self.bash(befehl))
+        for name, befehl in (
+                ("curl mit URL", "curl -I http://example.invalid"),
+                ("curl ohne URL", "curl --version"),
+                ("URL in ls", "ls https://x.example"),
+                ("poc.py mit fremdem Host", f"python3 -I {s}/scripts/poc.py anfrage --url http://evil.example/"),
+                ("Modell-API als Argument", f"python3 -I {s}/scripts/bericht.py kontext api.openai.com"),
+                ("Modell-API anthropic", f"python3 -I {s}/scripts/bericht.py kontext api.anthropic.com")):
+            with self.subTest("NS-NETZ " + name):
+                self.skript("NS-NETZ", self.bash(befehl))
+
+    def test_zuweisung_als_eigener_teilbefehl(self):
+        """`HOME=<ausgabe>; python3 <agent-stats> add …` setzt die immer exportierte Variable `HOME`: Python lädt dann
+        `usercustomize.py` aus der (beschreibbaren) Ausgabe und führt eigenen Code aus; `env_zuw` des Befehls ist leer."""
+        a, st = self.ausgabe, self.stat
+        for name, befehl in (("HOME", f"HOME={a}; python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
+                             ("in Unterschale", f"(HOME={a}); python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
+                             ("PYTHONPATH", f"PYTHONPATH={a}\nls {a}")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl), "Zuweisung")
+
+    def test_abkuerzung_von_dynamisch(self):
+        """argparse nimmt `--dyn` als `--dynamisch`: die Sperre darf nicht nur den vollen Schalter erkennen."""
+        for kurz in ("--dyn", "--d"):
+            with self.subTest(kurz):
+                self.skript("NS-SKRIPT", self.bash(f"python3 -I {self.skill}/scripts/bericht.py kontext {kurz}"), "dynamisch")
+        self.frei(self.bash(f"python3 -I {self.skill}/scripts/bericht.py kontext --dyn", sitzung="s-dyn"))
+
+    def test_einzelbefehl_regel(self):
+        """Ein Befehl, der `poc.py` & Co. mit `&&`, `|`, `;`, `2>&1`, `$(…)` oder Nicht-ASCII verknüpft, ließe den zweiten Teil
+        am Skript vorbei laufen; nur diese fünf Skripte sind Einzelbefehle, `bericht.py … && ls` bleibt frei."""
+        s, a = self.skill, self.ausgabe
+        for skript in ("poc", "lieferkette", "ki", "replay", "pentest"):
+            basis = f"python3 -I {s}/scripts/{skript}.py neu --lauf 0123abcd"
+            for name, befehl in (("&&", f"{basis} && ls {a}"), ("|", f"{basis} | ls {a}"), (";", f"{basis}; ls {a}"),
+                                 ("2>&1", f"{basis} 2>&1"), ("$(…)", f"{basis} $(ls {a})"),
+                                 ("Umlaut", f"{basis} --name Fläche")):
+                with self.subTest(f"{skript} {name}"):
+                    self.skript("NS-SKRIPT", self.bash(befehl, sitzung="s-dyn"), "einzelner einfacher Befehl")
+        with self.subTest("Umleitung nach /dev/null"):
+            self.skript("NS-SKRIPT", self.bash(f"python3 -I {s}/scripts/poc.py neu > /dev/null"), "einzelner einfacher Befehl")
+        for skript in ("bericht", "kundenbericht"):
+            with self.subTest(f"{skript} mit && ls frei"):
+                self.frei(self.bash(f"python3 -I {s}/scripts/{skript}.py rendern {a}/a.json && ls {a}"))
+
+    def test_audit_bash_frei(self):
+        """Eine Fehlsperre dieser vorgeschriebenen Befehle stoppte den Audit oder schlösse den User aus."""
+        s, a, k = self.skill, self.ausgabe, self.kopie
+        stat_home = os.path.join(self.home, ".claude", "skills", "auto-feature", "scripts", "agent-stats.py")
+        stat_neben = os.path.join(HOOKS, "..", "scripts", "agent-stats.py")
+        sid = SITZUNG
+        marke_home = '"$HOME/.claude/skills/auto-feature/hooks/marke.py"'
+        zeilen = f"{s}\n--teilpfad src dynamisch"
+        for name, befehl in (
+                ("poc ausfuehren mit Pipe in sh -c", f"python3 -I {s}/scripts/poc.py ausfuehren --lauf 0123abcd --rolle p1 -- sh -c 'a | b'"),
+                ("poc starten mit llm-URL", f"python3 -I {s}/scripts/poc.py starten --lauf 0123abcd --env 'X=http://llm:4010/v1'"),
+                ("poc anfrage an app", f"python3 -I {s}/scripts/poc.py anfrage --url http://app:3000/x"),
+                ("lieferkette", f"python3 -I {s}/scripts/lieferkette.py secrets --lauf 0123abcd --repo {self.repo} --quelle {k} --sha abc"),
+                ("agent-stats add mit Umlaut", f'python3 {self.stat} add {a}/s.md --rolle "Audit-Review Fläche" --kopf "Repo: x"'),
+                ("agent-stats ausgeschrieben", f"python3 {stat_home} add {a}/s.md --rolle x --typ y --tokens 1"),
+                ("agent-stats neben dem Hook", f"python3 {stat_neben} add {a}/s.md --rolle x --typ y --tokens 1"),
+                ("agent-stats in ~/.claude/agent-stats", f"python3 {self.stat} add ~/.claude/agent-stats/x.md --rolle x --typ y --tokens 1"),
+                ("ls Gegenprobe", f"ls {self.zustand}/lieferkette/geschwaerzt"),
+                ("ls Ausgabe", f"ls -la {a}"),
+                ("ls Arbeitskopie und references", f"ls {k} {s}/references"),
+                ("kontext ohne Schalter", f"python3 -I {s}/scripts/bericht.py kontext --teilpfad src"),
+                ("Start (HOME-Form)", f"/usr/bin/python3 {marke_home} start security-audit {sid} <<'NS_ARGUMENTE'\n{zeilen}\nNS_ARGUMENTE"),
+                ("Start (ausgeschrieben)", f"/usr/bin/python3 \"{MARKE}\" start security-audit {sid} <<'NS_ARGUMENTE'\n{zeilen}\nNS_ARGUMENTE"),
+                ("setze ausgabe (HOME-Form)", f"/usr/bin/python3 {marke_home} setze security-audit {sid} ausgabe '{a}'"),
+                ("setze arbeitskopie (ausgeschrieben)", f"/usr/bin/python3 \"{MARKE}\" setze security-audit {sid} arbeitskopie '{k}'"),
+                ("ende (HOME-Form)", f"/usr/bin/python3 {marke_home} ende security-audit {sid}"),
+                ("ende (ausgeschrieben)", f"/usr/bin/python3 \"{MARKE}\" ende security-audit {sid}"),
+                ("Start eines anderen Skills", f"/usr/bin/python3 {marke_home} start pr-review-loop {sid} </dev/null")):
+            with self.subTest(name):
+                self.frei(self.bash(befehl))
+        for name, befehl in (("replay warten", f"python3 -I {s}/scripts/replay.py warten --lauf 0123abcd"),
+                             ("pentest starten", f"python3 -I {s}/scripts/pentest.py starten --lauf 0123abcd"),
+                             ("kontext --dynamisch", f"python3 -I {s}/scripts/bericht.py kontext --dynamisch")):
+            with self.subTest(name + " mit dynamisch"):
+                self.frei(self.bash(befehl, sitzung="s-dyn"))
+
+    def test_angehaengtes_wird_geprueft(self):
+        """Ein Befehl hinter oder in einer freien Form (Heredoc-Begrenzer als Datenzeile, `&&`, zweiter Wert) umginge
+        `audit-bash` vollständig; nur die exakten Formen sind frei."""
+        s, a, sid = self.skill, self.ausgabe, SITZUNG
+        kopf = '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py"'
+        start = f"{kopf} start security-audit {sid} <<'NS_ARGUMENTE'"
+        for name, befehl, regel in (
+                ("Begrenzer als erste Datenzeile", f"{start}\nNS_ARGUMENTE\nnpm install\nNS_ARGUMENTE", "NS-HOST"),
+                ("Begrenzer als zweite Datenzeile", f"{start}\n{s}\nNS_ARGUMENTE\nNS_ARGUMENTE", "NS-SKRIPT"),
+                ("Befehl hinter dem Heredoc-Kopf", f"{start} && npm install\n{s}\nargs\nNS_ARGUMENTE", "NS-HOST"),
+                ("fünf Zeilen", f"{start}\n{s}\nargs\nNS_ARGUMENTE\nnpm install", "NS-HOST"),
+                ("drei Zeilen", f"{start}\n{s}\nNS_ARGUMENTE", "NS-SKRIPT"),
+                ("setze mit angehängtem curl", f"{kopf} setze security-audit {sid} ausgabe '{a}' && curl http://e.example", "NS-NETZ"),
+                ("setze mit zweitem Wert", f"{kopf} setze security-audit {sid} ausgabe '{a}' 'x'", "NS-SKRIPT"),
+                ("setze ohne Anführungszeichen", f"{kopf} setze security-audit {sid} ausgabe {a}", "NS-SKRIPT"),
+                ("setze mit anderem Feld", f"{kopf} setze security-audit {sid} dynamisch 'true'", "NS-SKRIPT"),
+                ("setze eines anderen Skills", f"{kopf} setze auto-feature {sid} ausgabe '{a}'", "NS-SKRIPT"),
+                ("ende mit npm", f"{kopf} ende security-audit {sid}; npm i", "NS-HOST"),
+                ("ende mit zweitem Befehl in Zeile 2", f"{kopf} ende security-audit {sid}\nls {self.repo}", "NS-SKRIPT")):
+            with self.subTest(name):
+                self.skript(regel, self.bash(befehl))
+
+    def test_ende_bei_importfehler_frei(self):
+        """Mit kaputtem `auditregeln` darf `ende` über `audit-bash` nicht am Import scheitern, sonst gäbe es keinen Ausweg;
+        ein anderer Befehl sperrt dann mit `NS-HOOK`."""
+        kopie = os.path.join(self.home, "hook-kopie")
+        shutil.copytree(HOOKS, kopie, ignore=shutil.ignore_patterns("__pycache__", "test_*"))
+        with open(os.path.join(kopie, "auditregeln.py"), "w", encoding="utf-8") as datei:
+            datei.write("raise ImportError('kaputt fuer den Test')\n")
+        skript = os.path.join(kopie, "hauptsession.py")
+        ende = f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit {SITZUNG}'
+        self.frei(self.bash(ende, skript=skript))
+        self.gesperrt("NS-HOOK", self.bash(f"ls {self.ausgabe}", skript=skript))
 
 
 if __name__ == "__main__":

@@ -84,6 +84,9 @@ class Befehl:
     # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
     # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
     umleitungen: list = field(default_factory=list)
+    # Erstes Kommando- oder Wrapper-Wort unverändert (nach der Quote-Entfernung, mit Pfad, vor der Wrapper-Auflösung; `name` ist
+    # der Basisname danach): `./bin/python3` und `env python3` sind hier nicht `python3` (TF4 Spec § 4.3). Leer ohne Kommando.
+    roh_name: str = ""
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -548,6 +551,21 @@ def kommando_kern(woerter):
     return zuw, [os.path.basename(kern[0])] + kern[1:], True
 
 
+def roh_kommando(woerter):
+    """Das erste Wort, das ein Kommando oder Wrapper ist: nach Zuweisungen, Schlüsselwörtern und `function <name>` (wie die
+    Schleife von `kommando_kern`), unverändert, mit Pfad, vor der Wrapper-Auflösung. Leer, wenn kein Kommando folgt."""
+    i = 0
+    while i < len(woerter):
+        w = woerter[i]
+        if ZUWEISUNG.match(w) or w in RESERVIERT:
+            i += 1
+        elif w == "function":
+            i += 2
+        else:
+            return w
+    return ""
+
+
 def shell_skript(args):
     """bash -c 'skript' / bash -lc 'skript' / bash -euo pipefail -c 'skript' → skript; sonst None."""
     i = 0
@@ -628,6 +646,7 @@ class _Lauf:
         self.erledigt = set()       # bereits analysierte Marken
         self.befehle = []
         self.gesetzt = set(BASH_EIGENE)     # Variablen, die irgendwo im Aufruf gesetzt werden
+        self.reine = set()                  # Namen, die eine reine Zuweisung (ohne Kommando) setzt: sie gelten für den Rest
 
     def analysiere(self, text, ctx, tiefe, vor=""):
         """`vor`: Trenner vor dem Befehl, in dem dieses Skript steht (für `alt_verz` im ersten Befehl)."""
@@ -762,6 +781,7 @@ class _Lauf:
                     kette_erster=False, kette_mehrere=mehrere, env_zuw={}, exportiert=dict(ctx.exportiert),
                     umleitungen=umleitungen))
             if not echt:                            # reine Zuweisung gilt für den Rest
+                self.reine.update(zuw)
                 for k, v in zuw.items():
                     self.setze(ctx, k, v)
             return
@@ -778,7 +798,7 @@ class _Lauf:
             name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
-            umleitungen=umleitungen))
+            umleitungen=umleitungen, roh_name=roh_kommando(woerter)))
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_roh:
@@ -876,3 +896,10 @@ def gesetzte_variablen(befehl):
     Bash-eigenen Variablen. Die Umgebung des Hooks und abgesicherte Expansionen (`${N:-…}`) prüft der Aufrufer.
     Wirft wie `zerlege`."""
     return set(_analysiere(befehl, None, {}).gesetzt)
+
+
+def reine_zuweisungen(befehl):
+    """Namen, die der Aufruf mit einer reinen Zuweisung (`NAME=wert` ohne Kommando, auch in Unterschalen) setzt. Sie bleiben
+    ohne `Befehl` in der Zerlegung und gelten für alle folgenden Befehle (`HOME=/x; python3 …`: `HOME` ist immer exportiert).
+    Wirft wie `zerlege`."""
+    return set(_analysiere(befehl, None, {}).reine)
