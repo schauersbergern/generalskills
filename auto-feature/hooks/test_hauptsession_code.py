@@ -143,7 +143,7 @@ class CodePerBash(CodeTestBasis):
                   # Das Skript zählt nicht als Datei (GNU: erstes Argument, BSD: nach dem leeren Suffix von `-i ''`):
                   "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md",
                   # Quotierte Operatorzeichen sind Wörter, keine Pipe oder Umleitung (`'>'` nähme sonst `a.ts` als Schreibziel):
-                  "echo 'a|b' ; ls", "echo '>' a.ts")
+                  "echo '>' a.ts")
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl))

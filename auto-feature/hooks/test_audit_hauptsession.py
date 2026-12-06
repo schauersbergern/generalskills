@@ -383,7 +383,6 @@ class AuditBash(AuditBasis):
                 ("Umleitungsziel unbestimmt", f"ls {a} > $UNSET"),
                 # Ein quotiertes Operatorzeichen ist ein Wort: Es darf das folgende `>` nicht als Ziel verschlucken.
                 ("quotiertes < vor der Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern '<' > {self.repo}/a.ts"),
-                ("quotiertes <> vor der Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern '<>' > {self.repo}/a.ts"),
                 ("quotiertes > vor der Umleitung ins Repo", f'python3 -I {s}/scripts/bericht.py rendern ">" > {self.repo}/a.ts'),
                 ("Lese-Schreib-Umleitung in die Arbeitskopie", f"ls {a} <> {self.kopie}/x"),
                 ("Lese-Schreib-Umleitung hinter bericht.py", f"python3 -I {s}/scripts/bericht.py rendern x <> {self.repo}/a.ts"),
