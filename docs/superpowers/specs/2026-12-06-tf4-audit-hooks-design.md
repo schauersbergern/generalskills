@@ -22,7 +22,7 @@ Feature-File: `docs/features/2026-12-05-pruefen-statt-vertrauen.md`, Abschnitt �
 | `auto-feature/hooks/auditregeln.py` | – | neu: Regeln NS-HOST, NS-NETZ, NS-LESEN, NS-SKRIPT, NS-AUSGABE, NS-TYP als reine Funktionen über (Eingabe, Marke) |
 | `security-audit/scripts/netzregel.py` | `X \| None` (:39, :44, :252, :259), unter 3.9 nicht importierbar | `from __future__ import annotations`; von `auditregeln.py` importiert (Pfad relativ zur realpath des Hook-Skripts) |
 | `security-audit/SKILL.md` | Frontmatter ohne `hooks`; Grundregeln 2/3/4/7/8/9 Prosa | `hooks:` (§ 4.5), Start-/Setze-/Endbefehle (§ 4.6), Regel-IDs in 2/3/4/7/8, Regel 7 ohne Ersatztyp, Regel 9 neu |
-| `agents/{opus-xhigh,opus-high,sonnet-high,sonnet-xhigh}.md` | identischer Block, vier `PreToolUse`-Matcher | zwei Matcher mehr (`Read\|Grep\|Glob` → `lesen`, `WebFetch\|WebSearch` → `netz`), in allen vier gleich |
+| `agents/{opus-xhigh,opus-high,sonnet-high,sonnet-xhigh}.md` | identischer Block, vier `PreToolUse`-Matcher | drei Matcher mehr (`Read\|Grep\|Glob` → `lesen`, `WebFetch\|WebSearch` → `netz`, `Monitor` → `monitor`), in allen vier gleich |
 | `security-audit/references/agenten-briefings.md`, `bericht-format.md:202`, `README.md:344-346, :468`, `SKILL.md:360` | Ersatztyp `general-purpose` | entfällt; Abbruch, wenn `opus-xhigh` fehlt |
 | `security-audit/evals/run_eval.py` | `agents_json` ohne `hooks` (:204-212), `_frontmatter` liest nur flache Zeilen (:170-201), Skill-Kopie mit `$HOME`-Hookpfaden (:231-245), `erlaubte_regeln` ohne `marke.py` (:90-137) | `hooks` aus dem Frontmatter, Hookpfade auf `<repo>/auto-feature/` umgeschrieben, `marke.py`-Befehle freigegeben |
 | `security-audit/scripts/test_skill_text.py` | `_frontmatter_roh` (:92) und `test_frontmatter_ist_gueltiges_yaml` (:153-166) nur flach; Grundregel-Schnitte (:410, :682, :821, :1186, :1966, :2618 u. a.) | Frontmatter-Test kennt `hooks:`; Schnitte bleiben gültig (Überschriften der Regeln unverändert, § 4.8) |
@@ -97,7 +97,7 @@ Subagenten (`subagent.py`, Block in allen vier Agent-Typen gleich): Die Audit-Re
 
 ### 4.5 Frontmatter `security-audit/SKILL.md`
 
-`hooks.PreToolUse`: `Bash` → `audit-bash`, `Agent|Task` → `audit-agent`, `Read|Grep|Glob` → `audit-lesen`, `Edit|Write|MultiEdit|NotebookEdit` → `audit-schreiben`, `WebFetch|WebSearch` → `audit-netz`, `Skill` → `skill`, `*` → `once` (`once: true`). Alle `type: command`, `timeout: 10`, `onFailure: continue` (der Prozess blockt selbst fail-closed, § 4.4; ein Importfehler sperrt so nicht die Session, TF3 E1), Befehl `'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" security-audit <modus>'`. `disallowed-tools` bleibt.
+`hooks.PreToolUse`: `Bash|Monitor` → `audit-bash`, `Agent|Task` → `audit-agent`, `Read|Grep|Glob` → `audit-lesen`, `Edit|Write|MultiEdit|NotebookEdit` → `audit-schreiben`, `WebFetch|WebSearch` → `audit-netz`, `Skill` → `skill`, `*` → `once` (`once: true`). Alle `type: command`, `timeout: 10`, `onFailure: continue` (der Prozess blockt selbst fail-closed, § 4.4; ein Importfehler sperrt so nicht die Session, TF3 E1), Befehl `'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" security-audit <modus>'`. `disallowed-tools` bleibt.
 
 ### 4.6 Ende des Audits
 
@@ -118,7 +118,7 @@ Weitere Enden: Start eines anderen Workflow-Skills (TF2), 48 h ohne Aktivität.
 ### 4.8 Tests, die mitgezogen werden
 
 - `test_skill_text.py`: `_frontmatter_roh` überspringt eingerückte Zeilen und Listenzeilen unter einem Schlüssel ohne Wert; `test_frontmatter_ist_gueltiges_yaml` prüft Plain-Scalars weiter für die flachen Schlüssel und lehnt ungültige weiter ab; der YAML-Teil verlangt `str` für alle Schlüssel außer `hooks` (dict). Die Grundregel-Schnitte bleiben unverändert gültig.
-- `test_hookpfade.py`: `PRE_TOOL_USE` sechs Matcher, `SKILL_MODI["security-audit"]`, `SKILL_MATCHER` ergänzt. Der Test „alle vier Agent-Dateien identisch“ bleibt.
+- `test_hookpfade.py`: `PRE_TOOL_USE` sieben Matcher, `SKILL_MODI["security-audit"]`, `SKILL_MATCHER` ergänzt. Der Test „alle vier Agent-Dateien identisch“ bleibt.
 - `evals/test_auswertung.py`: `test_agents_json` erwartet `hooks` (umgeschrieben auf `<repo>/auto-feature/`); neu ein Test für `_skill_kopieren` (Hookpfade umgeschrieben) und für `erlaubte_regeln` (Start-, Setze- und Endbefehl von `marke.py` freigegeben) – ohne sie bräche das Eval still: verweigerter Start → schwache Marke → `NS-MARKE` auf jedes Read (R1-W7). Ob eine Präfixregel unter `--allowedTools` den mehrzeiligen Heredoc-Start trifft, zeigt die Live-Probe (§ 4.9, gleiche Regeln wie `erlaubte_regeln`).
 
 ### 4.9 Live-Probe `auto-feature/evals/hooks/live_probe_audit.py` (TF4-D5)
