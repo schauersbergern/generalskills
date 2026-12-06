@@ -453,8 +453,8 @@ Die vier Agent-Typen in `agents/*.md` tragen im Frontmatter Hooks, die `auto-fea
 | `NS-CD` | `cd`/`pushd` mit leerem Ziel oder ungesetzter Variable im Ziel | Pfad wörtlich einsetzen (Variablen gelten nur im selben Bash-Aufruf) |
 | `NS-RM` | `rm` mit ungesetzter Variable im Ziel; `rm -r` als erster Befehl einer Kette | Pfad wörtlich, erst `cd <absoluter Pfad> &&` oder `rm -r` als eigener Aufruf mit absolutem Pfad |
 | `NS-AGENT` | jeder `Agent`-/`Task`-Aufruf | Aufgabe selbst erledigen oder im Bericht als offen melden |
-| `NS-ENDSTAND` | Übergabe (Bericht) mit uncommitteten eigenen Edits (Edit, Write, MultiEdit, NotebookEdit) in einem echten Repo | committen, wenn das Briefing Commits erlaubt, sonst von Hand zurücknehmen (neue Datei: `rm <absoluter Pfad>`), dann erneut übergeben |
-| `NS-HOOK` | Fehler des Hooks selbst (git-Timeout, ungültige Eingabe, nicht zerlegbarer Befehl mit `git`, `cd`, `pushd` oder `rm`, unbekannter Modus) | Befehl vereinfachen; bei `edit`, `handback` und `stop` sperrt der Fehler nie, die Meldung steht dann in `~/.claude/state/generalskills/hookfehler.log` |
+| `NS-ENDSTAND` | Übergabe (Bericht) mit uncommitteten eigenen Edits (Edit, Write, MultiEdit, NotebookEdit) in einem echten Repo | committen, wenn das Briefing Commits erlaubt, sonst von Hand zurücknehmen (neue Datei: `rm <absoluter Pfad>`; gelöschte Datei: per Write wiederherstellen), dann erneut übergeben |
+| `NS-HOOK` | Fehler des Hooks selbst (git-Timeout, ungültige Eingabe, nicht zerlegbarer Befehl mit `git`, `cd`, `pushd` oder `rm`, unbekannter Modus) | Befehl vereinfachen; bei `edit`, `handback` und `stop` sperrt der Fehler nie; die Meldung erscheint als `systemMessage` und steht, solange `~/.claude/state` beschreibbar ist, in `~/.claude/state/generalskills/hookfehler.log` (ist es nicht beschreibbar, fehlt auch die Vormerkung, und `NS-ENDSTAND` prüft nichts) |
 
 Wegwerf-Repos und Messskripte laufen in `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen mit dem Pfad wörtlich statt `$d`. Der Hook-Befehl liegt unter `$HOME/.claude/skills/auto-feature/hooks/`; ohne den Symlink `~/.claude/skills/auto-feature` endet jeder Modus mit Exit 2 (Skript fehlt): `bash`, `agent`, `edit` und `handback` blocken jeden Aufruf, `stop` blockt bis zum Cap (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`, Standard 8).
 
@@ -475,7 +475,7 @@ Tests und Live-Probe:
 python3 auto-feature/evals/hooks/live_probe.py <worktree>
 ```
 
-Die Probe zeigt nicht, wie Claude Code das Frontmatter unter `~/.claude/agents/` liest; das zeigt erst ein Lauf nach dem Merge.
+Die Probe zeigt nicht, wie Claude Code das Frontmatter unter `~/.claude/agents/` liest; das zeigt erst ein Lauf nach dem Merge. Sie bewertet außerdem weder den Stop-Hook noch ein Werkzeug mit `Task…`-Namen (`TaskCreate`, `TaskList`, …). Beides stand in der CLI 2.1.337 im Programmtext: Ein `Stop` im Frontmatter eines Agenten wird beim Registrieren zu `SubagentStop` („Converting Stop hook to SubagentStop“), und ein Matcher aus Buchstaben, Ziffern, `_` und `|` gilt als Liste exakter Werkzeugnamen (`Task` ist Alias von `Agent`), nicht als Regex; `Agent|Task` trifft `TaskCreate` also nicht. Nach einem CLI-Update gilt das neu zu prüfen.
 
 ## Laufzeitannahmen
 

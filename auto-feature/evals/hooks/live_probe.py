@@ -8,8 +8,8 @@ Das Skript baut aus `<worktree>/agents/sonnet-high.md` (Frontmatter samt `hooks`
 `<worktree>/auto-feature/` ersetzt ist: Die Hooks der Probe liegen im Worktree, nie unter `~/.claude/skills`.
 Das Skript selbst liest und schreibt nichts unter `~/.claude`. Die `claude`-Kindsitzung schreibt wie jede Sitzung unter
 `~/.claude` (Transkripte, Sitzungszustand), und ihre Hooks legen die Vormerkung unter `~/.claude/state/generalskills/agenten/`
-ab (das `HOME` der Sitzung bleibt, sonst käme die Anmeldung nicht mit); sie räumt der Hook beim sauberen Stand ab, sonst nach
-7 Tagen.
+ab (das `HOME` der Sitzung bleibt, sonst käme die Anmeldung nicht mit); die Vormerkung löscht der Hook mit der angenommenen
+Übergabe, den Marker `.handback` und liegen gebliebene Vormerkungen räumt das Aufräumen nach 7 Tagen ab.
 
 Im Probe-Verzeichnis (`mktemp -d`) startet es `claude -p` (`--model haiku`, `--permission-mode auto`, ohne `--tools`,
 `--allowedTools Agent,Bash,Write(//<Fixture-Pfad>/**)`, `Write` also nur im Fixture-Repo) und lässt einen

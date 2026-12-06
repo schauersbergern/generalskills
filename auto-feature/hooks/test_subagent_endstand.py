@@ -150,7 +150,8 @@ class UebergabeAbgelehnt(EndstandBasis):
         self.edit(self.a)
         self.edit(neu)
         git_roh(self.echt, "mv", "a.txt", "c.txt")
-        self.gesperrt(self.uebergabe(), f"{real(self.a)} (gelöscht)", real(neu))
+        # Ein Edit legt eine fehlende Datei nicht an: Der Rat für die gelöschte Datei nennt Write.
+        self.gesperrt(self.uebergabe(), f"{real(self.a)} (gelöscht; ohne Commit wiederherstellen per Write", real(neu))
 
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
@@ -209,6 +210,7 @@ class NichtZaehlendeDateien(EndstandBasis):
         schreibe(self.a, "schon vor dem Subagenten geändert\n")
         self.edit(self.a)
         self.frei(self.uebergabe())                         # vorher == jetzt
+        self.edit(self.a)                                   # Fortsetzung: der Stand von eben ist der neue „vorher“
         schreibe(self.a, "jetzt auch vom Subagenten geändert\n")
         self.gesperrt(self.uebergabe(), real(self.a))       # Gegenprobe: dieselbe Datei, Inhalt ≠ vorher
 
@@ -393,6 +395,28 @@ class StopRueckfall(EndstandBasis):
         self.gesperrt(self.stop(), real(self.a), BERICHT_ERNEUT)
 
 
+class FortsetzungNachUebergabe(EndstandBasis):
+    """Fortsetzung per SendMessage (dieselbe `agent_id`): Eine angenommene Übergabe schließt den Lauf ab, der nächste
+    beginnt mit neuem Stand."""
+
+    def test_fremde_aenderung_an_datei_aus_dem_vorigen_lauf_zaehlt_nicht(self):
+        # Hielte die Vormerkung `a` mit dem Stand vor dem Edit des ersten Laufs fest, sperrte sie die Übergabe des zweiten
+        # wegen einer Datei, die der Agent nicht angefasst hat und nicht committen kann, ohne Fremdes mitzunehmen.
+        b = os.path.join(self.echt, "b.txt")
+        self.edit(self.a)
+        schreibe(self.a, "Lauf 1\n")
+        self.commit()
+        self.frei(self.uebergabe())
+        schreibe(self.a, "fremde Änderung, uncommittet\n")
+        self.edit(b)
+        schreibe(b, "Lauf 2\n")
+        err = self.gesperrt(self.uebergabe(), real(b))
+        self.assertNotIn(real(self.a), err)
+        git_roh(self.echt, "add", "b.txt")
+        git_roh(self.echt, "commit", "-q", "-m", "b")
+        self.frei(self.uebergabe())
+
+
 class EigenerFehlerLaesstDurch(EndstandBasis):
     """Spec W4: Edit und Übergabe sind vorgeschriebene Schritte; ein eigener Fehler kostete sonst Edit oder Bericht."""
 
@@ -432,6 +456,39 @@ class EigenerFehlerLaesstDurch(EndstandBasis):
         zeilen = lies(self.zustand("hookfehler.log")).splitlines()
         self.assertEqual(len(zeilen), 1)
         self.assertIn(text, zeilen[0])
+
+
+class ZustandsdateienUnterbrochen(EndstandBasis):
+    """Ein abgebrochener Schreibvorgang (Platte voll) oder ein Ordner, den der Hook nicht löschen kann, dürfen weder
+    eine spätere Vormerkung kosten noch als Fehler der Vormerkung erscheinen."""
+
+    def test_abgebrochene_zeile_verschluckt_die_naechste_nicht(self):
+        # Eine Zeile ohne Zeilenende (der Schreibvorgang brach ab): Hinge der nächste Eintrag direkt daran, ginge er
+        # mit der kaputten Zeile verloren, und die Datei bliebe unvermerkt (die Änderung ginge durch).
+        schreibe(self.zustand("agenten", self.SESSION, "agent1.jsonl"), '{"pfad": "/x", "vorher"')
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        self.gesperrt(self.uebergabe(), real(self.a))
+
+    def test_unloeschbarer_alter_ordner_ist_kein_hookfehler(self):
+        # Das Aufräumen kommt nach der Vormerkung: Scheitert es an einem Ordner, war der Edit vorgemerkt, und die übrigen
+        # alten Ordner gehören trotzdem gelöscht. `edit` meldet nichts (Exit 0, leere Ausgabe).
+        agenten = self.zustand("agenten")
+        alt = time.time() - 8 * TAG
+        sperre = os.path.join(agenten, "alt-sperre", "tief")
+        os.makedirs(sperre)
+        gut = []
+        for name in ("alt-gut-1", "alt-gut-2", "alt-gut-3", "alt-gut-4"):
+            gut.append(os.path.join(agenten, name))
+            schreibe(os.path.join(gut[-1], "x.jsonl"), "")
+        for pfad in (sperre, os.path.dirname(sperre), *gut, *(os.path.join(g, "x.jsonl") for g in gut)):
+            os.utime(pfad, (alt, alt))
+        os.chmod(sperre, 0)                       # `rmtree` scheitert mit PermissionError beim Lesen von `tief`
+        self.addCleanup(os.chmod, sperre, 0o700)
+        self.edit(self.a, agent="neu")
+        self.assertTrue(os.path.exists(self.zustand("agenten", self.SESSION, "neu.jsonl")))
+        for ordner in gut:
+            self.assertFalse(os.path.exists(ordner), f"{ordner}: das Aufräumen brach am unlöschbaren Ordner ab")
 
 
 class UngueltigeIds(EndstandBasis):

@@ -344,3 +344,15 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
   - Ein Symlink in `git -C <symlink>/..` wird lexikalisch aufgelöst.
   - `git rm` ist nicht gesperrt. Was es löscht, lässt sich aus Index und HEAD zurückholen.
   - Der Modus `agent` prüft `tool_name` nicht und verlässt sich auf den Matcher `Agent|Task`. Die Live-Probe prüft das.
+
+### 13.7 Nachtrag aus der Härtung (Teil Endstand)
+
+- Eine angenommene Übergabe (`.handback` = `ok`) löscht die Vormerkung. Der nächste Lauf desselben Agenten (`agent_id` bleibt bei `SendMessage`, laut CLI-Schema) beginnt mit neuem Stand. Vorher zählte eine fremde, uncommittete Änderung an einer Datei aus dem ersten Lauf als eigene und sperrte die zweite Übergabe. Die Vormerkung bleibt nach einer abgelehnten oder teilweise geprüften Übergabe, wie in § 9. Den Marker `.handback` und liegen gebliebene Vormerkungen räumt das Aufräumen nach 7 Tagen ab.
+- Die Vormerkung beginnt jede Zeile mit einem Zeilenende (eine abgebrochene Zeile verschluckt die nächste nicht). Das Aufräumen alter Sitzungsordner ist Nebensache: Ein Ordner, der sich nicht löschen lässt oder gerade von einem anderen Agenten abgeräumt wird, bleibt liegen, ohne als Fehler der Vormerkung zu erscheinen.
+- Der Rat der Meldung unterscheidet gelöschte Dateien (Write statt Edit) und sagt bei neuen Dateien, dass `rm` nur ohne Commit gilt.
+- § 8 ergänzt (Grenzen NS-ENDSTAND, gemessen):
+  - Jedes verschiedene Verzeichnis kostet zwei git-Prozesse (rund 16 ms), je Toplevel kommen vier dazu. Bei etwa 430 verschiedenen Verzeichnissen ist das Budget von 7 s aufgebraucht, und die Prüfung entfällt für alle Dateien (nur `systemMessage`).
+  - Der Abgleich der `status`-Einträge mit den vorgemerkten Dateien wächst quadratisch: 1000 geänderte Dateien brauchen rund 2 s, 3000 rund 15 s und überschreiten die 10 s der CLI (`onFailure: continue`: die Übergabe geht ungeprüft durch). Erreichbar nur mit tausenden Edit-Aufrufen.
+  - Ist `~/.claude/state` nicht beschreibbar, meldet jeder Edit `NS-HOOK` (nur an den User), es gibt keine Vormerkung, und Übergabe und Stop prüfen nichts, ohne Meldung.
+  - Ein Subagent, dessen Briefing eine Berichtsdatei in einem nicht ignorierten Pfad eines echten Repos verlangt, kommt nicht durch die Übergabe (der Rat „committen oder `rm`“ passt dann nicht zum Auftrag). Die SDD-Ordner `.superpowers/` sind nur durch eine lokale `.git/info/exclude` ausgenommen.
+  - Der Matcher `Agent|Task` ist in der CLI 2.1.337 eine Liste exakter Namen (`Task` = Alias von `Agent`), kein Regex; `TaskCreate` und `TaskList` treffen ihn nicht. Ein `Stop` im Frontmatter eines Agenten wird beim Registrieren zu `SubagentStop`. Die Live-Probe zeigt beides nicht (Programmtext der CLI gelesen, nicht ausgeführt).

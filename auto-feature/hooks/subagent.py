@@ -405,9 +405,11 @@ class AgentenZustand:
         return aus
 
     def merke(self, pfad: str, vorher) -> None:
-        """Hängt eine Zeile an (`O_APPEND`, ein `write`: sicher bei parallelen Aufrufen)."""
+        """Hängt eine Zeile an (`O_APPEND`, ein `write`: sicher bei parallelen Aufrufen). Das führende Zeilenende trennt
+        sie von einer Zeile, deren Schreibvorgang ohne Zeilenende abbrach (Platte voll); sonst ginge die neue mit der
+        kaputten verloren. Leere Zeilen liest `eintraege` als unlesbar und lässt sie weg."""
         os.makedirs(self.ordner, exist_ok=True)
-        zeile = json.dumps({"pfad": pfad, "vorher": vorher}) + "\n"
+        zeile = "\n" + json.dumps({"pfad": pfad, "vorher": vorher}) + "\n"
         fd = os.open(self.vormerkung, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, zeile.encode("utf-8"))
@@ -430,6 +432,10 @@ class AgentenZustand:
         with contextlib.suppress(FileNotFoundError):
             os.remove(self.handback)
 
+    def loesche_vormerkung(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(self.vormerkung)
+
     def loesche_alles(self) -> None:
         for pfad in (self.vormerkung, self.handback):
             with contextlib.suppress(FileNotFoundError):
@@ -445,12 +451,18 @@ def _juengste_mtime(ordner: str) -> float:
 
 
 def _aufraeumen(wurzel: str) -> None:
-    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links."""
+    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links.
+
+    Nebensache nach der Vormerkung: Ein Ordner, den ein anderer Agent gerade abräumt oder den der Hook nicht löschen
+    kann, bleibt liegen. Er meldet sich nicht als Fehler der Vormerkung und hält das Aufräumen der übrigen nicht auf."""
     grenze = time.time() - AUFRAEUM_TAGE * 86400
     for eintrag in os.scandir(wurzel):
-        if ID_MUSTER.fullmatch(eintrag.name) and eintrag.is_dir(follow_symlinks=False):
-            if _juengste_mtime(eintrag.path) < grenze:
-                shutil.rmtree(eintrag.path)
+        try:
+            if ID_MUSTER.fullmatch(eintrag.name) and eintrag.is_dir(follow_symlinks=False):
+                if _juengste_mtime(eintrag.path) < grenze:
+                    shutil.rmtree(eintrag.path)
+        except OSError:
+            continue
 
 
 def _bearbeiteter_pfad(eingabe: dict) -> str:
@@ -612,7 +624,12 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
 def _endstand_block(zaehlend: list, stop: bool) -> Blockiert:
     zeilen = ["uncommittete eigene Änderungen an"]
     for pfad, art in zaehlend:
-        zusatz = f" (neu angelegt; entfernen mit `rm {shlex.quote(pfad)}`)" if art == "neu" else f" ({art})"
+        if art == "neu":        # `rm` stellt den Stand vor dem ersten Edit her (die Datei fehlte); mit Commit gilt es nicht
+            zusatz = f" (neu angelegt; ohne Commit entfernen mit `rm {shlex.quote(pfad)}`)"
+        elif art == "gelöscht":  # ein Edit kann eine fehlende Datei nicht anlegen
+            zusatz = " (gelöscht; ohne Commit wiederherstellen per Write, alten Inhalt zum Lesen per `git show HEAD:<pfad>`)"
+        else:
+            zusatz = f" ({art})"
         zeilen.append(f"  {pfad}{zusatz}")
     text = "\n".join(zeilen) + f"\nStattdessen: {ERSATZ_ENDSTAND}"
     return Blockiert("NS-ENDSTAND", text + (f" {ZUSATZ_STOP}" if stop else ""))
@@ -633,6 +650,7 @@ def _modus_handback(eingabe: dict) -> int:
         raise _endstand_block(zaehlend, stop=False)
     if not fehler and os.path.exists(zustand.vormerkung):
         zustand.setze_handback("ok")                  # nach einer teilweisen Prüfung prüft `stop` noch einmal
+        zustand.loesche_vormerkung()                  # der Lauf ist abgeschlossen; eine Fortsetzung beginnt mit neuem Stand
     return 0
 
 
