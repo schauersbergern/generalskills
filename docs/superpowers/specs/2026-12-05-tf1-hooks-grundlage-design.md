@@ -296,3 +296,16 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - Brief-Fälle `cd "$OLDPWD"`, `rm "${u:?}/a"`, `read -r z; rm "$z"` und `bash -c 'rm "$1"' _ f` wurden als Dubletten gestrichen (Belege im Review).
   - Die Zuordnung hängt an `test_bash_eigene_variablen_frei`, `test_abgesicherte_expansion_frei`, `test_weitere_setzende_formen_frei` und `test_positions_und_sonderparameter_frei`.
 - An Task 4: Stale-Wert. `declare/local/typeset/readonly`, `for/select`, `read`, `mapfile`, `printf -v` und `getopts` müssen den Namen in `ctx.vars` unbestimmt machen. Sonst gilt nach `d=$(mktemp -d); read d; cd "$d"` weiter der Platzhalter, und NS-GIT lässt einen Befehl durch.
+
+### 13.3 Nachtrag aus Task-Review T4
+
+- § 8 ergänzt (Grenzen NS-GIT):
+  - Ein bedingtes `cd` gilt als ausgeführt: `false && cd W`, `cd W || true`, `if …; then cd W; fi`, case-Zweig und `while`.
+  - Ein `exit` in einem verschachtelten Block (`{ [ -z x ] && exit 1; }`, `if … exit`) gilt als Skriptende.
+  - Folge: Fehldurchlass nur bei gebautem Befehl, dessen `cd` nicht stattfindet. Die Behandlung im Parser ist teuer und nicht verhältnismäßig.
+  - `set -a` exportiert nicht.
+  - Ein unbestimmter Unterbefehl (`git $(echo stash)`) ist frei (wie § 8).
+  - Ein breites absolutes `$TMPDIR` macht alles darunter zu Wegwerf. Die Hook-Umgebung verantwortet der Betreiber.
+- git < 2.31 (`--path-format`) ist ungeprüft, die Annahme lautet fail-closed. Der Budget-Zweig `rest <= 0` und der Timeout von 5 s bleiben ohne Test: Ein Test bräuchte mehr als 7 s, und ein hängendes git endet über `onFailure: block` ohnehin im Block.
+- Tests unter einer Temp-Wurzel (ein CI-Klon unter `/tmp`) scheitern in `test_dynamische_temp_wurzeln` und `NsGitOhneNaht`. Das Repo hat keine CI.
+- Die Härtung der git-Aufrufe (fsmonitor, Filter, `LC_ALL`, Prompt) ist nur bei `git status` beobachtbar. Ihr Test kommt deshalb in Task 5 (NS-ENDSTAND, Marker-Datei), nicht in Task 4.
