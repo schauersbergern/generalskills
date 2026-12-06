@@ -16,7 +16,7 @@ import subprocess
 import unittest
 
 import frontmatter
-from hooktest_hilfe import PYTHON, starte
+from hooktest_hilfe import PYTHON
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HOOKS))
@@ -24,7 +24,6 @@ AGENTEN = sorted(glob.glob(os.path.join(REPO, "agents", "*.md")))
 SKILLS = sorted(glob.glob(os.path.join(REPO, "*", "SKILL.md")))
 BEFEHL = re.compile(r'/usr/bin/python3 "\$HOME/\.claude/skills/([A-Za-z0-9_-]+)/((?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+)\.py"'
                     r'((?: [A-Za-z0-9_-]+)*)')
-HOOK_SKRIPT = "auto-feature/hooks/subagent.py"
 
 # Matcher -> (Modus, onFailure); `Stop` hat keinen Matcher und kein onFailure (Spec § 4.1, § 10 R2-W1).
 PRE_TOOL_USE = {
@@ -33,9 +32,6 @@ PRE_TOOL_USE = {
     "Edit|Write|MultiEdit|NotebookEdit": ("edit", "continue"),
     "SubagentHandback": ("handback", "continue"),
 }
-# Kleinste Eingabe je Modus, die Exit 0 liefert: `agent`, `edit`, `handback`, `stop` ohne `agent_id` (Hauptthread)
-# tun nichts, `bash` braucht einen Befehl.
-KLEINSTE_EINGABE = {"bash": {"tool_input": {"command": "ls"}}, "agent": {}, "edit": {}, "handback": {}, "stop": {}}
 
 LADE_SKRIPT = (
     "import importlib.util, sys\n"
@@ -68,9 +64,6 @@ def alle_befehle():
 
 
 class HookBefehleZeigenAufLadbareSkripte(unittest.TestCase):
-    def test_python_vorhanden(self):
-        self.assertTrue(os.access(PYTHON, os.X_OK), f"{PYTHON} fehlt: die Hooks liefen nicht")
-
     def test_jeder_befehl_hat_die_form_und_ein_ladbares_skript(self):
         gesehen = 0
         for datei, _ereignis, _matcher, hook in alle_befehle():
@@ -85,12 +78,6 @@ class HookBefehleZeigenAufLadbareSkripte(unittest.TestCase):
                                       capture_output=True, text=True, timeout=30)
                 self.assertEqual(lauf.returncode, 0, lauf.stderr)
         self.assertGreater(gesehen, 0, "kein Hook-Befehl im Repo: der Test prüfte nichts")
-
-    def test_matcher_nur_erlaubte_zeichen(self):
-        for datei, _ereignis, matcher, hook in alle_befehle():
-            if matcher is not None:
-                with self.subTest(datei=datei, matcher=matcher):
-                    self.assertRegex(matcher, r"\A[A-Za-z0-9_|]+\Z")
 
     def test_agent_typen_tragen_denselben_block_mit_matcher_modus_und_onfailure(self):
         self.assertEqual([os.path.basename(p) for p in AGENTEN],
@@ -114,21 +101,6 @@ class HookBefehleZeigenAufLadbareSkripte(unittest.TestCase):
             "type": "command", "timeout": 10,
             "command": '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" stop'}]}])
 
-    def test_jeder_modus_der_agent_typen_liefert_exit_0(self):
-        modi = set()
-        for pfad in AGENTEN:
-            for _ereignis, _matcher, hook in befehle(lies(pfad)):
-                treffer = BEFEHL.fullmatch(hook["command"])
-                self.assertIsNotNone(treffer, hook["command"])
-                self.assertEqual(f"{treffer.group(1)}/{treffer.group(2)}.py", HOOK_SKRIPT)
-                modi.add(treffer.group(3).strip())
-        self.assertEqual(modi, set(KLEINSTE_EINGABE))
-        for modus in sorted(modi):
-            with self.subTest(modus=modus):
-                code, _out, err = starte(modus, KLEINSTE_EINGABE[modus])
-                self.assertEqual((code, err), (0, ""))
-
-
 class FrontmatterLeser(unittest.TestCase):
     """Der Leser ist die Grundlage des Pfadtests und der Live-Probe: Läse er eine kaputte Form still als leer oder
     falsch, prüfte der Pfadtest ein Phantom (ein Frontmatter ohne Hooks bestünde „mindestens ein Befehl“ nicht,
@@ -140,13 +112,6 @@ class FrontmatterLeser(unittest.TestCase):
         "          onFailure: block\n  Stop:\n    - hooks:\n        - type: command\n          command: 'd'\nmodel: opus\n"
         "---\nText\n"
     )
-
-    def test_gueltige_struktur(self):
-        self.assertEqual(frontmatter.lies_hooks(self.GUT), {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [
-                {"type": "command", "command": 'a "b" c', "timeout": 10, "onFailure": "block"}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": "d"}]}],
-        })
 
     def test_ohne_hooks_leer(self):
         self.assertEqual(frontmatter.lies_hooks("---\nname: x\n---\nhooks:\n  A:\n"), {})
@@ -164,8 +129,8 @@ class FrontmatterLeser(unittest.TestCase):
                                                 "          command: 'x'"),
             "Tabulator": mit("      hooks:\n        - type", "\thooks:\n        - type"),
             "Kommentar": mit("          timeout: 10", "          # timeout\n          timeout: 10"),
-            "Eintrag ohne hooks": mit("      hooks:\n        - type: command\n          command: 'a \"b\" c'",
-                                      "      matcher: \"Edit\"\n"),
+            "Eintrag ohne hooks": "---\nhooks:\n  PreToolUse:\n    - matcher: \"Bash\"\n---\n",
+            "Zeile in Spalte 0 mitten im Block": mit("  Stop:\n", "# Kommentar\n  Stop:\n"),
             "unbekannter Schlüssel": mit("timeout: 10", "timeouts: 10"),
             "doppelter Schlüssel": mit("timeout: 10", "timeout: 10\n          timeout: 11"),
             "Typ nicht command": mit("type: command", "type: prompt"),

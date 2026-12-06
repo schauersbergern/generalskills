@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 KOPF = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
+TOP_SCHLUESSEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]*:")
 ZEILE = re.compile(r"([A-Za-z][A-Za-z0-9_]*):(?: (.*))?\Z")
 DOPPELT = re.compile(r'"((?:[^"\\]|\\["\\])*)"\Z')
 EINFACH = re.compile(r"'((?:[^']|'')*)'\Z")
@@ -145,7 +146,9 @@ def lies_hooks(text: str) -> dict:
         if not zeile.strip():
             continue
         if zeile[0] not in " \t":
-            break
+            if TOP_SCHLUESSEL.match(zeile):          # nur ein nächster Schlüssel beendet den Block
+                break
+            raise _fehler(i + 2, f"Zeile in Spalte 0, die kein Schlüssel ist, im Block hooks: {zeile!r}")
         if "\t" in zeile or zeile.lstrip().startswith("#"):
             raise _fehler(i + 2, "Tabulator oder Kommentar nicht erlaubt")
         block.append((i + 2, len(zeile) - len(zeile.lstrip(" ")), zeile.strip(" ")))
