@@ -36,16 +36,18 @@ PRE_TOOL_USE = {
 }
 
 # Skill-Hooks (Spec § 4.1): Skill -> Matcher -> Modus; `None` = der Skill trägt für diesen Matcher keinen Eintrag.
-# `onFailure: continue` überall (die Entscheidung trifft der Hook selbst, § 4.3), `once: true` nur am `"*"`-Eintrag.
+# `onFailure: continue` überall (die Entscheidung trifft der Hook selbst, § 4.3), `once: true` nur am `"*"`-Eintrag,
+# `timeout: 10`, nur der Modus `pr` (TF3 Spec § 4.1, Budget 25 s im Prozess) hat `timeout: 30`.
 SKILL_MATCHER = (
     ("Bash", "bash"),
+    ("Bash", "pr"),
     ("Agent|Task", "agent"),
     ("Edit|Write|MultiEdit|NotebookEdit", "edit"),
     ("Skill", "skill"),
     ("*", "once"),
 )
 SKILL_MODI = {
-    "auto-feature": {"bash", "agent", "edit", "skill", "once"},
+    "auto-feature": {"bash", "pr", "agent", "edit", "skill", "once"},
     "pr-review-loop": {"bash", "agent", "edit", "skill", "once"},
     "fix-findings": {"bash", "agent", "skill", "once"},
     "feature-file": {"bash", "skill", "once"},
@@ -58,7 +60,7 @@ def skill_hooks_soll(skill):
     for matcher, modus in SKILL_MATCHER:
         if modus not in SKILL_MODI[skill]:
             continue
-        hook = {"type": "command", "timeout": 10, "onFailure": "continue",
+        hook = {"type": "command", "timeout": 30 if modus == "pr" else 10, "onFailure": "continue",
                 "command": f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" {skill} {modus}'}
         if modus == "once":
             hook["once"] = True

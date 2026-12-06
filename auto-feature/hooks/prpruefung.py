@@ -3,13 +3,17 @@
 Gemeinsame Logik des Hook-Modus `pr` und der CLI `scripts/pr-check.py`. Nur Standardbibliothek, läuft unter
 `/usr/bin/python3` 3.9.
 
-Beide Funktionen rechnen gegen `origin/<basis>...HEAD` und lesen `git diff --numstat -z`: `-z` liefert die Pfade
+`pruefe` prüft einen PR-Body gegen Spec § 4.4 (Draft, Basis und Kopf, Branch-Name, Binär-Check, Herkunft, Tests im Diff, DoD).
+
+Die Zählung und der Binär-Check rechnen gegen `origin/<basis>...HEAD` und lesen `git diff --numstat -z`: `-z` liefert die Pfade
 ungequotet (wie `core.quotePath=false` im awk-Rezept; `GitLaeufer._vorspann` reicht `-c <wert>` nicht durch). Scheitert git,
 gibt es nie eine leere Zählung, sondern `GitFehler`.
 """
 from __future__ import annotations
 
+import collections
 import re
+from typing import Optional
 
 from hookbasis import GitLaeufer
 
@@ -83,3 +87,148 @@ def binaer_dateien(laeufer: GitLaeufer, repo: str, basis: str) -> list:
     """Pfade der Binärdateien im Diff (bei Umbenennung der neue). Ein Steuerzeichen macht eine Datei für git binär,
     ihr Diff wäre im Review unsichtbar (Spec § 4.4 Nr. 4). Mit Umbenennungserkennung wie das bisherige Rezept."""
     return [pfad for hinzu, pfad in _numstat(laeufer, repo, basis, []) if hinzu == "-"]
+
+
+# ---- Prüfung des PR-Bodys (Spec § 4.4) ----------------------------------------------------------------------------
+
+# `abweichungen` blockt (Regel `NS-PR`), `hinweise` nicht (Hook: `systemMessage`, CLI: Ausgabe). Beides Listen von Strings
+# der Form `<was> (<Ort>). Stattdessen: <Ersatz>.` bzw. ein Hinweissatz.
+Pruefung = collections.namedtuple("Pruefung", "abweichungen hinweise")
+
+_ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis \S+")
+_DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
+_UEBERSCHRIFT = re.compile(r"^## ", re.M)
+_TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
+
+
+def _abw(was: str, ort: str, ersatz: str) -> str:
+    return f"{was} ({ort}). Stattdessen: {ersatz}."
+
+
+def default_basis(laeufer: GitLaeufer, repo: str) -> Optional[str]:
+    """Die Basis aus `origin/HEAD` (z. B. `main`), ohne Rückfall auf `main`/`master`; None, wenn `origin/HEAD` fehlt."""
+    lauf = laeufer.git(["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"], repo)
+    name = lauf.stdout.strip()
+    if lauf.returncode != 0 or not name.startswith("origin/"):
+        return None
+    return name[len("origin/"):] or None
+
+
+def _kopf_branch(laeufer: GitLaeufer, repo: str) -> Optional[str]:
+    """Aktueller Branch im Verzeichnis; None bei losgelöstem HEAD; `GitFehler`, wenn git scheitert (z. B. kein Repo)."""
+    lauf = laeufer.git(["symbolic-ref", "--short", "-q", "HEAD"], repo)
+    if lauf.returncode == 0:
+        return lauf.stdout.strip() or None
+    if lauf.returncode == 1:
+        return None
+    zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[-1][:200]
+    raise GitFehler(f"git symbolic-ref HEAD in {repo} fehlgeschlagen: {zeile}")
+
+
+def _basis_vorhanden(laeufer: GitLaeufer, repo: str, basis: str) -> bool:
+    lauf = laeufer.git(["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{basis}^{{commit}}"], repo)
+    return lauf.returncode == 0
+
+
+def _dod_abschnitt(body: str) -> Optional[str]:
+    """Der Text unter `## DoD` bis zur nächsten `## `-Überschrift; None ohne den Abschnitt."""
+    kopf = _DOD_KOPF.search(body)
+    if kopf is None:
+        return None
+    rest = body[kopf.end():]
+    naechste = _UEBERSCHRIFT.search(rest)
+    return rest[:naechste.start()] if naechste else rest
+
+
+def _feature_ids(text: str, tf: str) -> list:
+    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge, ohne gestrichene (Zeile enthält `~~` vor
+    der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4)."""
+    marke = re.compile(r"\*\*(" + re.escape(tf) + r"-D\d+)\*\*")
+    ids = []
+    for zeile in text.splitlines():
+        for treffer in marke.finditer(zeile):
+            if "~~" in zeile[:treffer.start()] or "gestrichen" in zeile:
+                continue
+            if treffer.group(1) not in ids:
+                ids.append(treffer.group(1))
+    return ids
+
+
+def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hinweise: list) -> None:
+    abschnitt = _dod_abschnitt(body)
+    if abschnitt is None:
+        abweichungen.append(_abw("Abschnitt `## DoD` fehlt im PR-Body", "Body",
+                                 "den Abschnitt `## DoD` mit den Checkboxen aller DoD-Punkte anlegen"))
+        return
+    treffer = _TF_ID.search(abschnitt)
+    if treffer is None:
+        abweichungen.append(_abw("DoD-Abschnitt ohne TF-ID", "Body, Abschnitt `## DoD`",
+                                 "die DoD-Punkte als `- [ ] TF<n>-D<m> …` auflisten"))
+        return
+    tf = treffer.group(1)
+    if feature_pfad is None:
+        hinweise.append(f"DoD nicht geprüft: kein Feature-File angegeben (erkanntes TF: {tf}).")
+        return
+    try:
+        with open(feature_pfad, encoding="utf-8") as datei:
+            text = datei.read()
+    except (OSError, UnicodeDecodeError):
+        abweichungen.append(_abw(f"Feature-File {feature_pfad} nicht lesbar", "feature_file der Lauf-Marke",
+                                 "Startbefehl mit dem richtigen Pfad wiederholen"))
+        return
+    ids = _feature_ids(text, tf)
+    if not ids:
+        hinweise.append(f"DoD-IDs für {tf} nicht im Feature-File, nicht geprüft.")
+        return
+    for id_ in ids:
+        if not re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):
+            abweichungen.append(_abw(f"DoD-Punkt {id_} fehlt als Checkbox im PR-Body (TF {tf})", "Abschnitt `## DoD`",
+                                     f"`- [ ] {id_} …` ergänzen (offene Punkte bleiben offen)"))
+
+
+def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feature_pfad: Optional[str],
+           draft: bool) -> Pruefung:
+    """Prüft einen PR-Body und sein Repo gegen Spec § 4.4 Nr. 1 bis 7 und sammelt alle Abweichungen.
+
+    `basis=None` (nicht bestimmbar) ist selbst eine Abweichung; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
+    ist eine Abweichung mit seinem Text, nie eine leere Zählung. Das Feature-File wird erst nach dem TF-Fund im
+    `## DoD`-Abschnitt gelesen; `feature_pfad=None` ergibt den Hinweis „DoD nicht geprüft“."""
+    abweichungen: list = []
+    hinweise: list = []
+    if draft:
+        abweichungen.append(_abw("PR als Draft angelegt", "Option `--draft`/`-d`", "ohne `--draft` anlegen (nie Draft)"))
+    try:
+        branch = _kopf_branch(laeufer, repo)
+        if branch is None:
+            abweichungen.append(_abw("Kopf-Branch nicht bestimmbar: losgelöstes HEAD", f"Verzeichnis {repo}",
+                                     "den PR-Branch auschecken und von dort aufrufen"))
+        elif "-f" in branch:
+            abweichungen.append(_abw(f"Branch-Name {branch!r} enthält „-f“", "aktueller Branch",
+                                     "einen Branch ohne „-f“ anlegen und pushen (lokale git-Wrapper halten ihn sonst für Force)"))
+        if basis is None:
+            abweichungen.append(_abw("Basis nicht bestimmbar: `origin/HEAD` fehlt", "git remote",
+                                     "`--base <branch>` angeben"))
+        elif not _basis_vorhanden(laeufer, repo, basis):
+            abweichungen.append(_abw(f"origin/{basis} fehlt lokal", f"Verzeichnis {repo}",
+                                     "`git fetch` nachholen oder die Basis erst pushen"))
+        else:
+            for datei in binaer_dateien(laeufer, repo, basis):
+                abweichungen.append(_abw(f"BINÄR: {datei} ist eine Binärdatei im Diff", "git diff --numstat",
+                                         "die Datei aus dem Diff nehmen oder als Text speichern (der Review sieht sie sonst nicht)"))
+            soll = diff_zaehlung(laeufer, repo, basis)
+            treffer = _ZAEHLZEILE.search(body)
+            if treffer is None:
+                abweichungen.append(_abw("Tests im Diff fehlt im PR-Body", "Body",
+                                         f"die Zeile `{soll}` eintragen"))
+            elif treffer.group(0) != soll:
+                abweichungen.append(_abw(f"Tests im Diff weicht ab: Body `{treffer.group(0)}`, berechnet `{soll}`", "Body",
+                                         f"die Zeile `{soll}` eintragen"))
+    except GitFehler as fehler:
+        abweichungen.append(_abw(f"git-Prüfung nicht möglich: {fehler}", f"Verzeichnis {repo}",
+                                 "das Repo und `origin` prüfen, `git fetch` nachholen"))
+    erste = next((z for z in body.lstrip("\ufeff").splitlines() if z.strip()), "")
+    if erste.strip() != "Herkunft: auto-feature":
+        abweichungen.append(_abw(f"Erste Zeile des Bodys ist {erste.strip()!r}, nicht `Herkunft: auto-feature`", "Body",
+                                 "`Herkunft: auto-feature` als erste Zeile setzen"))
+    _dod_pruefung(body, feature_pfad, abweichungen, hinweise)
+    return Pruefung(abweichungen, hinweise)

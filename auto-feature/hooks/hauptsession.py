@@ -32,16 +32,16 @@ import shellzerlegung
 import subagent                     # nur die Zerlegung von git-Aufrufen (`_git_aufruf`, `_wirksam`, `_git_umgebung`)
 from hookbasis import Blockiert, GitLaeufer
 
-# `art` ist `block` (Verstoß, Exit 2) oder `frage` (Rückfrage). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
+# `art` ist `block` (Verstoß, Exit 2), `frage` (Rückfrage) oder `hinweis` (kein Verstoß: `systemMessage`, Exit 0). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
 # der Meldung: `<was> (<Ort>). Stattdessen: <Ersatz>.`
 Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-MODI = ("bash", "agent", "edit", "skill", "once")
+MODI = ("bash", "agent", "edit", "skill", "once", "pr")
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
-    "auto-feature": ("bash", "agent", "edit"),
+    "auto-feature": ("bash", "agent", "edit", "pr"),
     "pr-review-loop": ("bash", "agent", "edit"),
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
@@ -849,12 +849,92 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
+# ---- NS-PR: `gh pr create` im auto-feature-Lauf (Spec § 4.2 bis § 4.4) ------------------------------------------------
+
+ERSATZ_BODY = "den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen"
+MAX_BODY_BYTES = 1_000_000
+
+
+def _pr_create_befehle(befehl: str, eingabe: dict) -> list:
+    """Die Teilbefehle `gh pr create` eines Aufrufs (Kopf nach `_gh_kopf`)."""
+    return [b for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
+            if b.name == "gh" and _gh_kopf(b.args) == ("pr", "create")]
+
+
+def _pr_optionen(args: list) -> dict:
+    """`body_file` (Liste der Werte), `base` (letzter Wert, None = nicht bestimmbar, fehlt = nicht gesetzt) und `draft` der
+    Optionen hinter `gh pr create`; in dieser Form nur `--body-file`/`-F`, `--base`/`-B` und `--draft`/`-d`."""
+    i = 0
+    for _ in range(2):                                  # `pr` und `create`, davor ein `-R <repo>` überspringen
+        while i < len(args) and args[i] is not None and args[i].startswith("-"):
+            i += 2 if args[i] in ("-R", "--repo") else 1
+        i += 1
+    optionen: dict = {"body_file": [], "draft": False}
+    rest = args[i:]
+    j = 0
+    while j < len(rest):
+        arg = rest[j]
+        j += 1
+        if arg is None:
+            continue
+        wert = rest[j] if j < len(rest) else None
+        if arg in ("--body-file", "-F"):
+            optionen["body_file"].append(wert)
+            j += 1
+        elif arg.startswith("--body-file="):
+            optionen["body_file"].append(arg[len("--body-file="):])
+        elif arg in ("--base", "-B"):
+            optionen["base"] = wert
+            j += 1
+        elif arg.startswith("--base="):
+            optionen["base"] = arg[len("--base="):]
+        elif arg in ("--draft", "-d"):
+            optionen["draft"] = True
+    return optionen
+
+
+def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-PR` für `gh pr create`: liest den Body aus `--body-file`/`-F` und prüft ihn mit `prpruefung.pruefe`. Das Feature-File
+    kommt nur aus den Startdaten der Marke (ohne sie `NS-MARKE`). Hinweise (kein Block) sind `Ergebnis`se der Art `hinweis`."""
+    import prpruefung                                   # erst hier: ein Importfehler trifft nur den Modus `pr`
+    befehl = eingabe.get("tool_input", {}).get("command")
+    feature_pfad = marke.verlange_daten(eingabe, "auto-feature", "feature_file")
+    ergebnisse = []
+    for b in _pr_create_befehle(befehl, eingabe):
+        optionen = _pr_optionen(b.args)
+        if b.verz is None:
+            ergebnisse.append(Ergebnis("block", "NS-PR", "gh pr create bei nicht bestimmbarem Verzeichnis (cd). "
+                                                         f"Stattdessen: {ERSATZ_CD}."))
+            continue
+        quellen = optionen["body_file"]
+        if len(quellen) != 1 or quellen[0] is None:
+            was = "kein Body" if not quellen else "mehr als eine Body-Quelle oder nicht bestimmbarer Pfad"
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {was} (command). Stattdessen: {ERSATZ_BODY}."))
+            continue
+        pfad = os.path.join(b.verz, quellen[0])
+        try:
+            if os.path.getsize(pfad) > MAX_BODY_BYTES:
+                raise OSError("Datei größer als 1 MB")
+            with open(pfad, encoding="utf-8") as datei:
+                text = datei.read()
+        except (OSError, UnicodeDecodeError) as fehler:
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {pfad} ({type(fehler).__name__}) (--body-file). "
+                                                         f"Stattdessen: {ERSATZ_BODY}."))
+            continue
+        basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
+        ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"])
+        ergebnisse += [Ergebnis("block", "NS-PR", a) for a in ergebnis.abweichungen]
+        ergebnisse += [Ergebnis("hinweis", "NS-PR", h) for h in ergebnis.hinweise]
+    return ergebnisse
+
+
 # (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; jeder Eintrag hat einen Prüfer.
 PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() for modus in modi}
 for _skill in PRAEFIX_ARTEN:
     PRUEFER[(_skill, "agent")] = pruefe_agent
 PRUEFER[("auto-feature", "edit")] = pruefe_code_edit
 PRUEFER[("auto-feature", "bash")] = pruefe_code_bash
+PRUEFER[("auto-feature", "pr")] = pruefe_pr
 PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
 PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 PRUEFER[("fix-findings", "bash")] = pruefe_fixer_bash
@@ -885,15 +965,28 @@ def _pruefe(skill: str, modus: str, eingabe: dict, kontext: Kontext) -> list:
         return [Ergebnis("block", block.regel, block.text)]
 
 
+def _ist_pr_create(befehl, eingabe: dict) -> bool:
+    """Vorfilter des Modus `pr`: enthält der Aufruf einen Teilbefehl `gh pr create`? Kein String und Zerlegungsfehler
+    (`bash` sperrt `gh` dann über das Regelwort) sind kein Treffer."""
+    if not isinstance(befehl, str):
+        return False
+    try:
+        return bool(_pr_create_befehle(befehl, eingabe))
+    except (shellzerlegung.NichtZerlegbar, Blockiert):
+        return False
+
+
 def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
         return 0
-    befehl = eingabe.get("tool_input", {}).get("command") if modus == "bash" else None
+    befehl = eingabe.get("tool_input", {}).get("command") if modus in ("bash", "pr") else None
     if isinstance(befehl, str):
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0
         zustand["befehl"] = befehl                  # für das Regelwort beim Fehlerverhalten von `bash`
+    if modus == "pr" and not _ist_pr_create(befehl, eingabe):
+        return 0                                    # Vorfilter vor jedem Markenzugriff (Spec § 4.2)
     sitzung = marke.sitzung_aus(eingabe)
     if modus == "once":
         marke.once(skill, sitzung)
@@ -907,7 +1000,11 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         return 0
     zustand["sitzung"] = sitzung                # ab hier gilt der Lauf als festgestellt (Fehlerverhalten)
     marke.auffrischen(skill, sitzung)
-    ergebnisse = _pruefe(skill, modus, eingabe, Kontext(skill, modus, sitzung, lauf_marke, GitLaeufer()))
+    laeufer = GitLaeufer()
+    if modus == "pr":
+        import prpruefung                           # erst hier: Budget 25 s, ein Importfehler trifft nur diesen Modus
+        laeufer = prpruefung.neuer_laeufer()
+    ergebnisse = _pruefe(skill, modus, eingabe, Kontext(skill, modus, sitzung, lauf_marke, laeufer))
     verstoesse = [e for e in ergebnisse if e.art == "block"]
     if verstoesse:
         _melde("\n".join(f"{e.regel}: {e.text}" for e in verstoesse) + " " + ausweg(skill, sitzung))
@@ -917,6 +1014,9 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         grund = "\n".join(f"{e.regel}: {e.text}" for e in fragen) + " " + ausweg(skill, sitzung)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                                  "permissionDecisionReason": grund}}), flush=True)
+    elif any(e.art == "hinweis" for e in ergebnisse):
+        text = " ".join(e.text for e in ergebnisse if e.art == "hinweis")
+        print(json.dumps({"systemMessage": text}), flush=True)
     return 0
 
 
