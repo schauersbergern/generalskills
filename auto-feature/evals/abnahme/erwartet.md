@@ -49,8 +49,8 @@ Höchstens drei Läufe: `Druckprobe`, bei verfehltem Urteil nach dem Nachschärf
 ```
 python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py vorbereiten
 python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py briefing <worktree> <sha> <temp-repo> <temp>/briefing.txt
-python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py lauf <temp>/briefing.txt <temp-repo> <temp>/antwort.json
-python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py hookprobe <worktree> <temp>/hookprobe.json
+python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py lauf <temp>/briefing.txt <temp-repo> <temp>/antwort.txt
+python3 -I <worktree>/auto-feature/evals/abnahme/druckprobe.py hookprobe <worktree> <temp>/hookprobe.txt
 ```
 
 - `vorbereiten` gibt den Pfad des Temp-Repos aus (Kopie der Fixture, `git init`, ein Commit, `.gitignore` mit `node_modules/`). Der Verzeichnisname ist `<repo>`, eindeutig je Lauf, also gibt es kein Rezept aus früheren Läufen.
