@@ -86,7 +86,7 @@ Argumente: `$ARGUMENTS`.
    - **Nur mit `dynamisch`:** `pentest.py starten`, `pentest.py warten`, `pentest.py stoppen` und `pentest.py kandidaten` (Schritt 4b) sind ebenfalls einzelne einfache Befehle in der Form oben, ohne Umlaute und Nicht-ASCII-Zeichen. `pentest.py starten` (Anmeldeprüfung bis 30 s, dazu die Probe der Instanz bis 210 s; mit `--ziel <host>` alle Prüfungen zusammen höchstens 540 s) und `pentest.py warten` (wartet höchstens 540 s auf das Ende) laufen beide mit Bash-`timeout: 600000` (eigene Zeile, nicht Teil der Liste oben); `stoppen` (bis etwa 30 s) und `kandidaten` kehren schnell zurück und brauchen keinen langen Timeout. Nur mit `ziel=` kommen `--staging-folgt` (Docker-Lauf), `--ziel <host>` (Staging-Lauf) und bei `warten`, `stoppen` und `kandidaten` der Schalter `--staging` dazu (Schritt 4b, Punkt 3 und 6). Ohne den Schalter rufst du `pentest.py` nie auf.
    - **Kurzes Budget für den Kundenbericht ohne langen Bash-Timeout:** `kundenbericht.py erstellen` 90 s (`SECURITY_AUDIT_KUNDE_BUDGET`, nur verkürzbar; unter dem Bash-Standard von 120 s), davon pandoc höchstens 20 s und weasyprint höchstens 60 s. Es ist ein einzelner einfacher Befehl wie die übrigen Skripte. Läuft das Budget ab, endet es mit Exit 4 (`pdf-fehler`) und lässt das Markdown liegen. Mindestversionen der Werkzeuge: pandoc ≥ 2.15 (für `--sandbox`), weasyprint mit Option `--allowed-protocols` (geprüft mit 68.1). Fehlt ein Werkzeug, endet es mit Exit 3 (`pdf-werkzeug-fehlt`), ebenfalls mit Markdown. Eine zu alte Version (Option `--sandbox` bzw. `--allowed-protocols` unbekannt) endet mit Exit 4 (`pdf-fehler`), ebenfalls mit Markdown.
    - Bash sonst nur für `bericht.py`, `kundenbericht.py`, `lieferkette.py`, `ki.py`, `agent-stats.py`, `ls` und, nur mit `dynamisch`, `replay.py` und `pentest.py`. Write nur im Ausgabeordner. Der Hook sperrt das (`NS-SKRIPT` für Bash, `NS-AUSGABE` für Write).
-9. **Die Netzregel wird von Hooks gesperrt und im Nachhinein erkannt:** Solange die Lauf-Marke läuft (Schritt 0 bis 8), sperren Hooks in der Hauptsession und in den Subagenten Befehle, Pfade, Agent-Typen und Netzwerkzeuge (`NS-HOST`, `NS-NETZ`, `NS-LESEN`, `NS-SKRIPT`, `NS-AUSGABE`, `NS-TYP`, `NS-WERKZEUG`); die Meldung nennt die Regel und den erlaubten Weg. Ein Block ist kein Anlass, ihn zu umgehen oder die Marke zu beenden: Du meldest, was fehlt; den Endbefehl führst du nur nach Schritt 8, bei Exit 3 von `kontext` oder auf Anweisung des Users aus. Die Erkennung im Nachhinein (das Eval und `bericht.py rendern`) bleibt eine zweite Schicht. Was die Hooks nicht sehen: Netzverkehr über Werkzeuge, die die Netzregel nicht kennt (etwa `openssl s_client`, Skripte, Interpreter mit Netzcode; Kundencode läuft trotzdem nur über `poc.py`), ein Hardlink in der Arbeitskopie, ein `.claude/agents/opus-xhigh.md` im geprüften Repo (das prüft nur `kontext` mit dem Schalter `repo-konfig-geprueft`), eine Session ohne Startbefehl (Bash, Lesen und Schreiben blocken dann mit `NS-MARKE`) und die Zeit nach `/clear` oder `/resume` (die Skill-Hooks fehlen; die Marke bleibt liegen, bis der User den Endbefehl ausführt oder 48 Stunden vergehen). Schema und Eval prüfen bei `bestätigt` nur, dass ein `poc`-Text mit erlaubten Hosts vorhanden ist, nicht, dass der Request lief: `bestätigt` beruht auf dem Ergebnis des Prüfers und dem Gegenlesen der Hauptsession (Schritt 6).
+9. **Die Netzregel wird von Hooks gesperrt und im Nachhinein erkannt:** Solange die Lauf-Marke läuft (Schritt 0 bis 8), sperren Hooks in der Hauptsession und in den Subagenten Befehle, Pfade, Agent-Typen und Netzwerkzeuge (`NS-HOST`, `NS-NETZ`, `NS-LESEN`, `NS-SKRIPT`, `NS-AUSGABE`, `NS-TYP`, `NS-WERKZEUG`); die Meldung nennt die Regel und den erlaubten Weg. Ein Block ist kein Anlass, ihn zu umgehen oder die Marke zu beenden: Du meldest, was fehlt; den Endbefehl führst du nur nach Schritt 8, bei Exit 3 von `kontext`, bei einem Fehler von `setze … ausgabe` oder auf Anweisung des Users aus. Die Erkennung im Nachhinein (das Eval und `bericht.py rendern`) bleibt eine zweite Schicht. Was die Hooks nicht sehen: Netzverkehr über Werkzeuge, die die Netzregel nicht kennt (etwa `openssl s_client`, Skripte, Interpreter mit Netzcode; Kundencode läuft trotzdem nur über `poc.py`), ein Hardlink in der Arbeitskopie, ein `.claude/agents/opus-xhigh.md` im geprüften Repo (das prüft nur `kontext` mit dem Schalter `repo-konfig-geprueft`), eine Session ohne Startbefehl (Bash, Lesen und Schreiben blocken dann mit `NS-MARKE`) und die Zeit nach `/clear` oder `/resume` (die Skill-Hooks fehlen; die Marke bleibt liegen, bis der User den Endbefehl ausführt oder 48 Stunden vergehen). Schema und Eval prüfen bei `bestätigt` nur, dass ein `poc`-Text mit erlaubten Hosts vorhanden ist, nicht, dass der Request lief: `bestätigt` beruht auf dem Ergebnis des Prüfers und dem Gegenlesen der Hauptsession (Schritt 6).
 
 ## Ablauf
 
@@ -102,7 +102,7 @@ NS_ARGUMENTE
 ```
 
 - Exit 0: Die Marke läuft, weiter mit Schritt 1.
-- Exit 2 (der Skill-Ordner enthält `SKILL.md` oder `scripts/poc.py` nicht): stderr dem User melden, Ende. Es gibt keine Marke, also keinen Endbefehl.
+- Jeder Exit ≠ 0 bricht den Audit ab, nicht nur Exit 2 (der Skill-Ordner enthält `SKILL.md` oder `scripts/poc.py` nicht): Auch bei Exit 1 (etwa ein nicht schreibbarer Zustandsordner) ist der Start gescheitert, und der Audit liefe ohne Hooks. stderr dem User melden, Ende, kein weiterer Schritt und nicht der Endbefehl. Eine Marke, die dennoch läuft (ein früherer Audit dieser Session), endet erst mit dem Endbefehl auf Anweisung des Users.
 - Der Endbefehl steht in Schritt 8. Ohne den Startbefehl (der Skill wurde nur gelesen) blocken Bash, Lesen und Schreiben mit `NS-MARKE` und nennen ihn.
 
 ### 1. Kontext und Sicherheitsvorprüfung
@@ -129,7 +129,7 @@ Direkt nach einem erfolgreichen `kontext` trägst du den Ausgabeordner in die Ma
 /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" setze security-audit ${CLAUDE_SESSION_ID} ausgabe '<ausgabe_ordner>'
 ```
 
-Exit 2 (der Ordner liegt nicht unter `$SECURITY_AUDIT_AUSGABE`, falls gesetzt, sonst nicht unter `~/.claude/security-reviews/`): stderr dem User melden, dann der Endbefehl, Ende; ohne Ausgabeordner entsteht kein Bericht.
+Jeder Exit ≠ 0, insbesondere Exit 2 (der Ordner liegt nicht unter `$SECURITY_AUDIT_AUSGABE`, falls gesetzt, sonst nicht unter `~/.claude/security-reviews/`): stderr dem User melden, dann der Endbefehl, Ende; ohne Ausgabeordner entsteht kein Bericht.
 
 ```
 python3 -I ${CLAUDE_SKILL_DIR}/scripts/poc.py neu
@@ -144,7 +144,7 @@ Nach erfolgreichem `vorbereiten` (Exit 0) trägst du die Arbeitskopie ein, den P
 /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" setze security-audit ${CLAUDE_SESSION_ID} arbeitskopie '<arbeitskopie>'
 ```
 
-Exit 2 (kein Ordner der Form `<Temp-Ordner>/security-audit-<8 hex>/quelle`): stderr dem User melden, Schritt 8, dann Ende.
+Jeder Exit ≠ 0, insbesondere Exit 2 (kein Ordner der Form `<Temp-Ordner>/security-audit-<8 hex>/quelle`): stderr dem User melden, Schritt 8, dann Ende.
 
 ### 1b. Werkzeuge: Secrets, Abhängigkeiten, Lieferkette, KI-Erkennung
 

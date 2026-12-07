@@ -11,8 +11,8 @@ aktiven Marke importiert. Mit aktiver Marke sperrt jeder eigene Fehler (`NS-HOOK
 
 `bash` und `agent` sperren auch bei jedem eigenen Fehler (`NS-HOOK`, TF1-D6): Ein kaputter Hook ließe sonst
 still alles durch, denn jeder andere Exit-Code ist für Claude Code kein Block. `edit`, `handback` und `stop`
-(NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4): Edit und Übergabe sind vorgeschriebene
-Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
+(NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4; einzige Ausnahme der Audit-Block von `edit`, siehe oben): Edit und
+Übergabe sind vorgeschriebene Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
 selbst ab (`onFailure: block` machte aus Exit 1 einen Block) und melden sie über `hookbasis.fehler_melden`.
 """
 from __future__ import annotations

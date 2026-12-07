@@ -31,9 +31,11 @@ import glob
 import itertools
 import os
 import re
+import shutil
+import tempfile
 import unittest
 
-from hooktest_hilfe import marke_setzen
+from hooktest_hilfe import marke_setzen, starte_marke
 from test_audit_hauptsession import SITZUNG, SKRIPTE
 from test_audit_subagent import SubagentBasis
 
@@ -472,6 +474,22 @@ class VorgeschriebeneBefehleUndLesen(SubagentBasis):
         with self.subTest("setze ausgabe vor dem ersten Write, Startbefehl vor kontext"):
             self.assertLess(text.index(START), text.index(AUFRUF + "bericht.py kontext"))
             self.assertLess(text.index(SETZE_AUSGABE), text.index(AUFRUF + "poc.py neu\n"))
+
+    def test_startbefehl_scheitert_mit_exit_1_und_schritt_0_bricht_bei_jedem_exit_ab(self):
+        """Ist der Zustandsordner nicht schreibbar (hier: `~/.claude/state` ist eine Datei), endet der Startbefehl mit Exit 1 statt 2
+        (ohne Marke). Nennt Schritt 0 nur Exit 2 als Abbruch, ginge ein Modell, das Exit 1 übergeht, mit Schritt 1 weiter:
+        Der Audit liefe ohne Hooks (Kundencode, Netz und Secrets ungeprüft)."""
+        home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        os.makedirs(os.path.join(home, ".claude"))
+        with open(os.path.join(home, ".claude", "state"), "w", encoding="utf-8") as datei:
+            datei.write("keine Ordner\n")
+        code, _out, err = starte_marke("start", "security-audit", SITZUNG, home=home, stdin=f"{self.skill}\nsrc/\n")
+        self.assertEqual(code, 1, err)
+        self.assertNotEqual(err, "")
+        schritt0 = abschnitt_von(lies(SKILL_MD), "### 0.", "### 1. Kontext")
+        self.assertIn("Jeder Exit ≠ 0 bricht den Audit ab", schritt0)
+        self.assertIn("Exit 1", schritt0)
 
 
 if __name__ == "__main__":

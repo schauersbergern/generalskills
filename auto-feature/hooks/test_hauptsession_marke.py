@@ -540,25 +540,37 @@ class AuditMarke(MarkeTestBasis):
 
     def test_abgelehnter_start_laesst_keine_marke_zurueck(self):
         """Der `once`-Hook legt auf demselben Aufruf wie der Startbefehl eine schwache Marke an. Lehnt der Start ab (Exit 2), sagt
-        der Skilltext „keine Marke, also kein Endbefehl“; bliebe die schwache (oder eine laufende des vorigen Audits) liegen,
-        sperrte `NS-MARKE` jeden Bash-, Lese- und Schreibaufruf der Session bis zu 48 h, und der genannte Startbefehl scheiterte
-        wieder."""
+        der Skilltext „kein Start, keine Marke, kein Endbefehl“; bliebe die schwache liegen, sperrte `NS-MARKE` jeden Bash-, Lese-
+        und Schreibaufruf der Session bis zu 48 h, und der genannte Startbefehl scheiterte wieder."""
+        sitzung = "abgelehnt-once"
+        marke_setzen(self.home, sitzung, "security-audit", quelle="once", daten=None)
+        self.assertTrue(self.audit_sperrt(sitzung))
+        code, _out, err = starte_marke("start", "security-audit", sitzung, home=self.home,
+                                       stdin="${CLAUDE_SKILL_DIR}\nsrc/\n", cwd=self.arbeit)
+        self.assertEqual(code, 2)
+        self.assertNotEqual(err, "")
+        self.assertFalse(self.audit_sperrt(sitzung))
+
+    def test_abgelehnter_start_beendet_keine_laufende_audit_marke(self):
+        """Der Startbefehl ist eine freie Form (jeder Audit-Hook lässt ihn durch), sein Argument kommt vom Modell. Beendete ein
+        abgelehnter Start (falscher Skill-Ordner, fehlende Platzhalter-Ersetzung) auch eine LAUFENDE Startmarke, wäre ein
+        fehlerhafter Start ein zweiter Ausweg aus dem Audit, ohne den Endbefehl, den die Meldungen bewusst nicht nennen: Danach
+        liefe jeder Bash-Befehl, jedes Lesen und Schreiben ohne Regeln."""
+        ohne_poc = self.datei(os.path.join(self.home, "ohne-poc", "SKILL.md"))
         daten = {"skill_ordner": self.skill, "dynamisch": False, "ausgabe": None, "arbeitskopie": None}
-
-        def sperrt(sitzung):                # `npm --version`: NS-MARKE bei schwacher, NS-HOST bei laufender Marke, sonst frei
-            return self.haupt("security-audit", "audit-bash", sitzung, tool_input={"command": "npm --version"})[0] == 2
-
-        for name, quelle, marke_daten in (("schwache Marke vom once-Hook", "once", None),
-                                          ("laufende Marke des vorigen Audits", "start", daten)):
+        faelle = (("Platzhalter nicht ersetzt", "${CLAUDE_SKILL_DIR}\nsrc/\n"),
+                  ("Ordner ohne scripts/poc.py", f"{os.path.dirname(ohne_poc)}\nsrc/\n"),
+                  ("Ordner nicht vorhanden", f"{self.home}/gibt-es-nicht\nsrc/\n"), ("leere Eingabe", ""))
+        for name, stdin in faelle:
             with self.subTest(name):
-                sitzung = "abgelehnt-" + quelle
-                marke_setzen(self.home, sitzung, "security-audit", quelle=quelle, daten=marke_daten)
-                self.assertTrue(sperrt(sitzung))
-                code, _out, err = starte_marke("start", "security-audit", sitzung, home=self.home,
-                                               stdin="${CLAUDE_SKILL_DIR}\nsrc/\n", cwd=self.arbeit)
+                sitzung = "abgelehnt-laufend-" + name.split()[0].lower()
+                marke_setzen(self.home, sitzung, "security-audit", quelle="start", daten=daten)
+                code, _out, err = starte_marke("start", "security-audit", sitzung, home=self.home, stdin=stdin, cwd=self.arbeit)
                 self.assertEqual(code, 2)
                 self.assertNotEqual(err, "")
-                self.assertFalse(sperrt(sitzung))
+                code, _out, err = self.haupt("security-audit", "audit-bash", sitzung, tool_input={"command": "npm --version"})
+                self.assertEqual(code, 2)
+                self.assertTrue(err.startswith("NS-HOST: "), err)
 
 
 if __name__ == "__main__":
