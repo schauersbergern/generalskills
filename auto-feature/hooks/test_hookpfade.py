@@ -37,15 +37,23 @@ PRE_TOOL_USE = {
     "*": ("werkzeug", "continue"),
 }
 
-# Skill-Hooks (Spec § 4.1): Skill -> Matcher -> Modus; `None` = der Skill trägt für diesen Matcher keinen Eintrag.
-# `onFailure: continue` überall (die Entscheidung trifft der Hook selbst, § 4.3), `once: true` nur am `"*"`-Eintrag,
-# `timeout: 10`, nur der Modus `pr` (TF3 Spec § 4.1, Budget 25 s im Prozess) hat `timeout: 30`.
+# Skill-Hooks (Spec § 4.1): Skill -> Matcher -> Modus; die Reihenfolge von `SKILL_MATCHER` ist die Reihenfolge im Frontmatter,
+# ein Skill trägt nur die Einträge seiner Modi (`SKILL_MODI`). `onFailure: continue` überall (die Entscheidung trifft der Hook
+# selbst, § 4.3), `once: true` nur am Modus `once`, `timeout: 10`, nur der Modus `pr` (TF3 Spec § 4.1, Budget 25 s im Prozess)
+# hat `timeout: 30`. Die `audit-*`-Modi gehören `security-audit` (TF4 Spec § 4.5, Reihenfolge wie dort); der Eintrag
+# `audit-werkzeug` (`*`) trägt kein `once`.
 SKILL_MATCHER = (
     ("Bash", "bash"),
     ("Bash", "pr"),
     ("EnterWorktree", "worktree"),
     ("Agent|Task", "agent"),
     ("Edit|Write|MultiEdit|NotebookEdit", "edit"),
+    ("Bash|Monitor", "audit-bash"),
+    ("Agent|Task", "audit-agent"),
+    ("Read|Grep|Glob", "audit-lesen"),
+    ("Edit|Write|MultiEdit|NotebookEdit", "audit-schreiben"),
+    ("WebFetch|WebSearch", "audit-netz"),
+    ("*", "audit-werkzeug"),
     ("Skill", "skill"),
     ("*", "once"),
 )
@@ -54,6 +62,8 @@ SKILL_MODI = {
     "pr-review-loop": {"bash", "agent", "edit", "skill", "once"},
     "fix-findings": {"bash", "agent", "skill", "once"},
     "feature-file": {"bash", "skill", "once"},
+    "security-audit": {"audit-bash", "audit-agent", "audit-lesen", "audit-schreiben", "audit-netz", "audit-werkzeug", "skill",
+                       "once"},
 }
 
 

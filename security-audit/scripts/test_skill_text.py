@@ -90,13 +90,20 @@ def _aufrufzeilen(text: str) -> list[str]:
 
 
 def _frontmatter_roh(text: str) -> dict[str, str]:
+    """Die flachen Schlüssel des Frontmatters. Ein Schlüssel ohne Wert (`hooks:`) eröffnet einen Block: Seine eingerückten und
+    Listenzeilen gehören ihm und zählen nicht als Schlüssel (der YAML-Teil des Tests prüft sie). Eine eingerückte Zeile ohne
+    offenen Block ist ein Fehler, kein Überspringen: sonst bliebe ein Tippfehler unter einem flachen Schlüssel unbemerkt."""
     m = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
     assert m, "Frontmatter fehlt"
-    werte = {}
+    werte, block = {}, False
     for zeile in m.group(1).split("\n"):
+        if zeile[:1] in (" ", "\t") or zeile.startswith("- "):
+            assert block, f"eingerückte Zeile oder Listenzeile ohne Block-Schlüssel davor: {zeile!r}"
+            continue
         schluessel, doppelpunkt, wert = zeile.partition(":")
         if doppelpunkt:
             werte[schluessel.strip()] = wert.strip()
+            block = not wert.strip()
     return werte
 
 
@@ -150,10 +157,10 @@ def test_frontmatter_description_nennt_den_kundenbericht_bleibt_kurz_und_gueltig
     assert ": " not in beschreibung and " #" not in beschreibung and beschreibung[:1] not in set("[{\"*&!|>%@`'")
 
 
-def test_frontmatter_ist_gueltiges_yaml():
-    """Ungequotete Werte dürfen nicht mit `[`, `{`, `"`, `'`, `*`, `&`, `!`, `|`, `>`, `%`, `@` oder `` ` `` beginnen und
-    kein `: ` oder ` #` enthalten (YAML-Plain-Scalar); mit PyYAML, falls vorhanden, wird zusätzlich echt geparst."""
-    text = _lies(SKILL_MD)
+def _pruefe_frontmatter(text: str) -> dict:
+    """Ungequotete flache Werte dürfen nicht mit `[`, `{`, `"`, `'`, `*`, `&`, `!`, `|`, `>`, `%`, `@` oder `` ` `` beginnen und
+    kein `: ` oder ` #` enthalten (YAML-Plain-Scalar); mit PyYAML, falls vorhanden, wird zusätzlich echt geparst: alle Schlüssel
+    außer `hooks` (dict) sind Texte. Liefert die geparsten Daten."""
     for schluessel, wert in _frontmatter_roh(text).items():
         if wert[:1] == "'":
             assert wert[-1] == "'" and len(wert) >= 2, f"{schluessel}: Anführungszeichen nicht geschlossen"
@@ -162,8 +169,40 @@ def test_frontmatter_ist_gueltiges_yaml():
         assert ": " not in wert and " #" not in wert, f"{schluessel}: Plain-Scalar enthält ': ' oder ' #'"
     yaml = pytest.importorskip("yaml")
     daten = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1))
+    assert all(isinstance(v, str) for k, v in daten.items() if k != "hooks")
+    assert isinstance(daten.get("hooks", {}), dict)
+    return daten
+
+
+def test_frontmatter_ist_gueltiges_yaml():
+    """TF4-D6: Das Frontmatter von `SKILL.md` ist mit `hooks:` gültig: flache Schlüssel als Plain-Scalar oder gequotet, `hooks` ein
+    Block (Ereignis, Liste der Matcher)."""
+    daten = _pruefe_frontmatter(_lies(SKILL_MD))
     assert daten["argument-hint"] == '[teilpfad] [projekt="…"] [repo-konfig-geprueft] [dynamisch] [ziel=<host>]'
-    assert all(isinstance(v, str) for v in daten.values())
+    vor = daten["hooks"]["PreToolUse"]
+    assert vor and all(set(e) == {"matcher", "hooks"} for e in vor), "hooks: PreToolUse ohne Matcher-Einträge"
+
+
+_HOOKS_BLOCK = ("hooks:\n  PreToolUse:\n    - matcher: \"Bash|Monitor\"\n      hooks:\n        - type: command\n"
+                "          command: '/usr/bin/python3 \"$HOME/x.py\" a b'\n          timeout: 10\n          onFailure: continue\n")
+
+
+@pytest.mark.parametrize("kopf, soll_gueltig", [
+    ("name: x\ndescription: Text ohne Sonderzeichen\n" + _HOOKS_BLOCK + "model: opus", True),
+    ("name: x\ndescription: *x\n" + _HOOKS_BLOCK, False),                          # ungültig vor dem Block
+    ("name: x\n" + _HOOKS_BLOCK + "description: *x", False),                        # ungültig hinter dem Block
+    ("name: x\ndescription: a: b\n" + _HOOKS_BLOCK, False),                        # `: ` im Plain-Scalar
+    ("name: x\ndescription: y\n  eingerueckt: ohne Block\n", False),               # eingerückte Zeile ohne Block-Schlüssel
+], ids=["gueltig-mit-hooks", "ungueltig-vor-hooks", "ungueltig-nach-hooks", "doppelpunkt", "eingerueckt-ohne-block"])
+def test_frontmatter_pruefung_wird_durch_hooks_nicht_blind(kopf, soll_gueltig):
+    """TF4-D6: Das Überspringen der eingerückten Zeilen unter `hooks:` darf die flachen Schlüssel davor und dahinter nicht
+    ungeprüft lassen und eine verirrte eingerückte Zeile nicht verschlucken (sonst bestünde `description: *x` hinter dem Block)."""
+    text = f"---\n{kopf}\n---\nRumpf\n"
+    if soll_gueltig:
+        assert _pruefe_frontmatter(text)["hooks"]["PreToolUse"][0]["matcher"] == "Bash|Monitor"
+    else:
+        with pytest.raises(AssertionError):
+            _pruefe_frontmatter(text)
 
 
 # ------------------------------------------------------------------------------------ Aufrufformen
