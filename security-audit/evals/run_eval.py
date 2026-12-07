@@ -89,7 +89,8 @@ def _log(text: str) -> None:
 
 def _repo_wurzel(quelle: str | None = None) -> str:
     """Wurzel des Repos, das `auto-feature/hooks/` enthält: realpath des Elternordners des Skill-Ordners (`quelle`, Standard
-    `SKILL_DIR`). Die Hooks vergleichen realpaths, ein Symlinkpfad im Befehl träfe sonst weder Regel noch `marke.py`-Prüfung."""
+    `SKILL_DIR`). Die Hooks erkennen `marke.py` neben dem Hook-Skript ausgeschrieben (abspath) und als realpath; die Regeln und
+    die Skill-Kopie nehmen einheitlich den realpath, damit beide Seiten denselben Wortlaut haben."""
     return os.path.realpath(os.path.dirname(os.path.realpath(quelle or SKILL_DIR)))
 
 
@@ -190,8 +191,8 @@ def _blockskalar(art: str, zeilen: list[str]) -> str:
 
 def _frontmatter(text: str) -> tuple[dict[str, str], str, str]:
     """(Schlüssel → Wert der `key: value`-Zeilen samt Blockskalaren, Frontmatter-Rohtext, Rest). ValueError ohne
-    Frontmatter. Der verschachtelte Block `hooks:` steht unter dem Schlüssel `hooks` als Rohtext (Zeile `hooks:` und alle
-    eingerückten oder leeren Folgezeilen); gelesen wird er von `_hooks_lesen`."""
+    Frontmatter. Der verschachtelte Block `hooks:` erscheint nur als leerer Wert unter dem Schlüssel `hooks` (seine
+    eingerückten Zeilen sind keine Schlüssel); gelesen wird er von `_hooks_lesen`."""
     m = re.match(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", text, re.S)
     if not m:
         raise ValueError("kein Frontmatter")
@@ -204,13 +205,6 @@ def _frontmatter(text: str) -> tuple[dict[str, str], str, str]:
         if not (sep and re.fullmatch(r"[A-Za-z][\w-]*", k)):
             continue
         v = v.strip()
-        if k == "hooks" and not v:
-            folge = [zeilen[i - 1]]
-            while i < len(zeilen) and (not zeilen[i].strip() or zeilen[i][0] in " \t"):
-                folge.append(zeilen[i])
-                i += 1
-            felder[k] = "\n".join(folge).rstrip()
-            continue
         if re.fullmatch(r"[>|][+-]?\d*", v):
             folge = []
             while i < len(zeilen) and (not zeilen[i].strip() or zeilen[i][0] in " \t"):
