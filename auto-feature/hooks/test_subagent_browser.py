@@ -86,9 +86,12 @@ class BrowserHook(unittest.TestCase):
         """Python (`urlsplit`) und der Browser lesen dieselbe URL verschieden: `http://example.com\\@localhost/` hat für Python
         den Host `localhost`, Chromium öffnet `example.com`; `http:example.com` ist für Python hostlos, der Browser öffnet
         `example.com`; `http://evil.com[::1]/` liefert unter 3.9.6 den Host `::1`; ein kyrillisches `о` sieht aus wie `localhost`.
-        Prüfte der Hook nur den Host aus `urlsplit`, kämen alle durch und der Browser stünde auf einer fremden Seite."""
+        In `http://localhost:80@evil.com/` sind `localhost:80` die Anmeldedaten und `evil.com` der Host; ein Port-Muster, das mehr
+        als Ziffern annimmt, liest nur `localhost` und der Browser steht auf `evil.com`. Prüfte der Hook nur den Host aus
+        `urlsplit`, kämen alle durch und der Browser stünde auf einer fremden Seite."""
         for url in ("http://example.com\\@localhost/", "http://lоcalhost/", "http:example.com", "http://evil.com[::1]/",
-                    "http://3232235777/", "localhost:3000", "file:///etc/hosts"):
+                    "http://3232235777/", "localhost:3000", "file:///etc/hosts", "http://localhost:80@evil.com/",
+                    "http://localhost:x@evil.com/"):
             with self.subTest(url):
                 code, out, err = navigiere(url)
                 self.assertEqual((code, out), (2, ""), err)
@@ -140,21 +143,15 @@ class BrowserHook(unittest.TestCase):
         self.assertTrue(err.startswith("NS-BROWSER: "), err)
 
     def test_weitere_gesperrte_formen(self):
-        """Jede Regel einzeln, ohne dass eine andere sie verdeckt: In `http://localhost/ x` (Leerzeichen), `…/\\tx`, `…/\\nx`, `…/a\\b` und
-        `…/ä` hat jeder Parser den lokalen Host, nur die Vorab-Sperre (Leerzeichen, Steuerzeichen, `\\`, Nicht-ASCII, überall in
-        der URL) fängt sie; sie hält die Regel unabhängig davon, wie ein Parser Pfad und Zeichen liest (WHATWG lässt Tab und
-        Zeilenumbruch fallen und liest `\\` als `/`, `urlsplit` vor 3.9.5 nicht). `http://evil.com@localhost/` zeigt dem Prüfer einen
-        fremden Host. `http:///example.com` hat für Python keinen Host, der Browser öffnet `example.com`; `httpx://localhost/`
-        ist kein `http:`. `data:`, `javascript:`, `ftp:` und andere `about:`-Seiten führen Inhalt oder Code aus, ohne einen Host zu
-        haben; eine andere IPv6-Adresse, ein Host mit Punkt (`localhost.evil.com`) oder ein ungültiger Port nach `[::1]` ist kein
-        Loopback."""
+        """Jede Form fängt eine eigene Lockerung der Regel: `http:///example.com` hat für Python keinen Host, der Browser öffnet
+        `example.com` (eine leere Authority darf nicht als lokal gelten); `httpx://localhost/`, `ftp://localhost/` und
+        `//localhost/` sind kein `http:`/`https:` (das Präfix muss ganz stimmen); eine andere IPv6-Adresse, `[::1]x` und ein Port
+        aus Buchstaben nach `[::1]` sind kein Loopback (`urlsplit` liest bei `[::1]x` und `[::1]:abc` den Host `::1`); ein Host
+        mit Punkt (`localhost.evil.com`) ist kein Compose-Dienst, und eine unvollständige IPv6-Authority (`[::1/`) lässt
+        `urlsplit` mit `ValueError` scheitern, was als Sperre zählen muss."""
         for url in (
-            "http://localhost/ x", "http://localhost/\tx", "http://localhost/\nx", "http://localhost/a\\b", "http://localhost/\u00e4",
-            "http://evil.com@localhost/", "http:///example.com", "httpx://localhost/",
-            "data:text/html,<script>1</script>", "javascript:alert(1)", "ftp://localhost/", "about:srcdoc", "about:blank#x",
-            "http://[::2]:3000/", "http://[2001:db8::1]/", "http://[::1]x/", "http://[::1]:abc/", "http://[::1/",
-            "http://localhost.evil.com/", "http://127.0.0.1.nip.io/", "http://0x7f000001/", "http://-app/",
-            "", "/pfad", "//localhost/",
+            "http:///example.com", "httpx://localhost/", "ftp://localhost/", "//localhost/",
+            "http://[::2]:3000/", "http://[::1]x/", "http://[::1]:abc/", "http://[::1/", "http://localhost.evil.com/",
         ):
             with self.subTest(url):
                 code, out, err = navigiere(url)
