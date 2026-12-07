@@ -590,6 +590,15 @@ def cmd_summarize(a):
         if fehlt:
             print(f"Warnung: frueher fehlt bei {', '.join(fehlt)} (Herkunft auto-feature) – mit bewerte nachtragen.",
                   file=sys.stderr)
+    # `bewerte` lässt kein frueher ohne passendes angenommen zu, ein Handeintrag schon: Mit angenommen als Freitext
+    # fiele die Zeile still aus der Selbstbewertung (summarize-all zählt nur Zeilen mit beiden Feldern als Ziffern), mit
+    # angenommen unter frueher zählte sie und triebe die Quote über 100 %. Nicht nur bei Herkunft auto-feature.
+    unpassend = [f"#{r['nr']}" for r in rows
+                 if r["frueher"] is not None and (r["angenommen"] is None or r["angenommen"] < r["frueher"])]
+    if unpassend:
+        print(f"Warnung: frueher passt nicht zu angenommen (Ganzzahl ≥ frueher nötig) bei {', '.join(unpassend)} – "
+              "die Zeile fehlt in der Selbstbewertung oder verfälscht ihre Quote; mit bewerte korrigieren.",
+              file=sys.stderr)
     # Zusätze in der Überschrift sind erlaubt („## Threads (Stand …)“), andere Wörter nicht.
     if not any(re.match(r"##\s+Threads\b", z.strip()) for z in open(pfad, encoding="utf-8")):
         print("Abschnitt „## Threads“ fehlt: threads … --subagents --md nachtragen, bevor "

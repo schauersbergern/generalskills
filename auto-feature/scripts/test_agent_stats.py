@@ -253,6 +253,32 @@ class Auswertung(Basis):
             f.write("\n- Herkunft: auto-feature\n")
         self.assertNotIn("frueher fehlt", lauf("summarize", datei).stderr)
 
+    def test_warnt_bei_frueher_ohne_passendes_angenommen(self):
+        # Härtung TF7, Frage 5: `bewerte` lässt das nicht zu, ein Handeintrag schon. Ein „frueher“ mit „angenommen“
+        # als Freitext fällt still aus der Selbstbewertung von summarize-all (sie zählt nur Zeilen mit beiden als
+        # Ziffern), eines über „angenommen“ treibt die Quote über 100 %. Der Reviewer-Thread merkt es sonst nie.
+        for rolle in ("Review R1 Korrektheit", "Review R1 Verträge", "Review R1 Tests"):
+            self.add(rolle, 1000, "--bwk", "0/1/0")
+        zeilen = lies(self.datei).splitlines()
+        for i, z in enumerate(zeilen):
+            c = zell(z)
+            if z.startswith("|") and c[0].isdigit():
+                c[12], c[17] = {"1": ("8/8", "2"), "2": ("1", "2"), "3": ("3", "2")}[c[0]]
+                zeilen[i] = "| " + " | ".join(c) + " |"
+        with open(self.datei, "w", encoding="utf-8") as f:
+            f.write("\n".join(zeilen) + "\n")
+        r = lauf("summarize", self.datei)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        warnung = next(z for z in r.stderr.splitlines() if "frueher passt nicht" in z)
+        self.assertIn("#1, #2 ", warnung)  # Freitext und Nenner unter frueher; #3 (angenommen 3, frueher 2) passt
+        self.assertNotIn("#3", warnung)
+        # Mit passendem angenommen (Ganzzahl ≥ frueher) keine Warnung.
+        r = lauf("bewerte", self.datei, input=json.dumps({"nr": 1, "angenommen": 2}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = lauf("bewerte", self.datei, input=json.dumps({"nr": 2, "angenommen": 2}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("frueher passt nicht", lauf("summarize", self.datei).stderr)
+
     def test_warnt_ohne_threads_abschnitt(self):
         self.add("Impl T1", 1000)
         r = lauf("summarize", self.datei)
