@@ -50,6 +50,7 @@ Eingang: `$ARGUMENTS`
    - **Frage an den User:** alles, was Kunden oder Nutzer sehen oder bemerken. Dazu zählen: wer etwas einstellen oder sehen darf, Oberfläche oder Skript, Umfang je Helfer oder Kunde, Texte und Begriffe für Kunden, Daten und Aufbewahrung, Kosten und Anbieter, Grenzen des Laufs. Hat der Agent eine Empfehlung, bleibt es trotzdem eine Frage.
    - **`Default` des Workflows:** alles, was nur Code und Betrieb betrifft (Bibliothek, Speicherort, Erzeugung bei Abruf oder im Job).
    - Ebenfalls Fragen an den User: eine Antwort, die zwei Lesarten zulässt („pro Org“ als ein Schalter oder als einer je Helfer?), und Fakten, die nicht im Repo stehen (welche Kunden oder Bestandsdaten betroffen sind).
+   - Ebenfalls eine Frage an den User, auch mit Empfehlung: welche Einbahnstraßen (Versand an Dritte, Geld, endgültiges Löschen, Veröffentlichen) ein TF auslösen darf und wer sie freigibt; „keine“ ist eine gültige Antwort. Was der heutige Code schon auslöst, klärt der Agent selbst. Die Antwort kommt in die Zeile „Einbahnstraßen“ in Abschnitt 0, die DoD bekommt die beiden Fehlerpfade.
    - Je Frage ein Vorschlag mit einem Satz Begründung. Fragen gebündelt stellen (`AskUserQuestion`, bis zu vier je Aufruf), nicht einzeln nacheinander.
    - Antworten des Users oder Kunden werden `Entschieden` mit Herkunft.
    - Bleibt eine Frage unbeantwortet: `Default` mit `offen: <Frage>`.
@@ -79,6 +80,7 @@ Eingang: `$ARGUMENTS`
   - Widersprüche zwischen TFs, zu `CLAUDE.md` oder zum Rahmen
   - DoD-Punkte ohne beobachtbares Verhalten oder ohne Nachweis
   - Verstöße gegen die Regeln der Vorlage
+  - Zeile „Einbahnstraßen“: fehlt sie („Vorlage“), löst ein TF laut Problem, Ist oder DoD eine aus, die sie nicht nennt („Frage“), oder fehlt zu einer genannten ein Fehlerpfad in der DoD („DoD“)
 - Ausgabe: Liste mit Fundstelle, je Befund „Faktenfehler“, „Frage“, „Widerspruch“, „DoD“ oder „Vorlage“, dazu die Einschätzung, ob er im Betrieb sichtbar würde.
 - Ändert nichts, keine git-Befehle außer lesenden, keine Subagenten.
 - Agent-Statistik nach `~/.claude/CLAUDE.md` (Format: `auto-feature`, Abschnitt „Agent-Statistik“, `~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden): Rolle `Builder-Check`, Ablage `~/.claude/agent-stats/<repo>/<YYYY-MM-DD>-<thema>-feature-file.md`, per `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add …`.

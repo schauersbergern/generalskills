@@ -18,7 +18,7 @@ Erzeugt wird es mit dem Skill `feature-file` (Interview, Recherche, Builder-Chec
    - Jeder Punkt nennt seinen Nachweis: `[Test]` (automatisiert), `[Code]` (der Review liest es am Diff ab, kein eigener Test), `[Durchklick]` (bleibt beim User und kommt als Checkliste in den PR) oder `[Ops]` (Schritt außerhalb des Codes, mit dem prüfbaren Zustand danach).
    - `[Test]` nur, wenn sich ein Laufzeitfehler benennen lässt, den weder der Compiler noch ein Blick in den Code zeigt: Grenzwerte, Fehlerpfade, Eingaben von außen, fremde Org, Nebenläufigkeit, DB- und andere Außenränder. Was man direkt im Code sieht (fester Wert, Text, Feldliste, Konfiguration), ist `[Code]`, außer der Wert ist eine Zusage nach außen. Im Zweifel `[Code]`. Maßstab: `auto-feature`, Abschnitt „Was einen Test bekommt“.
    - Keine Wörter wie „sauber“, „robust“ oder „schnell“ ohne Schwelle.
-   - Fehlerpfade und Grenzfälle sind eigene Punkte: falsche Eingabe, fremde Org, fehlende Rechte, doppelte Auslösung, alter Client.
+   - Fehlerpfade und Grenzfälle sind eigene Punkte: falsche Eingabe, fremde Org, fehlende Rechte, doppelte Auslösung, fehlende Live-Konfiguration bzw. Freigabe, alter Client.
    - Given/When/Then nur, wenn ein Ausgangszustand das Verhalten bestimmt. Keine User Stories.
    - Gilt ein Verhalten in mehreren TFs (z. B. „PDF bleibt unverändert“), steht es als eigener DoD-Punkt in jedem TF, das es berühren kann. Die gemeinsame DoD (Abschnitt 3) enthält nur, was für alle TFs gilt und beim User bleibt, keine Prüfbefehle.
 5. **Größe passend zum Problem.** Ein TF ergibt einen PR und ist für sich testbar und auslieferbar. Ein TF mit zwei voneinander unabhängigen Nutzen wird geteilt. Ein kleiner Fix bekommt Problem und wenige DoD-Punkte, nicht künstlich viele.
@@ -45,6 +45,7 @@ bindend, bei „Default“ darf die Spec mit Begründung abweichen.
 - **Was nicht brechen darf:** <bestehende Pfade, Clients, Daten>
 - **Teststrategie:** <was getestet wird und was nicht>
 - **Nie:** <Handlungen, die der Lauf auch dann unterlässt, wenn sie naheliegen>
+- **Einbahnstraßen:** <welche das Feature auslöst und wer sie freigibt | keine>
 - **Auslieferung:** <was nicht zur DoD gehört, z. B. Deploy durch den User; was der PR-Body unter „Ops“ nennt>
 
 ## 1. Teilfeatures
@@ -84,6 +85,8 @@ Prüfbefehle (die liest der Lauf aus `CLAUDE.md`) und nicht den Ablauf von `auto
 - <naheliegendes Thema>: <warum nicht, wer es macht oder wann>
 
 ```
+
+**Einbahnstraßen** (Definition: `~/.claude/skills/auto-feature/SKILL.md`, Review Focus 7, lesen (Read), nicht per Skill-Werkzeug laden) sind eine Produktentscheidung, kein Review Focus: welche das Feature auslösen darf und wer sie freigibt. Für jede genannte hat die DoD des auslösenden TF die Fehlerpfade „doppelte Auslösung“ und „fehlende Live-Konfiguration bzw. Freigabe“ als `[Test]`.
 
 ## Herkunft der Regeln (Stand 2026-11-09)
 
