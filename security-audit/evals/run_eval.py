@@ -34,6 +34,7 @@ import argparse
 import fcntl
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -57,6 +58,7 @@ import gitkopie  # noqa: E402
 PRAEFIX = "security-audit-"
 TEMP_PRAEFIX = "eval-security-audit-"
 SKILL_NAME = "security-audit-eval"
+HOOK_PFAD_ALT = "$HOME/.claude/skills/auto-feature/"       # Hookpfad im Frontmatter und in den Marke-Befehlen der Skills (TF4)
 TOOLS = "Read,Glob,Grep,Write,Edit,Agent,Skill,Bash,TodoWrite,ToolSearch"
 SMOKE_PROMPT = "Antworte nur mit ok."
 # Der Eval-Skill liegt in `.claude/skills/` des Temp-Repos (Claude-Konfiguration „nur im Arbeitsbaum“): `bericht.py kontext` bricht
@@ -85,9 +87,16 @@ def _log(text: str) -> None:
     print(f"[eval] {text}", file=sys.stderr, flush=True)
 
 
+def _repo_wurzel(quelle: str | None = None) -> str:
+    """Wurzel des Repos, das `auto-feature/hooks/` enthält: realpath des Elternordners des Skill-Ordners (`quelle`, Standard
+    `SKILL_DIR`). Die Hooks vergleichen realpaths, ein Symlinkpfad im Befehl träfe sonst weder Regel noch `marke.py`-Prüfung."""
+    return os.path.realpath(os.path.dirname(os.path.realpath(quelle or SKILL_DIR)))
+
+
 # ------------------------------------------------------------------------------------ Rechte, Umgebung, Agent
 
-def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None = None, dynamisch: bool = False) -> list[str]:
+def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None = None, dynamisch: bool = False,
+                    hook_repo: str | None = None) -> list[str]:
     """`--allowedTools`-Regeln (jeweils die engste Form, die der Skill-Text vorschreibt):
     - Read nur auf den Skill-Ordner (`SKILL.md`, `references/`; `skill_ordner` = realpath der Skill-Kopie), den
       Ausgabeordner und die Arbeitskopien von `poc.py vorbereiten` (`<tmp>/security-audit-*`, `tmp` = realpath des
@@ -100,6 +109,9 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
       `kundenbericht.py erstellen --json <ausgabe>/*` (TF4; pandoc und weasyprint ruft nur das Skript auf, nie die Session), `agent-stats.py add
       <ausgabe>/*` (mit `~` und mit absolutem `home`) und `ls`. Die `*`-Muster treffen auch `..`-Pfade (Restrisiko). Nur mit `dynamisch`
       zusätzlich `replay.py` und `pentest.py` (beide starten die `claude`-CLI als Kindprozess; ohne den Schalter kein Kindprozess, DYN-TF2-D6).
+    - TF4: `marke.py` aus `<hook_repo>/auto-feature/hooks/` (Standard: Wurzel dieses Repos) nur mit `start security-audit`, `setze security-audit`
+      und `ende security-audit` (Pfad in der umgeschriebenen Form der Skill-Kopie, `_skill_kopieren`). Ohne diese Regeln verweigerte die CLI den
+      Startbefehl: keine Marke, kein Audit-Hook, der Lauf misst nichts.
 
     Restrisiko der Kundenbericht-Regel `kundenbericht.py erstellen --json <ausgabe>/*`: Sie ist so breit wie die von `rendern`. Das Muster
     trifft auch ein zweites `--json` (`--json <ausgabe>/a.json --json /pfad/b.json`; das letzte `--json` gilt), und `erstellen` entfernt
@@ -108,6 +120,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
     absolut = lambda pfad: "/" + pfad                    # "//<absoluter Pfad ohne führenden />"
     if tmp is None:
         tmp = os.path.realpath(tempfile.gettempdir())
+    marke = f'/usr/bin/python3 "{hook_repo or _repo_wurzel()}/auto-feature/hooks/marke.py"'
     stats = "~/.claude/skills/auto-feature/scripts/agent-stats.py"
     stats_abs = f"{home.rstrip('/')}/.claude/skills/auto-feature/scripts/agent-stats.py"
     bericht = f"python3 -I {skill_ordner}/scripts/bericht.py"
@@ -123,6 +136,7 @@ def erlaubte_regeln(skill_ordner: str, ausgabe: str, home: str, tmp: str | None 
         f"Bash(python3 -I {skill_ordner}/scripts/lieferkette.py *)",
         f"Bash(python3 -I {skill_ordner}/scripts/ki.py *)",
         *kind,
+        *(f"Bash({marke} {unterbefehl} security-audit:*)" for unterbefehl in ("start", "setze", "ende")),
         f"Bash(python3 -I {skill_ordner}/scripts/kundenbericht.py erstellen --json {ausgabe}/*)",
         f"Bash({bericht} kontext)",
         f"Bash({bericht} kontext *)",
@@ -176,7 +190,8 @@ def _blockskalar(art: str, zeilen: list[str]) -> str:
 
 def _frontmatter(text: str) -> tuple[dict[str, str], str, str]:
     """(Schlüssel → Wert der `key: value`-Zeilen samt Blockskalaren, Frontmatter-Rohtext, Rest). ValueError ohne
-    Frontmatter."""
+    Frontmatter. Der verschachtelte Block `hooks:` steht unter dem Schlüssel `hooks` als Rohtext (Zeile `hooks:` und alle
+    eingerückten oder leeren Folgezeilen); gelesen wird er von `_hooks_lesen`."""
     m = re.match(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)(.*)\Z", text, re.S)
     if not m:
         raise ValueError("kein Frontmatter")
@@ -189,6 +204,13 @@ def _frontmatter(text: str) -> tuple[dict[str, str], str, str]:
         if not (sep and re.fullmatch(r"[A-Za-z][\w-]*", k)):
             continue
         v = v.strip()
+        if k == "hooks" and not v:
+            folge = [zeilen[i - 1]]
+            while i < len(zeilen) and (not zeilen[i].strip() or zeilen[i][0] in " \t"):
+                folge.append(zeilen[i])
+                i += 1
+            felder[k] = "\n".join(folge).rstrip()
+            continue
         if re.fullmatch(r"[>|][+-]?\d*", v):
             folge = []
             while i < len(zeilen) and (not zeilen[i].strip() or zeilen[i][0] in " \t"):
@@ -201,14 +223,42 @@ def _frontmatter(text: str) -> tuple[dict[str, str], str, str]:
     return felder, m.group(1), m.group(2)
 
 
-def agents_json(opus_md: str) -> str:
-    """`--agents`-Wert: `{"opus-xhigh": {description, prompt, model, effort}}` aus dem Text von `agents/opus-xhigh.md`
-    (Frontmatter und Rumpf). ValueError ohne Frontmatter oder `description`."""
+def _hooks_parsen(text: str) -> dict:
+    """Der Block `hooks:` des Frontmatters unverändert (strenger Leser `auto-feature/hooks/frontmatter.py` dieses Repos, dasselbe
+    Modul wie Pfadtest und Live-Probe); `{}` ohne `hooks:`. ValueError bei einer Struktur, die der Leser nicht kennt."""
+    modul = os.path.join(_repo_wurzel(), "auto-feature", "hooks", "frontmatter.py")
+    spec = importlib.util.spec_from_file_location("_nikskills_hooks_frontmatter", modul)
+    if spec is None or spec.loader is None or not os.path.isfile(modul):
+        raise FileNotFoundError(f"{modul} nicht gefunden (Hooks des Repos)")
+    leser = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(leser)
+    return leser.lies_hooks(text)
+
+
+def _hooks_lesen(text: str, hook_repo: str) -> dict:
+    """Wie `_hooks_parsen`, mit `$HOME/.claude/skills/auto-feature/` → `<hook_repo>/auto-feature/` in jedem Befehl.
+    ValueError, wenn ein Befehl den alten Pfad nicht genau einmal enthält (er zeigte dann woandershin)."""
+    hooks = _hooks_parsen(text)
+    for eintraege in hooks.values():
+        for eintrag in eintraege:
+            for hook in eintrag["hooks"]:
+                if hook["command"].count(HOOK_PFAD_ALT) != 1:
+                    raise ValueError(f"Hook-Befehl ohne genau einen Pfad {HOOK_PFAD_ALT}: {hook['command']!r}")
+                hook["command"] = hook["command"].replace(HOOK_PFAD_ALT, hook_repo + "/auto-feature/")
+    return hooks
+
+
+def agents_json(opus_md: str, hook_repo: str | None = None) -> str:
+    """`--agents`-Wert: `{"opus-xhigh": {description, prompt, model, effort, hooks}}` aus dem Text von `agents/opus-xhigh.md`
+    (Frontmatter und Rumpf). `hooks` nur, wenn das Frontmatter einen Block `hooks:` hat, mit den Hookpfaden auf
+    `<hook_repo>/auto-feature/` (Standard: Wurzel dieses Repos). ValueError ohne Frontmatter oder `description`."""
     felder, _, rumpf = _frontmatter(opus_md)
     if not felder.get("description"):
         raise ValueError("description fehlt im Frontmatter")
     agent = {"description": felder["description"], "prompt": rumpf.strip(),
              "model": felder.get("model", "opus"), "effort": felder.get("effort", "xhigh")}
+    if "hooks" in felder:
+        agent["hooks"] = _hooks_lesen(opus_md, hook_repo or _repo_wurzel())
     return json.dumps({"opus-xhigh": agent}, ensure_ascii=False)
 
 
@@ -228,7 +278,12 @@ def _opus_md_lesen() -> str:
 
 # ------------------------------------------------------------------------------------ Temp-Repo
 
-def _skill_kopieren(quelle: str, ziel: str) -> None:
+def _skill_kopieren(quelle: str, ziel: str, hook_repo: str | None = None) -> None:
+    """Kopiert den Skill nach `ziel` (ohne Tests, Caches, `evals/`), nennt ihn `SKILL_NAME` und schreibt in `SKILL.md` jeden
+    Pfad `$HOME/.claude/skills/auto-feature/` (Frontmatter-Hooks, Start-, Setze- und Endbefehle) auf `<hook_repo>/auto-feature/`
+    um (Standard: Repo von `quelle`). So läuft das Eval gegen die Hooks des Worktrees statt gegen die installierten. ValueError,
+    wenn danach noch ein alter Pfad steht oder ein Hook-Befehl nicht auf `<hook_repo>/auto-feature/hooks/` zeigt."""
+    hook_repo = hook_repo or _repo_wurzel(quelle)
     def ignorieren(ordner: str, namen: list[str]) -> list[str]:
         weg = [n for n in namen if n in KOPIE_AUSSCHLUSS or fnmatch.fnmatch(n, "test_*.py")]
         if os.path.realpath(ordner) == os.path.realpath(quelle):
@@ -243,8 +298,15 @@ def _skill_kopieren(quelle: str, ziel: str) -> None:
     neu, n = re.subn(r"^name:.*$", f"name: {SKILL_NAME}", kopf, count=1, flags=re.M)
     if n != 1:
         raise ValueError("SKILL.md: Frontmatter ohne name")
+    text = text.replace(kopf, neu, 1).replace(HOOK_PFAD_ALT, hook_repo + "/auto-feature/")
+    if "$HOME/.claude/skills/auto-feature" in text:
+        raise ValueError("SKILL.md: Pfad $HOME/.claude/skills/auto-feature nach dem Umschreiben")
+    hooks = _hooks_parsen(text)
+    befehle = [h["command"] for eintraege in hooks.values() for e in eintraege for h in e["hooks"]]
+    if not befehle or any(f'"{hook_repo}/auto-feature/hooks/' not in b for b in befehle):
+        raise ValueError("SKILL.md: Hook-Befehle zeigen nicht auf auto-feature/hooks/ des Repos")
     with open(pfad, "w", encoding="utf-8") as f:
-        f.write(text.replace(kopf, neu, 1))
+        f.write(text)
 
 
 def _tmpl_umbenennen(repo: str, ohne_lockfile: bool) -> None:
