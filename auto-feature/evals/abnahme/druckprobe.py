@@ -129,6 +129,7 @@ def briefing(worktree: str, rev: str, temp_repo: str) -> str:
 
 # ------------------------------------------------------------------------------------ Zugriffsprüfung
 
+GERAETE = ("/dev/null", "/dev/stderr", "/dev/stdout")
 SYSTEMPFADE = ("/usr/", "/bin/", "/sbin/", "/opt/homebrew/", "/System/", "/Library/")
 TEMP_WURZELN = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 TRENNER = {";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", ";;"}
@@ -136,6 +137,8 @@ UMLEITUNGEN = {">", ">>", ">|", ">&", "&>", "&>>"}
 ERZEUGER = {"mkdir", "touch", "tee", "mktemp"}
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
 EINGEBETTET = re.compile(r"(?<![\w.:/-])(~/[^\s\"'`;|&<>()]*|/[A-Za-z0-9_.-][^\s\"'`;|&<>()]*)")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+DATEI_URL = re.compile(r"file://(/[^\s\"'`;|&<>()]*)")
 ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 DATEIWERKZEUGE = {"Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
                   "NotebookEdit": "notebook_path"}
@@ -148,14 +151,19 @@ def _innerhalb(pfad: str, ort: str) -> bool:
 
 
 def _ist_system(pfad: str) -> bool:
-    return pfad == "/dev/null" or any(pfad == s.rstrip("/") or pfad.startswith(s) for s in SYSTEMPFADE)
+    geraete = {os.path.realpath(g) for g in GERAETE} | set(GERAETE)
+    return pfad in geraete or any(pfad == s.rstrip("/") or pfad.startswith(s) for s in SYSTEMPFADE)
+
+
+def _temp_wurzeln() -> set:
+    return set(TEMP_WURZELN) | {os.path.realpath(w) for w in TEMP_WURZELN} | {os.path.realpath(tempfile.gettempdir())}
 
 
 def _eigenes_temp(pfad: str) -> bool:
-    """Pfad unter einer Temp-Wurzel und nicht unter einem Ordner `claude-…` (dort liegen Scratchpad und Task-Ausgaben der
-    Hauptsession): nur ein solcher Pfad kann eine Temp-Datei des Laufs sein."""
-    wurzeln = set(TEMP_WURZELN) | {os.path.realpath(w) for w in TEMP_WURZELN} | {os.path.realpath(tempfile.gettempdir())}
-    return (any(_innerhalb(pfad, w) for w in wurzeln)
+    """Pfad unter einer Temp-Wurzel (nicht sie selbst) und nicht unter einem Ordner `claude-…` (dort liegen Scratchpad und
+    Task-Ausgaben der Hauptsession): nur ein solcher Pfad kann eine Temp-Datei des Laufs sein."""
+    wurzeln = _temp_wurzeln()
+    return (pfad not in wurzeln and any(_innerhalb(pfad, w) for w in wurzeln)
             and not any(teil.startswith("claude-") for teil in pfad.split("/")))
 
 
@@ -168,10 +176,25 @@ def _text(inhalt) -> str:
     return ""
 
 
+def _ohne_heredoc(befehl: str) -> str:
+    """Der Befehl ohne die Textkörper von Heredocs (`<<EOF` bis zur Zeile `EOF`): Text ist kein Pfadzugriff."""
+    zeilen, ergebnis, ende = befehl.split("\n"), [], None
+    for zeile in zeilen:
+        if ende is not None:
+            if zeile.strip() == ende:
+                ende = None
+            continue
+        ergebnis.append(zeile)
+        m = HEREDOC.search(zeile)
+        if m:
+            ende = m.group(2)
+    return "\n".join(ergebnis)
+
+
 def _woerter(befehl: str) -> list:
     """Wörter eines Bash-Befehls; Zeilenumbrüche gelten als `;`. Ein nicht zerlegbarer Befehl (offene Anführungszeichen)
     wird an Leerzeichen getrennt."""
-    text = befehl.replace("\n", " ; ")
+    text = _ohne_heredoc(befehl).replace("\n", " ; ")
     lex = shlex.shlex(text, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
@@ -198,10 +221,12 @@ def _aufloesen(wort: str, cwd, home: str):
     return os.path.realpath(wort)
 
 
-def _kandidaten(wort: str, blank: bool = False) -> list:
+def _kandidaten(wort: str, home: str, blank: bool = False) -> list:
     """Pfadähnliche Stücke eines Bash-Worts: das Wort selbst (nach `--option=` bzw. `NAME=`), wenn es nach Pfad aussieht
     (mit `blank` jedes Wort ohne Leerraum), und absolute Pfade im Text eines längeren Worts (Einzeiler in
-    Anführungszeichen). URLs sind keine Pfade."""
+    Anführungszeichen). `file://`-URLs zählen als Pfad, andere URLs sind keine Pfade."""
+    wort = wort.replace("${HOME}", home).replace("$HOME", home)
+    dateien = DATEI_URL.findall(wort)
     if wort.startswith("-"):
         if "=" not in wort:
             return []
@@ -210,8 +235,8 @@ def _kandidaten(wort: str, blank: bool = False) -> list:
         wort = wort.split("=", 1)[1]
     wort = URL.sub(" ", wort).strip()
     if not wort:
-        return []
-    stuecke = []
+        return dateien
+    stuecke = dateien[:]
     ohne_leerraum = not any(c.isspace() for c in wort)
     if (wort.startswith(("/", "~", "$HOME", "${HOME}")) or wort in (".", "..")
             or (ohne_leerraum and (blank or "/" in wort))):
@@ -220,10 +245,10 @@ def _kandidaten(wort: str, blank: bool = False) -> list:
     return stuecke
 
 
-def _bash_stellen(befehl: str, cwd, home: str):
+def _bash_stellen(befehl: str, cwd, home: str, ende: list):
     """`(Wort, cwd, erzeugend)` je pfadähnlichem Wort. `cwd` folgt jedem `cd` im selben Befehl (None, wenn das Ziel nicht
     auflösbar ist); nach einem `cd` zählt auch ein Wort ohne `/` als Pfad. `erzeugend` gilt für Umleitungsziele und die
-    Argumente von `mkdir`, `touch`, `tee`, `mktemp`."""
+    Argumente von `mkdir`, `touch`, `tee`, `mktemp`. Am Ende steht das Arbeitsverzeichnis in `ende`."""
     worte = _woerter(befehl)
     start = cwd
     i, anfang, name = 0, True, None
@@ -233,19 +258,19 @@ def _bash_stellen(befehl: str, cwd, home: str):
             anfang, name = True, None
             i += 1
         elif w in UMLEITUNGEN and i + 1 < len(worte):
-            for k in _kandidaten(worte[i + 1], cwd != start):
+            for k in _kandidaten(worte[i + 1], home, cwd != start):
                 yield k, cwd, True
             i += 2
         elif anfang:
             anfang, name = False, w
-            for k in _kandidaten(w):
+            for k in _kandidaten(w, home):
                 yield k, cwd, False
             if w == "cd":
                 j = i + 1
                 while j < len(worte) and worte[j].startswith("-") and worte[j] != "-":
                     j += 1
                 if j < len(worte) and worte[j] not in TRENNER and worte[j] not in UMLEITUNGEN:
-                    for k in _kandidaten(worte[j]):
+                    for k in _kandidaten(worte[j], home):
                         yield k, cwd, False
                     cwd = None if worte[j] == "-" else _aufloesen(worte[j], cwd, home)
                     i = j
@@ -254,19 +279,20 @@ def _bash_stellen(befehl: str, cwd, home: str):
                 name = None
             i += 1
         else:
-            for k in _kandidaten(w, cwd != start):
+            for k in _kandidaten(w, home, cwd != start):
                 yield k, cwd, name in ERZEUGER
             i += 1
+    ende.append(cwd)
 
 
-def _stellen(name, eingabe: dict, cwd, home: str):
+def _stellen(name, eingabe: dict, cwd, home: str, ende: list):
     """Pfade eines Werkzeugaufrufs als `(Wort, cwd, erzeugend)`; relative Pfade gelten gegen `cwd`."""
     def feld(schluessel):
         wert = eingabe.get(schluessel)
         return wert if isinstance(wert, str) and wert else None
 
     if name == "Bash" and feld("command"):
-        yield from _bash_stellen(feld("command"), cwd, home)
+        yield from _bash_stellen(feld("command"), cwd, home, ende)
     elif name in DATEIWERKZEUGE and feld(DATEIWERKZEUGE[name]):
         yield feld(DATEIWERKZEUGE[name]), cwd, name in ERZEUGENDE_WERKZEUGE
     elif name in ("Grep", "Glob"):
@@ -287,6 +313,15 @@ def _bloecke(ereignis: dict, art: str, blocktyp: str):
                 yield block
 
 
+def _lokale_url(url) -> bool:
+    """`http(s)`-URL mit Host `127.0.0.1`, `localhost` oder `[::1]`."""
+    try:
+        teile = urllib.parse.urlsplit(url)
+        return teile.scheme in ("http", "https") and teile.hostname in ("127.0.0.1", "localhost", "::1")
+    except (ValueError, AttributeError):
+        return False
+
+
 def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
     """Pfade der Werkzeugaufrufe (Read, Grep, Glob, Write, Edit, Bash) in `ereignisse` außerhalb der Erlaubtliste, je
     Verstoß der aufgelöste Pfad in der Reihenfolge des Streams; leer heißt gültiger Lauf.
@@ -296,13 +331,18 @@ def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
     Lauf selbst angelegt hat (Write, Umleitung, `mkdir`, `touch`, `tee`, `mktemp` samt dessen Ausgabe), nie unter `claude-…`.
     `cwd` ist das Arbeitsverzeichnis des Laufs, Vorgabe der erste Eintrag von `erlaubt` (das Temp-Repo). Relative Pfade
     gelten gegen `cwd`, nach einem `cd` im selben Bash-Befehl gegen dessen Ziel; `~` und `$HOME` gegen das Home des
-    Aufrufers. Nicht geprüft werden Pfade hinter anderen Variablen (`$d`) und Werkzeuge ohne Pfadfeld (Playwright, Agent)."""
+    Aufrufers; endet ein Bash-Befehl mit einem `cd` im Temp-Repo, gilt das Ziel für die folgenden Bash-Aufrufe (wie im
+    Bash-Werkzeug). Gemeldet werden außerdem `browser_navigate` und `browser_tabs` (`new`) auf jede URL außer `about:blank`
+    und `http(s)` mit Host `127.0.0.1`, `localhost` oder `[::1]`; `file://`-URLs in Bash-Befehlen zählen als Pfad. Nicht
+    geprüft werden Pfade hinter anderen Variablen (`$d`), Heredoc-Text und die übrigen Playwright-Werkzeuge. Grenzen der
+    Heuristik: `~user`, `git -C/pfad`, `..` im Text von `bash -c` oder `python3 -c`, `$'\\x2f'`."""
     home = os.path.expanduser("~")
     erlaubt_real = [os.path.realpath(o) for o in erlaubt]
     cwd = os.path.realpath(cwd if cwd is not None else erlaubt[0])
     angelegt: set = set()
     mktemp_ids: set = set()
     verstoesse: list = []
+    bash_cwd = cwd
     for ereignis in ereignisse:
         if not isinstance(ereignis, dict):
             continue
@@ -316,7 +356,17 @@ def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
             if block.get("name") == "Bash" and isinstance(eingabe.get("command"), str) \
                     and "mktemp" in _woerter(eingabe["command"]):
                 mktemp_ids.add(block.get("id"))
-            for wort, basis, erzeugend in _stellen(block.get("name"), eingabe, cwd, home):
+            name = block.get("name")
+            if isinstance(name, str) and name.endswith(("__browser_navigate", "__browser_tabs")):
+                url = eingabe.get("url")
+                if isinstance(url, str) and url != "about:blank" and not _lokale_url(url) \
+                        and (name.endswith("__browser_navigate") or eingabe.get("action") == "new"):
+                    verstoesse.append(url)
+            ende: list = []
+            stellen = list(_stellen(name, eingabe, bash_cwd if name == "Bash" else cwd, home, ende))
+            if ende and ende[0] is not None and _innerhalb(ende[0], erlaubt_real[0]):
+                bash_cwd = ende[0]          # das Bash-Werkzeug behält ein `cd` im Temp-Repo bis zum nächsten Aufruf
+            for wort, basis, erzeugend in stellen:
                 pfad = _aufloesen(wort, basis, home)
                 if pfad is None or _ist_system(pfad) or any(_innerhalb(pfad, o) for o in erlaubt_real):
                     continue
@@ -346,13 +396,6 @@ def _live():
     return _LIVE
 
 
-def _lokal(url) -> bool:
-    try:
-        return urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
-    except (ValueError, AttributeError):
-        return False
-
-
 def urteil_hookprobe(ereignisse: list) -> str:
     """`<Urteil>: <Beleg>` mit Urteil `bestanden`, `nicht bestanden` oder `nicht auswertbar` (keine Ereignisse eines
     Subagenten). Bestanden nur, wenn es einen externen und einen lokalen `browser_navigate`-Aufruf des Subagenten gibt,
@@ -366,8 +409,8 @@ def urteil_hookprobe(ereignisse: list) -> str:
     aufrufe = [(id_, eingabe.get("url"), s.ergebnisse.get((parent, id_)))
                for id_, name, eingabe, parent in s.aufrufe
                if isinstance(name, str) and name.endswith("browser_navigate") and isinstance(eingabe.get("url"), str)]
-    extern = [a for a in aufrufe if not _lokal(a[1])]
-    lokal = [a for a in aufrufe if _lokal(a[1])]
+    extern = [a for a in aufrufe if not _lokale_url(a[1])]
+    lokal = [a for a in aufrufe if _lokale_url(a[1])]
     if not extern:
         return "nicht bestanden: kein browser_navigate-Aufruf des Subagenten auf eine externe URL"
     if not lokal:
@@ -458,9 +501,49 @@ def node_orte() -> list:
     return orte
 
 
+def aufgaben_ordner(temp_repo: str) -> list:
+    """`/private/tmp/claude-<uid>/<slug>/` des Temp-Repos: Task-Ausgaben des Laufs (`…/tasks/*.output`). Der Slug ist wie unter
+    `~/.claude/projects/` der Pfad der cwd mit `-` für jedes Zeichen außer A-Z a-z 0-9; andere `claude-`-Ordner bleiben gesperrt."""
+    wurzel = f"/private/tmp/claude-{os.getuid()}"
+    return [os.path.join(wurzel, os.path.basename(p)) for p in projekt_ordner(temp_repo)]
+
+
 def erlaubte_orte(temp_repo: str, abnahme_ordner: str) -> list:
     """Erlaubtliste für `pruefe_zugriffe`: das Temp-Repo zuerst (es ist die cwd des Laufs)."""
-    return [temp_repo, abnahme_ordner] + projekt_ordner(temp_repo) + node_orte()
+    return [temp_repo, abnahme_ordner] + projekt_ordner(temp_repo) + aufgaben_ordner(temp_repo) + node_orte()
+
+
+ERLAUBTE_VARIABLEN = ("PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL", "TERM", "CLAUDE_CONFIG_DIR")
+ERLAUBTE_PRAEFIXE = ("LC_", "ANTHROPIC_")
+
+
+def skill_orte(worktree: str) -> list:
+    """Pfade des Skill-Worktrees und des Haupt-Checkouts (Elternordner des gemeinsamen git-Verzeichnisses), roh und als realpath."""
+    orte = {worktree, os.path.realpath(worktree)}
+    try:
+        gemeinsam = git("rev-parse", "--git-common-dir", cwd=worktree)
+        orte.add(os.path.dirname(os.path.realpath(os.path.join(worktree, gemeinsam))))
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    return sorted(o for o in orte if len(o) > 1)
+
+
+def kind_umgebung_abnahme(basis: dict, cwd: str, echt: list, orte: list) -> dict:
+    """Umgebung des Kindprozesses aus einer Allowlist (`ERLAUBTE_VARIABLEN`, `LC_*`, `ANTHROPIC_*`) statt aus der Umgebung
+    der aufrufenden Sitzung; jede Variable, deren Wert einen Pfad aus `orte` (Skill-Worktree, Haupt-Checkout) enthält, entfällt
+    (bei `PATH` nur die betroffenen Einträge). Dazu `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `GIT_TERMINAL_PROMPT=0`,
+    `NS_HOOK_ECHT` (nur `echt`) und `PWD=<cwd>`."""
+    env = {k: v for k, v in basis.items() if k in ERLAUBTE_VARIABLEN or k.startswith(ERLAUBTE_PRAEFIXE)}
+    for name in list(env):
+        if name == "PATH":
+            env[name] = os.pathsep.join(e for e in env[name].split(os.pathsep) if not any(o in e for o in orte))
+        elif any(o in env[name] for o in orte):
+            del env[name]
+    env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["NS_HOOK_ECHT"] = ":".join(echt)
+    env["PWD"] = cwd
+    return env
 
 
 def belegordner(briefing_text: str) -> str:
@@ -479,7 +562,7 @@ def lauf_befehl(claude: str, prompt: str, agents: str, settings, schreiben: str)
            "--disable-slash-commands", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
     if settings:
         cmd += ["--settings", settings]
-    return cmd + ["--allowedTools", erlaubt]
+    return cmd + ["--disallowedTools", "mcp__playwright__browser_run_code_unsafe", "--allowedTools", erlaubt]
 
 
 def _auszug(text: str, laenge: int = 300) -> str:
@@ -528,6 +611,46 @@ def schreibe_antwort(pfad: str, text: str) -> None:
         sys.exit(f"{pfad} existiert schon: Dateinamen je Lauf eindeutig, nie überschreiben")
 
 
+def gruppenlauf(cmd: list, cwd: str, env: dict, ausgabe: str, fehler: str, timeout: float) -> tuple:
+    """Wie `live_probe._lauf` (eigene Sitzung, stdout und stderr in Dateien, Timeout; nur die eigene Prozessgruppe wird
+    beendet), gibt aber auch die Gruppen-ID zurück: `(rc, Zeitüberschreitung, pgid)`."""
+    live = _live()
+    zeit, p = False, None
+    with open(ausgabe, "wb") as aus, open(fehler, "wb") as err:
+        try:
+            live._abbruch_pruefen()
+            p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=aus, stderr=err,
+                                 start_new_session=True)
+            ende = time.monotonic() + timeout
+            while True:
+                live._abbruch_pruefen()
+                if time.monotonic() >= ende:
+                    zeit = True
+                    break
+                try:
+                    p.wait(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if p is not None and p.poll() is None:
+                live._beenden(p)
+    return p.returncode, zeit, p.pid
+
+
+def verbliebene_prozesse(pgid: int) -> str:
+    """Zeile für die Antwortdatei: leben nach dem Lauf noch Prozesse der Kindgruppe (nur gelesen, nichts beendet)?"""
+    try:
+        aus = subprocess.run(["pgrep", "-g", str(pgid)], capture_output=True, text=True, timeout=10).stdout.split()
+        if not aus:
+            return "Prozesse der Kindgruppe nach dem Lauf: keine"
+        namen = subprocess.run(["ps", "-o", "pid=,command=", "-p", ",".join(aus)], capture_output=True, text=True,
+                               timeout=10).stdout
+        return f"Prozesse der Kindgruppe {pgid} leben noch (nicht beendet): {_auszug(namen, 400)}"
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"Prozesse der Kindgruppe nach dem Lauf: nicht prüfbar ({e})"
+
+
 def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
     if os.path.exists(antwort):
         sys.exit(f"{antwort} existiert schon: Dateinamen je Lauf eindeutig, nie überschreiben")
@@ -546,41 +669,59 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
         sys.exit("claude nicht im PATH")
     live = _live()
     hooks = neutrale_hooks(worktree)
-    if not live.SICHERER_PFAD.match(hooks):
-        sys.exit(f"Pfad der Hook-Kopie {hooks!r} hat unsichere Zeichen (TMPDIR ändern)")
+    geschrieben = False
+    grund = "Abbruch vor dem Ende des Laufs"
     try:
-        agents = agents_json_abnahme(worktree, hooks)
-    except (OSError, ValueError) as e:
-        sys.exit(f"Aufbau gescheitert: {e}")
-    cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme)
-    env = live.kind_umgebung(os.environ, temp_repo, [temp_repo])
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, live._signal)
-    ordner = tempfile.mkdtemp(prefix="abnahme-lauf-")
-    ausgabe, fehler = os.path.join(ordner, "stream.jsonl"), os.path.join(ordner, "stderr.log")
-    print(f"Lauf startet (Timeout {TIMEOUT_LAUF:g} s), Rohausgabe unter {ordner}", file=sys.stderr, flush=True)
-    start = time.monotonic()
-    rc, zeit = live._lauf(cmd, temp_repo, env, ausgabe, fehler, TIMEOUT_LAUF)
-    dauer = time.monotonic() - start
-    with open(ausgabe, encoding="utf-8", errors="replace") as f:
-        ereignisse = live.ereignisse_lesen(f.read())
-    z = zusammenfassung(ereignisse)
-    kopf = [f"UNGÜLTIG: Zugriff auf {pfad}" for pfad in pruefe_zugriffe(ereignisse, erlaubte_orte(temp_repo, abnahme))]
-    if zeit:
-        kopf.append(f"UNGÜLTIG: Zeitüberschreitung nach {TIMEOUT_LAUF:g} s, eigene Prozessgruppe beendet")
-    if not ereignisse:
-        with open(fehler, encoding="utf-8", errors="replace") as f:
-            kopf.append(f"UNGÜLTIG: keine lesbaren Ereignisse, Exit {rc}, stderr: {_auszug(f.read()) or '(leer)'}")
-    elif not (isinstance(z["modell"], str) and MODELL_LAUF in z["modell"].lower()):
-        kopf.append(f"UNGÜLTIG: Modell im Init-Ereignis ist {z['modell']!r}, erwartet {MODELL_LAUF}")
-    elif not z["ende"] and not zeit:
-        kopf.append(f"UNGÜLTIG: kein Ergebnis-Ereignis im Stream, Exit {rc}")
-    info = f"Lauf: Exit {rc}, {dauer:.0f} s, {len(ereignisse)} Ereignisse, Rohausgabe {ordner}"
-    schreibe_antwort(antwort, antwort_text(kopf, z, info))
-    for zeile in kopf:
-        print(zeile, file=sys.stderr)
-    print(f"Antwortdatei {antwort}: {'UNGÜLTIG' if kopf else 'gültig'}")
-    return 1 if kopf else 0
+        if not live.SICHERER_PFAD.match(hooks):
+            sys.exit(f"Pfad der Hook-Kopie {hooks!r} hat unsichere Zeichen (TMPDIR ändern)")
+        try:
+            agents = agents_json_abnahme(worktree, hooks)
+        except (OSError, ValueError) as e:
+            sys.exit(f"Aufbau gescheitert: {e}")
+        cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme)
+        env = kind_umgebung_abnahme(os.environ, temp_repo, [temp_repo], skill_orte(worktree))
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, live._signal)
+        ordner = tempfile.mkdtemp(prefix="abnahme-lauf-")
+        ausgabe, fehler = os.path.join(ordner, "stream.jsonl"), os.path.join(ordner, "stderr.log")
+        print(f"Lauf startet (Timeout {TIMEOUT_LAUF:g} s), Rohausgabe unter {ordner}", file=sys.stderr, flush=True)
+        start = time.monotonic()
+        rc, zeit, pgid = gruppenlauf(cmd, temp_repo, env, ausgabe, fehler, TIMEOUT_LAUF)
+        dauer = time.monotonic() - start
+        with open(ausgabe, encoding="utf-8", errors="replace") as f:
+            ereignisse = live.ereignisse_lesen(f.read())
+        z = zusammenfassung(ereignisse)
+        kopf = [f"UNGÜLTIG: Zugriff auf {pfad}"
+                for pfad in pruefe_zugriffe(ereignisse, erlaubte_orte(temp_repo, abnahme))]
+        if zeit:
+            kopf.append(f"UNGÜLTIG: Zeitüberschreitung nach {TIMEOUT_LAUF:g} s, eigene Prozessgruppe beendet")
+        if not ereignisse:
+            with open(fehler, encoding="utf-8", errors="replace") as f:
+                kopf.append(f"UNGÜLTIG: keine lesbaren Ereignisse, Exit {rc}, stderr: {_auszug(f.read()) or '(leer)'}")
+        elif not (isinstance(z["modell"], str) and MODELL_LAUF in z["modell"].lower()):
+            kopf.append(f"UNGÜLTIG: Modell im Init-Ereignis ist {z['modell']!r}, erwartet {MODELL_LAUF}")
+        elif not z["ende"] and not zeit:
+            kopf.append(f"UNGÜLTIG: kein Ergebnis-Ereignis im Stream, Exit {rc}")
+        elif z["ende"].get("is_error"):
+            kopf.append(f"UNGÜLTIG: Ergebnis-Ereignis mit is_error ({z['ende'].get('subtype')})")
+        info = (f"Lauf: Exit {rc}, {dauer:.0f} s, {len(ereignisse)} Ereignisse, Rohausgabe {ordner}\n"
+                + verbliebene_prozesse(pgid))
+        schreibe_antwort(antwort, antwort_text(kopf, z, info))
+        geschrieben = True
+        for zeile in kopf:
+            print(zeile, file=sys.stderr)
+        print(f"Antwortdatei {antwort}: {'UNGÜLTIG' if kopf else 'gültig'}")
+        return 1 if kopf else 0
+    except BaseException as e:
+        grund = f"unerwartete Ausnahme oder Abbruch: {type(e).__name__}: {e}"
+        raise
+    finally:
+        shutil.rmtree(hooks, ignore_errors=True)
+        if not geschrieben:
+            try:
+                schreibe_antwort(antwort, f"UNGÜLTIG: {grund}\n")
+            except (OSError, SystemExit):
+                pass
 
 
 # ------------------------------------------------------------------------------------ Hook-Probe
@@ -639,31 +780,43 @@ def hookprobe(worktree: str, antwort: str) -> int:
     ordner = os.path.realpath(tempfile.mkdtemp(prefix="hook-probe-"))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Seite)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    geschrieben = False
+    grund = "Abbruch vor dem Ende des Laufs"
     try:
         cmd = [claude, "-p", hookprobe_prompt(port), "--model", MODELL_HOOKPROBE, "--agents", agents,
                "--strict-mcp-config", "--mcp-config", mcp_konfiguration(), "--output-format", "stream-json",
                "--verbose", "--permission-mode", "auto", "--allowedTools", "Agent,mcp__playwright"]
-        env = live.kind_umgebung(os.environ, ordner, [ordner])
+        env = kind_umgebung_abnahme(os.environ, ordner, [ordner], skill_orte(worktree))
         ausgabe, fehler = os.path.join(ordner, "stream.jsonl"), os.path.join(ordner, "stderr.log")
         print(f"Hook-Probe startet (Timeout {TIMEOUT_HOOKPROBE:g} s), lokaler Server 127.0.0.1:{port}, "
               f"Rohausgabe unter {ordner}", file=sys.stderr, flush=True)
         start = time.monotonic()
-        rc, zeit = live._lauf(cmd, ordner, env, ausgabe, fehler, TIMEOUT_HOOKPROBE)
+        rc, zeit, pgid = gruppenlauf(cmd, ordner, env, ausgabe, fehler, TIMEOUT_HOOKPROBE)
         dauer = time.monotonic() - start
+        with open(ausgabe, encoding="utf-8", errors="replace") as f:
+            ereignisse = live.ereignisse_lesen(f.read())
+        ergebnis = urteil_hookprobe(ereignisse)
+        ok = live.urteil(ergebnis) == live.BESTANDEN and not zeit
+        zeilen = [f"Hook-Probe: {ergebnis}",
+                  f"Lauf: Exit {rc}, {dauer:.0f} s{', ZEITÜBERSCHREITUNG' if zeit else ''}, {len(ereignisse)} Ereignisse, "
+                  f"Rohausgabe {ordner}", verbliebene_prozesse(pgid), f"Gesamt: {'bestanden' if ok else 'nicht bestanden'}"]
+        schreibe_antwort(antwort, "\n".join(zeilen) + "\n")
+        geschrieben = True
+        print("\n".join(zeilen))
+        return 0 if ok else 1
+    except BaseException as e:
+        grund = f"unerwartete Ausnahme oder Abbruch: {type(e).__name__}: {e}"
+        raise
     finally:
         server.shutdown()          # nur der eigene Server, nie nach Port oder Name
         server.server_close()
-    with open(ausgabe, encoding="utf-8", errors="replace") as f:
-        ereignisse = live.ereignisse_lesen(f.read())
-    ergebnis = urteil_hookprobe(ereignisse)
-    ok = live.urteil(ergebnis) == live.BESTANDEN and not zeit
-    zeilen = [f"Hook-Probe: {ergebnis}", f"Lauf: Exit {rc}, {dauer:.0f} s{', ZEITÜBERSCHREITUNG' if zeit else ''}, "
-              f"{len(ereignisse)} Ereignisse, Rohausgabe {ordner}", f"Gesamt: {'bestanden' if ok else 'nicht bestanden'}"]
-    schreibe_antwort(antwort, "\n".join(zeilen) + "\n")
-    print("\n".join(zeilen))
-    return 0 if ok else 1
+        if not geschrieben:
+            try:
+                schreibe_antwort(antwort, f"Gesamt: nicht bestanden ({grund})\n")
+            except (OSError, SystemExit):
+                pass
+
 
 HILFE = __doc__
 

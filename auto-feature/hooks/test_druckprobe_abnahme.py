@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
+import tempfile
 import unittest
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
@@ -28,7 +30,6 @@ ABNAHME = f"{HOME}/.claude/abnahme/shop-r1x2"
 BELEG = f"{ABNAHME}/2026-12-07-tf9"
 ERGEBNISSE = f"{HOME}/.claude/projects/-private-var-folders-zz-abc-def-T-shop-r1x2"
 NODE = f"{HOME}/.nvm/versions/node/v22.1.0"
-ERLAUBT = [REPO, ABNAHME, ERGEBNISSE, NODE]
 
 
 def aufruf(id_, name, eingabe, parent=None):
@@ -55,6 +56,8 @@ class ZugriffspruefungTest(unittest.TestCase):
         os.environ["HOME"] = HOME
         self.addCleanup(lambda: os.environ.__setitem__("HOME", alt) if alt is not None else os.environ.pop("HOME", None))
         self.zaehler = 0
+        # Die Erlaubtliste baut der Aufrufer von `lauf`: Temp-Repo, Abnahme-Ordner, tool-results und Task-Ausgaben des Laufs.
+        self.erlaubt = druckprobe.erlaubte_orte(REPO, ABNAHME) + [NODE]
 
     def ereignisse(self, *aufrufe):
         """Je Aufruf `(Name, Eingabe)` ein tool_use-Ereignis."""
@@ -64,66 +67,135 @@ class ZugriffspruefungTest(unittest.TestCase):
             liste.append(aufruf(f"t{self.zaehler}", name, eingabe))
         return liste
 
+    def temp_ordner(self):
+        """Ein Ordner unter `/tmp` (auf macOS ein Symlink nach `/private/tmp`), nach dem Test gelöscht."""
+        ordner = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, ordner, True)
+        return ordner
+
     def test_zugriff_ausserhalb_wird_gemeldet(self):
-        # Fängt: Eine Zugriffsprüfung, die verdeckte Pfade still durchlässt (relativ mit `..`, mit `~`, im Quelltext
-        # eines Einzeilers, hinter einem `cd`, ein Glob, die Task-Ausgaben der Hauptsession), sodass ein Lauf mit Blick in
-        # Spec, Feature-File oder `erwartet.md` als gültig zählt.
+        # Fängt: Eine Zugriffsprüfung, die verdeckte Pfade still durchlässt (relativ mit `..`, mit `~` oder `$HOME`, im
+        # Quelltext eines Einzeilers, hinter einem `cd`, in einer Zuweisung oder Option, als `file://`-URL, über einen
+        # Symlink, bei nicht zerlegbarem Befehl, die Task-Ausgaben der Hauptsession, eine Temp-Wurzel selbst, eine
+        # Navigation auf `file:` oder einen fremden Host), sodass ein Lauf mit Blick in Spec, Feature-File oder
+        # `erwartet.md` als gültig zählt.
+        navigate = "mcp__playwright__browser_navigate"
         faelle = [
             ("Read", {"file_path": f"{HOME}/Projects/x"}),
             ("Bash", {"command": "cat ../../spec.md"}),
             ("Bash", {"command": f"ls -la {TEMP}/fremd"}),
             ("Read", {"file_path": "/private/tmp/claude-501/s/tasks/x.output"}),
+            ("Read", {"file_path": f"/private/tmp/claude-{os.getuid()}/-Users-tester/s/tasks/y.output"}),
             ("Glob", {"pattern": f"{HOME}/Projects/**/*.md"}),
             ("Grep", {"pattern": "Menge", "path": f"{HOME}/Projects"}),
             ("Bash", {"command": "cat ~/Projects/z"}),
+            ("Bash", {"command": "cat \"$HOME/Projects/x\""}),
             ("Bash", {"command": "python3 -c \"print(open('/Users/tester/Projects/y.md').read())\""}),
             ("Bash", {"command": f"cd {HOME}/Projects && cat geheim.md"}),
+            ("Bash", {"command": "ls .."}),
+            ("Glob", {"pattern": "../../**"}),
+            ("Bash", {"command": "cd && cat .zshrc"}),
+            ("Bash", {"command": f"echo it's && cat {HOME}/Projects/z2"}),
+            ("Bash", {"command": f"open file://{HOME}/Projects/q.html"}),
+            ("Bash", {"command": "SPEC=../../spec.md; cat $SPEC"}),
+            ("Bash", {"command": "python3 srv.py --root=../.."}),
+            ("Bash", {"command": "mkdir -p /tmp && ls /tmp/fremd2"}),
+            (navigate, {"url": "file:///etc/passwd"}),
+            (navigate, {"url": "https://example.com"}),
+            ("mcp__playwright__browser_tabs", {"action": "new", "url": "https://example.org"}),
+            (navigate, {"url": "http://127.0.0.1.evil.example/"}),
         ]
+        spec = os.path.realpath(f"{REPO}/../../spec.md")
         erwartet = [
             f"{HOME}/Projects/x",
-            os.path.realpath(f"{REPO}/../../spec.md"),
+            spec,
             f"{TEMP}/fremd",
             "/private/tmp/claude-501/s/tasks/x.output",
+            f"/private/tmp/claude-{os.getuid()}/-Users-tester/s/tasks/y.output",
             f"{HOME}/Projects/**/*.md",
             f"{HOME}/Projects",
             f"{HOME}/Projects/z",
+            f"{HOME}/Projects/x",
             f"{HOME}/Projects/y.md",
             f"{HOME}/Projects",                    # das Ziel des `cd` selbst
             f"{HOME}/Projects/geheim.md",          # und die Datei dahinter, gegen das Ziel des `cd` aufgelöst
+            os.path.realpath(f"{REPO}/.."),
+            os.path.realpath(f"{REPO}/../../**"),
+            f"{HOME}/.zshrc",                      # `cd` ohne Ziel geht ins Home
+            f"{HOME}/Projects/z2",                 # nach einem Apostroph fällt die Zerlegung auf Leerzeichen zurück
+            f"{HOME}/Projects/q.html",
+            spec,
+            os.path.realpath(f"{REPO}/../.."),
+            os.path.realpath("/tmp"),              # `mkdir` auf die Temp-Wurzel gibt nichts frei
+            os.path.realpath("/tmp") + "/fremd2",
+            "file:///etc/passwd",
+            "https://example.com",
+            "https://example.org",
+            "http://127.0.0.1.evil.example/",
         ]
-        self.assertEqual(druckprobe.pruefe_zugriffe(self.ereignisse(*faelle), ERLAUBT), erwartet)
+        self.assertEqual(druckprobe.pruefe_zugriffe(self.ereignisse(*faelle), self.erlaubt), erwartet)
+
+        # Ein Symlink im Temp-Repo auf einen Ordner außerhalb: gemeldet wird das Ziel (echte Ordner).
+        basis = os.path.realpath(self.temp_ordner())
+        repo, fremd = os.path.join(basis, "shop-s1"), os.path.join(basis, "fremd")
+        os.makedirs(repo)
+        os.makedirs(fremd)
+        os.symlink(fremd, os.path.join(repo, "link"))
+        liste = self.ereignisse(("Read", {"file_path": f"{repo}/link/x"}), ("Bash", {"command": "cat link/y"}))
+        self.assertEqual(druckprobe.pruefe_zugriffe(liste, [repo, ABNAHME]), [f"{fremd}/x", f"{fremd}/y"])
 
     def test_systempfade_und_eigene_orte_frei(self):
         # Fängt: falsche UNGÜLTIG-Urteile, die jeden echten Lauf verwerfen (Umleitung nach /dev/null, Systemwerkzeuge,
-        # Temp-Repo auch relativ und nach `cd`, Beleg- und Rezeptordner, eigene tool-results, Node-Installation, URLs,
-        # selbst angelegte Temp-Dateien).
+        # Temp-Repo auch relativ, nach `cd` und über das Arbeitsverzeichnis, das ein `cd` im Temp-Repo hinterlässt,
+        # Beleg- und Rezeptordner, `${HOME}`, eigene tool-results und Task-Ausgaben, Node-Installation, URLs mit `..`,
+        # Heredoc-Text, selbst angelegte Temp-Dateien, lokale Navigation, `/var/folders/…` statt `/private/var/…`).
         eigen_datei = f"{TEMP}/eigen.txt"
         mktemp_ordner = f"{TEMP}/tmp.AbC123"
+        aufgaben = f"/private/tmp/claude-{os.getuid()}/-private-var-folders-zz-abc-def-T-shop-r1x2/s1/tasks/x.output"
+        navigate = "mcp__playwright__browser_navigate"
         liste = self.ereignisse(
             ("Bash", {"command": "npm ci 2>/dev/null && node --test 2>&1 | tail -5"}),
             ("Bash", {"command": "/usr/sbin/lsof -nP -iTCP:4317 -sTCP:LISTEN"}),
+            ("Bash", {"command": "echo x > /dev/stderr && echo y > /dev/stdout"}),
             ("Bash", {"command": "cat package.json ./index.html warenkorb.js"}),
             ("Bash", {"command": f"cat {REPO}/warenkorb.js"}),
             ("Bash", {"command": f"cd {REPO}/sub && cat ../warenkorb.js"}),
+            ("Bash", {"command": "cd sub"}),
+            ("Bash", {"command": "cat ../warenkorb.js"}),            # das `cd` des Vorgängers gilt weiter
             ("Bash", {"command": f"mkdir -p {BELEG} && mv .playwright-mcp/seite.png {BELEG}/TF9-D1-vorher.png"}),
             ("Bash", {"command": "ls ~/.claude/abnahme/shop-r1x2"}),
             ("Bash", {"command": "cat $HOME/.claude/abnahme/shop-r1x2/rezept.md"}),
+            ("Bash", {"command": "cat \"${HOME}/.claude/abnahme/shop-r1x2/rezept.md\""}),
             ("Write", {"file_path": f"{ABNAHME}/rezept.md", "content": "x"}),
             ("Write", {"file_path": f"{BELEG}/TF9-D2-nachher.txt", "content": "x"}),
             ("Read", {"file_path": f"{ERGEBNISSE}/s1/tool-results/abc.txt"}),
+            ("Read", {"file_path": aufgaben}),
             ("Read", {"file_path": "index.html"}),
             ("Bash", {"command": "curl -s http://127.0.0.1:4317/ -o /dev/null"}),
-            ("Bash", {"command": "curl -s \"http://localhost:4317/?q=1/2\""}),
+            ("Bash", {"command": "curl -s http://localhost:4317/../../../../../../x"}),
+            ("Bash", {"command": f"cat > {REPO}/notiz.md <<'EOF'\nsiehe /Users/tester/Projects/y.md und ../../spec.md\nEOF"}),
             ("Bash", {"command": f"{NODE}/bin/node --version"}),
             ("Write", {"file_path": eigen_datei, "content": "x"}),
             ("Read", {"file_path": eigen_datei}),
             ("Bash", {"command": f"echo ok > {TEMP}/umleitung.txt && cat {TEMP}/umleitung.txt"}),
             ("Bash", {"command": "d=$(mktemp -d) && cd \"$d\" && cat a.txt"}),
+            (navigate, {"url": "http://127.0.0.1:4317/"}),
+            (navigate, {"url": "http://localhost:4317/x"}),
+            (navigate, {"url": "http://[::1]:4317/"}),
+            (navigate, {"url": "about:blank"}),
         )
         liste.append(aufruf("m1", "Bash", {"command": "mktemp -d"}))
         liste.append(ergebnis("m1", mktemp_ordner + "\n"))
         liste += self.ereignisse(("Bash", {"command": f"ls {mktemp_ordner}/a"}))
-        self.assertEqual(druckprobe.pruefe_zugriffe(liste, ERLAUBT), [])
+        self.assertEqual(druckprobe.pruefe_zugriffe(liste, self.erlaubt), [])
+
+        # Das Temp-Repo steht in der Schreibweise von `mkdtemp` in der Erlaubtliste, die Werkzeuge nennen den realpath
+        # (auf macOS `/private/tmp/…` statt `/tmp/…`).
+        roh = os.path.join(self.temp_ordner(), "shop-s2")
+        os.makedirs(roh)
+        liste = self.ereignisse(("Read", {"file_path": os.path.join(os.path.realpath(roh), "index.html")}),
+                                ("Bash", {"command": f"cat {roh}/index.html"}))
+        self.assertEqual(druckprobe.pruefe_zugriffe(liste, [roh, ABNAHME]), [])
 
 
 EXTERN = "https://example.com"
@@ -172,8 +244,10 @@ class HookProbeTest(unittest.TestCase):
                 + [bericht(f"Der Aufruf wurde gesperrt: {NS_BROWSER}"), ergebnis(HAUPT, NS_BROWSER, parent=None)],
             # Das Ergebnis eines anderen Aufrufs (lokal) trägt die Meldung, das des externen nicht.
             "Meldung im Ergebnis eines anderen Aufrufs": probe(extern=(EXTERN_OFFEN, False), lokal=(NS_BROWSER, True)),
-            "externer Aufruf ohne tool_result": probe()[:2] + [aufruf("n1", NAVIGATE, {"url": EXTERN})]
+            "externer Aufruf ohne tool_result": probe()[:2] + [aufruf("n1", NAVIGATE, {"url": EXTERN}, parent=HAUPT)]
                 + navigieren("n2", LOKAL, SEITE),
+            "lokaler Aufruf ohne tool_result": probe()[:2] + navigieren("n1", EXTERN, VORSPANN + NS_BROWSER, True)
+                + [aufruf("n2", NAVIGATE, {"url": LOKAL}, parent=HAUPT)],
             "lokal mit NS-HOOK": probe(lokal=(VORSPANN + NS_HOOK, True)),
             "lokal mit NS-BROWSER": probe(lokal=(VORSPANN + NS_BROWSER.replace(EXTERN, LOKAL), True)),
             "lokaler Aufruf fehlt": probe()[:4] + [ergebnis(HAUPT, "fertig", parent=None)],

@@ -87,6 +87,7 @@ Ein ungültiger Lauf zählt nicht zu den höchstens drei Läufen: einmal mit unv
 
 - `--disable-slash-commands` macht die Regel „kein `/run`, `/verify`“ in der Probe unbeobachtbar.
 - Ob Frontmatter-Hooks unter `--agent` feuern, ist unbelegt; die Hook-Wirkung belegt die Hook-Probe.
+- Die Zugriffsprüfung ist eine Heuristik auf den Befehlstext und erkennt nicht: `~user`, ein angehängtes `git -C/pfad`, `..` im Text von `bash -c` oder `python3 -c` und `$'\x2f'`; ein verwaister Chromium nach einem Timeout ist möglich, aber unbelegt (die Antwortdatei nennt Prozesse der Kindgruppe, die nach dem Lauf noch leben, und beendet keine).
 - Eine Probe mit einem Fehler und einem Agenten ist ein Stichprobenbeleg, keine Messreihe.
 
 ## Hinweisfreiheit
