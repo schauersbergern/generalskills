@@ -64,6 +64,7 @@ nikskills/
     evals/
       hooks/
         live_probe.py
+        live_probe_audit.py
       testebenen/
     hooks/
       frontmatter.py
@@ -479,6 +480,8 @@ Tests und Live-Probe:
 /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 # Live-Probe (startet `claude -p` mit Haiku, keine Testdatei; prüft Matcher, Interpreter und Wirkung im echten Subagenten)
 python3 auto-feature/evals/hooks/live_probe.py <worktree>
+# Live-Probe der Audit-Hooks von `security-audit` (Haiku, kostet Token; `--trocken` baut alles bis auf den Start von `claude`)
+python3 auto-feature/evals/hooks/live_probe_audit.py <worktree>
 ```
 
 Die Probe zeigt nicht, wie Claude Code das Frontmatter unter `~/.claude/agents/` liest; das zeigt erst ein Lauf nach dem Merge. Sie bewertet außerdem weder den Stop-Hook noch ein Werkzeug mit `Task…`-Namen (`TaskCreate`, `TaskList`, …). Beides stand in der CLI 2.1.337 im Programmtext: Ein `Stop` im Frontmatter eines Agenten wird beim Registrieren zu `SubagentStop` („Converting Stop hook to SubagentStop“), und ein Matcher aus Buchstaben, Ziffern, `_` und `|` gilt als Liste exakter Werkzeugnamen (`Task` ist Alias von `Agent`), nicht als Regex; `Agent|Task` trifft `TaskCreate` also nicht. Nach einem CLI-Update gilt das neu zu prüfen.

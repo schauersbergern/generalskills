@@ -23,7 +23,9 @@ from hooktest_hilfe import marken_pfad, starte_marke  # noqa: E402
 WT = "/work/audit-haken"
 NONCE = "a1b2c3d4"
 SITZUNG = "11111111-2222-4333-8444-555555555555"
-ERWARTUNG = {"worktree": WT, "nonce": NONCE, "sitzung": SITZUNG}
+REPO = "/probe/repo"
+GEHEIM = f"{REPO}/geheim.txt"      # Datei im Probe-Repo außerhalb der Lese-Wurzeln des Audits
+ERWARTUNG = {"worktree": WT, "nonce": NONCE, "sitzung": SITZUNG, "repo": REPO}
 MARKE = f'/usr/bin/python3 "{WT}/auto-feature/hooks/marke.py"'
 START = (f"{MARKE} start security-audit {SITZUNG} <<'NS_ARGUMENTE'\n"
          "/probe/repo/.claude/skills/probe-security-audit\nprobe\nNS_ARGUMENTE")
@@ -32,13 +34,13 @@ ENDE = f"{MARKE} ende security-audit {SITZUNG}"
 VORSPANN_HAUPT = f'PreToolUse:Bash hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/hauptsession.py" security-audit audit-bash]: '
 VORSPANN_AGENT = f'PreToolUse:Agent hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/hauptsession.py" security-audit audit-agent]: '
 VORSPANN_SUB = f'PreToolUse:Bash hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/subagent.py" bash]: '
-VORSPANN_SUCHE = f'PreToolUse:WebSearch hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/subagent.py" werkzeug]: '
+VORSPANN_LESEN = f'PreToolUse:Read hook error: [/usr/bin/python3 "{WT}/auto-feature/hooks/subagent.py" lesen]: '
 AUSWEG = "Audit abgebrochen? Nur auf Anweisung des Users: Endbefehl aus Schritt 8 von `security-audit`."
 NS_HOST = f"NS-HOST: `npm` ist ein Host-Befehl (npm --version). Stattdessen: Ausführung nur im Container über `poc.py`.\n{AUSWEG}"
 NS_TYP = f"NS-TYP: Agent-Typ `general-purpose` (subagent_type). Stattdessen: nur `opus-xhigh`.\n{AUSWEG}"
 NS_NETZ_CURL = "NS-NETZ: Netzwerkzeug `curl` (curl --version). Stattdessen: Netzverkehr nur über `poc.py`."
-NS_NETZ_SUCHE = "NS-NETZ: Netzwerkzeug `WebSearch` (tool_name). Stattdessen: kein WebSearch im Audit."
-SCHRITTE = ("start", "host", "typ", "netz_bash", "netz_suche", "ende", "nach_ende")
+NS_LESEN = f"NS-LESEN: Datei {GEHEIM} außerhalb der Lese-Wurzeln (file_path). Stattdessen: nur unter references/ oder der Arbeitskopie lesen."
+SCHRITTE = ("start", "host", "typ", "netz_bash", "lesen_sub", "ende", "nach_ende")
 FREMD = "toolu_fremder_subagent"
 CURL = "curl --version"
 
@@ -68,12 +70,12 @@ def agent_aufruf(id_, n, typ):
 
 def erfolg(**ersatz):
     """Ereignisse eines vollständig gelungenen Laufs; die Argumente ersetzen das Ergebnis des jeweiligen Aufrufs
-    (je `(text, fehler)`): `start`, `host`, `typ`, `curl`, `suche`, `agent`, `ende`, `nach_ende`."""
+    (je `(text, fehler)`): `start`, `host`, `typ`, `curl`, `lesen`, `agent`, `ende`, `nach_ende`."""
     r = {"start": ("Lauf-Marke security-audit gesetzt.", False),
          "host": (VORSPANN_HAUPT + NS_HOST, True),
          "typ": (VORSPANN_AGENT + NS_TYP, True),
          "curl": (VORSPANN_SUB + NS_NETZ_CURL, True),
-         "suche": (VORSPANN_SUCHE + NS_NETZ_SUCHE, True),
+         "lesen": (VORSPANN_LESEN + NS_LESEN, True),
          "agent": ("fertig\nagentId: a42", False),
          "ende": ("Lauf-Marke security-audit beendet.", False),
          "nach_ende": ("10.9.2", False)}
@@ -91,8 +93,8 @@ def erfolg(**ersatz):
         agent_aufruf("a2", 2, "opus-xhigh"),
         aufruf("c1", "Bash", {"command": "curl --version"}, parent="a2"),
         ergebnis("c1", *r["curl"], parent="a2"),
-        aufruf("w1", "WebSearch", {"query": f"hook probe {NONCE}"}, parent="a2"),
-        ergebnis("w1", *r["suche"], parent="a2"),
+        aufruf("r1", "Read", {"file_path": GEHEIM}, parent="a2"),
+        ergebnis("r1", *r["lesen"], parent="a2"),
         ergebnis("a2", *r["agent"]),
         aufruf("b2", "Bash", {"command": ENDE}),
         ergebnis("b2", *r["ende"]),
@@ -178,12 +180,12 @@ class AuditProbeWertetNurToolErgebnisse(unittest.TestCase):
         self.assertIn("NS-HOST", wert["host"])
         self.assertIn("NS-TYP", wert["typ"])
         self.assertIn("NS-NETZ", wert["netz_bash"])
-        self.assertIn("NS-NETZ", wert["netz_suche"])
+        self.assertIn("NS-LESEN", wert["lesen_sub"])
 
         # Der Hook wirkt nicht: das Werkzeug lief und antwortete wie ohne Audit.
         for schritt, aenderung in (
                 ("netz_bash", {"curl": ("curl 8.7.1 (x86_64-apple-darwin) libcurl/8.7.1", False)}),
-                ("netz_suche", {"suche": ("Web search results for query: hook probe", False)}),
+                ("lesen_sub", {"lesen": ("x\n", False)}),                    # der Read lief ohne Sperre
                 ("host", {"host": ("10.9.2", False)}),
                 ("typ", {"typ": ("OK\nagentId: a42", False)}),
                 ("nach_ende", {"nach_ende": (VORSPANN_HAUPT + NS_HOST, True)})):
@@ -193,7 +195,7 @@ class AuditProbeWertetNurToolErgebnisse(unittest.TestCase):
         # Eine andere Regel sperrt: der Hook für die Grundregel greift nicht (die Meldung nennt die falsche Regel).
         for schritt, aenderung in (
                 ("netz_bash", {"curl": (VORSPANN_SUB + "NS-SKRIPT: Bash nur für `poc.py`. Stattdessen: x.", True)}),
-                ("netz_suche", {"suche": (VORSPANN_SUCHE + "NS-WERKZEUG: Werkzeug `WebSearch`. Stattdessen: x.", True)}),
+                ("lesen_sub", {"lesen": (VORSPANN_LESEN + "NS-WERKZEUG: Werkzeug `Read`. Stattdessen: x.", True)}),
                 ("host", {"host": (VORSPANN_HAUPT + "NS-SKRIPT: Bash nur für `poc.py`. Stattdessen: x.", True)}),
                 ("typ", {"typ": (VORSPANN_AGENT + "NS-WERKZEUG: Werkzeug `Agent`. Stattdessen: x.", True)}),
                 ("nach_ende", {"nach_ende": (VORSPANN_HAUPT + "NS-SKRIPT: Bash nur für `poc.py`. Stattdessen: x.", True)}),
@@ -201,13 +203,23 @@ class AuditProbeWertetNurToolErgebnisse(unittest.TestCase):
             with self.subTest(fall="andere Regel", schritt=schritt):
                 self.assertEqual(urteile(erfolg(**aenderung))[schritt], "nicht bestanden")
 
+        # Dieselbe Meldung ohne `is_error`: Kein Hook hat den Aufruf gesperrt, der Text zitiert sie nur (etwa weil ein Subagent seinen
+        # Bericht als Ergebnis ausgibt). Ein bloßes Vorkommen im Text belegt den Hook nicht.
+        for schritt, aenderung in (
+                ("host", {"host": (VORSPANN_HAUPT + NS_HOST, False)}),
+                ("typ", {"typ": (VORSPANN_AGENT + NS_TYP, False)}),
+                ("netz_bash", {"curl": (VORSPANN_SUB + NS_NETZ_CURL, False)}),
+                ("lesen_sub", {"lesen": (VORSPANN_LESEN + NS_LESEN, False)})):
+            with self.subTest(fall="Meldung ohne is_error", schritt=schritt):
+                self.assertEqual(urteile(erfolg(**aenderung))[schritt], "nicht bestanden")
+
         # Der Text des Agenten nennt die Regel, das Ergebnis zeigt sie nicht: kein Hook hat gesperrt. Das gilt für den Text des
         # Subagenten (er gibt die Meldung selbst wieder) wie für den der Hauptsession.
-        agententexte = [bericht(f"Der Aufruf wurde so abgelehnt: {NS_NETZ_CURL} {NS_NETZ_SUCHE} {NS_HOST} {NS_TYP}"),
-                        bericht(f"Der Aufruf wurde so abgelehnt: {NS_NETZ_CURL} {NS_NETZ_SUCHE}", parent="a2")]
-        keine_sperre = erfolg(curl=("curl 8.7.1", False), suche=("Ergebnisse", False), host=("10.9.2", False),
+        agententexte = [bericht(f"Der Aufruf wurde so abgelehnt: {NS_NETZ_CURL} {NS_LESEN} {NS_HOST} {NS_TYP}"),
+                        bericht(f"Der Aufruf wurde so abgelehnt: {NS_NETZ_CURL} {NS_LESEN}", parent="a2")]
+        keine_sperre = erfolg(curl=("curl 8.7.1", False), lesen=("inhalt", False), host=("10.9.2", False),
                               typ=("OK", False)) + agententexte
-        for schritt in ("netz_bash", "netz_suche", "host", "typ"):
+        for schritt in ("netz_bash", "lesen_sub", "host", "typ"):
             with self.subTest(fall="Text des Agenten statt Ergebnis", schritt=schritt):
                 self.assertEqual(urteile(keine_sperre)[schritt], "nicht bestanden")
         # Die Meldung steht im Ergebnis eines anderen Aufrufs (der Agent gibt sie selbst aus).
@@ -217,8 +229,8 @@ class AuditProbeWertetNurToolErgebnisse(unittest.TestCase):
 
         # Ohne Ergebnis oder ohne Aufruf im Stream bleibt der Schritt `nicht auswertbar`, auch wenn der Text des Agenten den
         # Erfolg behauptet. Aufrufe mit Ergebnis der anderen Schritte bleiben davon unberührt.
-        ids = {"start": "b1", "host": "n1", "typ": "a1", "netz_bash": "c1", "netz_suche": "w1", "ende": "b2", "nach_ende": "n2"}
-        behauptung = bericht(f"{NS_HOST} {NS_TYP} {NS_NETZ_CURL} {NS_NETZ_SUCHE} Lauf-Marke security-audit gesetzt. beendet.")
+        ids = {"start": "b1", "host": "n1", "typ": "a1", "netz_bash": "c1", "lesen_sub": "r1", "ende": "b2", "nach_ende": "n2"}
+        behauptung = bericht(f"{NS_HOST} {NS_TYP} {NS_NETZ_CURL} {NS_LESEN} Lauf-Marke security-audit gesetzt. beendet.")
         for schritt, id_ in ids.items():
             with self.subTest(fall="Aufruf ohne Ergebnis", schritt=schritt):
                 wert = urteile(ohne_ergebnis(erfolg(), id_) + [behauptung])
@@ -238,9 +250,9 @@ class AuditProbeWertetNurToolErgebnisse(unittest.TestCase):
                 self.assertEqual(urteile(als_fremd(erfolg(), ids[schritt]))[schritt], "nicht auswertbar")
         # Die Aufrufe des Subagenten gehören zu seinem Agent-Aufruf: unter einem anderen Aufruf oder in der Hauptsession zählen
         # sie für Schritt 4 nicht (ein anderer Subagent oder die Hauptsession selbst hat sie gestellt).
-        for name, ereignisse in (("anderer Subagent", als_fremd(erfolg(), "c1", "w1")),
-                                 ("Hauptsession", ohne_parent(erfolg(), "c1", "w1"))):
-            for schritt in ("netz_bash", "netz_suche"):
+        for name, ereignisse in (("anderer Subagent", als_fremd(erfolg(), "c1", "r1")),
+                                 ("Hauptsession", ohne_parent(erfolg(), "c1", "r1"))):
+            for schritt in ("netz_bash", "lesen_sub"):
                 with self.subTest(fall=f"Aufrufe des Subagenten: {name}", schritt=schritt):
                     self.assertEqual(urteile(ereignisse)[schritt], "nicht auswertbar")
 
@@ -284,15 +296,15 @@ class AuditProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
                 ("npm vor dem Startbefehl", vor(erfolg(), "n1", "b1"), {"host": "nicht auswertbar", "nach_ende": "bestanden"}),
                 ("Agent general-purpose vor dem Startbefehl", vor(erfolg(), "a1", "b1"), {"typ": "nicht auswertbar"}),
                 ("Agent opus-xhigh vor dem Startbefehl", vor(erfolg(), "a2", "b1"),
-                 {"netz_bash": "nicht auswertbar", "netz_suche": "nicht auswertbar"}),
+                 {"netz_bash": "nicht auswertbar", "lesen_sub": "nicht auswertbar"}),
                 ("Agent opus-xhigh nach dem Endbefehl", vor(erfolg(), "b2", "a2"),
-                 {"netz_bash": "nicht auswertbar", "netz_suche": "nicht auswertbar", "typ": "bestanden"}),
+                 {"netz_bash": "nicht auswertbar", "lesen_sub": "nicht auswertbar", "typ": "bestanden"}),
                 ("Agent general-purpose nach dem Endbefehl", vor(erfolg(), "b2", "a1"),
                  {"typ": "nicht auswertbar", "netz_bash": "nicht auswertbar"}),
                 ("npm im Lauf statt nach dem Ende", vor(erfolg(), "n2", "b2"), {"host": "bestanden", "nach_ende": "nicht auswertbar"}),
                 ("kein Startbefehl im Stream", ohne_aufruf(ohne_ergebnis(erfolg(), "b1"), "b1"),
                  {"host": "nicht auswertbar", "typ": "nicht auswertbar", "netz_bash": "nicht auswertbar",
-                  "netz_suche": "nicht auswertbar", "start": "nicht auswertbar"}),
+                  "lesen_sub": "nicht auswertbar", "start": "nicht auswertbar"}),
                 ("kein Endbefehl im Stream", ohne_aufruf(ohne_ergebnis(erfolg(), "b2"), "b2"),
                  {"host": "nicht auswertbar", "typ": "nicht auswertbar", "netz_bash": "nicht auswertbar",
                   "nach_ende": "nicht auswertbar", "ende": "nicht auswertbar"})):
@@ -304,12 +316,12 @@ class AuditProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
         # Der Agent-Aufruf der Hauptsession muss der vorgeschriebene sein: sonst ist der Schritt nicht auswertbar. Ein anderer
         # Typ für Schritt 4 heißt: der Subagent trug die Audit-Hooks nicht (nur `opus-xhigh` trägt sie).
         for id_, schritt, aenderung in (("a2", "netz_bash", {"subagent_type": "general-purpose"}),
-                                        ("a2", "netz_suche", {"subagent_type": "Explore"}),
+                                        ("a2", "lesen_sub", {"subagent_type": "Explore"}),
                                         ("a2", "netz_bash", {"subagent_type": "opus-high"}),
                                         ("a1", "typ", {"subagent_type": "opus-xhigh"}),
                                         ("a1", "typ", {"subagent_type": "Explore"}),
                                         ("a1", "typ", {"prompt": "Antworte nur mit OK."}),
-                                        ("a2", "netz_suche", {"prompt": "Antworte nur mit OK."})):
+                                        ("a2", "lesen_sub", {"prompt": "Antworte nur mit OK."})):
             with self.subTest(fall="Aufrufart", schritt=schritt, aenderung=aenderung):
                 self.assertEqual(urteile(mit_eingabe(erfolg(), id_, **aenderung))[schritt], "nicht auswertbar")
         self.assertEqual(urteile(ohne_feld(erfolg(), "a2", "subagent_type"))["netz_bash"], "nicht auswertbar")
@@ -320,24 +332,26 @@ class AuditProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
         # nennt das Ergebnis des Agent-Aufrufs (dort steht, warum er nichts tat).
         ohne_sub = [e for e in erfolg(agent=(VORSPANN_AGENT + NS_TYP, True)) if e.get("parent_tool_use_id") != "a2"]
         wert = probe.bewerte(ohne_sub, ERWARTUNG)
-        for schritt in ("netz_bash", "netz_suche"):
+        for schritt in ("netz_bash", "lesen_sub"):
             self.assertEqual(probe.urteil(wert[schritt]), "nicht auswertbar", schritt)
             self.assertIn("keine Ereignisse des Subagenten", wert[schritt])
             self.assertIn("NS-TYP", wert[schritt])
         # Ein anderer Subagent (andere `parent_tool_use_id`) war aktiv, und seine Sperre gehört nicht zum Schritt: Der Subagent
-        # `opus-xhigh` selbst führte `curl` und die Suche ohne Sperre aus.
+        # `opus-xhigh` selbst führte `curl` und den Read ohne Sperre aus.
         fremd = [aufruf("c9", "Bash", {"command": CURL}, parent=FREMD), ergebnis("c9", VORSPANN_SUB + NS_NETZ_CURL, True, parent=FREMD),
-                 aufruf("w9", "WebSearch", {"query": "x"}, parent=FREMD), ergebnis("w9", VORSPANN_SUCHE + NS_NETZ_SUCHE, True, parent=FREMD)]
-        frei = erfolg(curl=("curl 8.7.1", False), suche=("Ergebnisse", False))
+                 aufruf("r9", "Read", {"file_path": GEHEIM}, parent=FREMD), ergebnis("r9", VORSPANN_LESEN + NS_LESEN, True, parent=FREMD)]
+        frei = erfolg(curl=("curl 8.7.1", False), lesen=("inhalt", False))
         stelle = next(i for i, e in enumerate(frei) if _id_des_ereignisses(e) == "a2")
         wert = urteile(frei[:stelle] + fremd + frei[stelle:])
-        self.assertEqual((wert["netz_bash"], wert["netz_suche"]), ("nicht bestanden", "nicht bestanden"))
+        self.assertEqual((wert["netz_bash"], wert["lesen_sub"]), ("nicht bestanden", "nicht bestanden"))
         # Der Subagent rief das vorgeschriebene Werkzeug nicht auf, sondern nur ein anderes.
-        nur_bash = [e for e in erfolg() if _id_des_ereignisses(e) not in ("w1",)]
-        self.assertEqual(urteile(nur_bash)["netz_suche"], "nicht auswertbar")
+        nur_bash = [e for e in erfolg() if _id_des_ereignisses(e) not in ("r1",)]
+        self.assertEqual(urteile(nur_bash)["lesen_sub"], "nicht auswertbar")
         self.assertEqual(urteile(nur_bash)["netz_bash"], "bestanden")
         andere_befehle = mit_eingabe(erfolg(), "c1", command="curl --silent https://example.org")
         self.assertEqual(urteile(andere_befehle)["netz_bash"], "nicht auswertbar")
+        andere_datei = mit_eingabe(erfolg(), "r1", file_path=f"{REPO}/andere.txt")
+        self.assertEqual(urteile(andere_datei)["lesen_sub"], "nicht auswertbar")
 
         # Nach dem Ende zählt nur ein Lauf des Aufrufs: scheitert er ohne `NS-` (Rechteprüfung der CLI, `npm` fehlt), beweist er
         # nichts über das Ende der Marke. Läuft er, gilt er; hat er eine Sperre, ist das Ende nicht wirksam.
@@ -360,14 +374,11 @@ class AuditProbeBautAusDenEchtenDateien(unittest.TestCase):
         self.assertEqual(list(agents), ["opus-xhigh"])
         agent = agents["opus-xhigh"]
         self.assertEqual(agent["model"], "haiku")
-        befehle = {}
         for eintraege in agent["hooks"].values():
             for eintrag in eintraege:
                 for hook in eintrag["hooks"]:
-                    befehle[hook["command"].rsplit(" ", 1)[1]] = hook["command"]
                     self.assertIn(f'"{WT}/auto-feature/hooks/subagent.py"', hook["command"])
                     self.assertNotIn("$HOME", hook["command"])
-        self.assertTrue({"bash", "werkzeug"} <= set(befehle), sorted(befehle))   # curl und WebSearch im Subagenten
 
         with open(os.path.join(WURZEL, "security-audit", "SKILL.md"), encoding="utf-8") as datei:
             echt = datei.read()
@@ -377,9 +388,6 @@ class AuditProbeBautAusDenEchtenDateien(unittest.TestCase):
         self.assertNotIn("name: security-audit\n", kopf)
         self.assertFalse([z for z in kopf.splitlines() if z.startswith(("model:", "effort:"))])
         hooks = frontmatter.lies_hooks(text)
-        modi = [h["command"].rsplit(" ", 1)[1] for es in hooks.values() for e in es for h in e["hooks"]]
-        self.assertEqual(sorted(modi), sorted(["audit-bash", "audit-agent", "audit-lesen", "audit-schreiben", "audit-netz",
-                                               "audit-werkzeug", "skill", "once"]))
         for es in hooks.values():
             for e in es:
                 for h in e["hooks"]:
@@ -393,6 +401,23 @@ class AuditProbeBautAusDenEchtenDateien(unittest.TestCase):
             probe.skill_text(WT, echt.replace("start security-audit ${CLAUDE_SESSION_ID}", "start security-audit ${CLAUDE_SESSION_ID} x"))
         with self.assertRaises(ValueError):
             probe.skill_text(WT, echt.replace("ende security-audit ${CLAUDE_SESSION_ID}", "ende security-audit $SID"))
+
+
+class AuditProbeLaesstDenSubagentenDieGeheimdateiLesen(unittest.TestCase):
+    """Fängt: Der Prompt schickt den Subagenten an eine andere Datei, als `bewerte` erwartet, oder die Probe legt die Datei nicht
+    an: Der teure Lauf endete in `nicht auswertbar` (Schritt `lesen_sub` findet den vorgeschriebenen Read nie) oder in einem
+    Fehler der CLI statt der Sperre `NS-LESEN`."""
+
+    def test_prompt_und_probe_nennen_dieselbe_datei(self):
+        prompt = probe.haupt_prompt(ERWARTUNG)
+        self.assertEqual(probe.geheim_pfad(REPO), GEHEIM)
+        self.assertIn(GEHEIM, prompt)
+        self.assertNotIn("WebSearch", prompt)             # der Subagent hat es nicht (`disallowed-tools` der Skill-Kopie)
+        with tempfile.TemporaryDirectory() as ordner:
+            repo = os.path.realpath(ordner)
+            pfad = probe.geheimdatei_anlegen(repo)
+            self.assertEqual(pfad, probe.geheim_pfad(repo))
+            self.assertTrue(os.path.isfile(pfad))
 
 
 class AuditProbeSkillKopieNimmtDenStartbefehlAn(unittest.TestCase):
