@@ -100,8 +100,9 @@ class CodePerBash(CodeTestBasis):
                   ("sed -i '' 's/a/b/' h.swift", "h.swift"), ("sed -Ei 's/a/b/' i.php", "i.php"),
                   ('echo > "$X/j.ts"', "$X/j.ts"),      # unbestimmt, der Wortlaut endet auf eine Code-Endung
                   ("echo x > $(pwd)/k.ts", "$(…)/k.ts"),      # die Meldung zeigt die Substitution, nicht ihre interne Marke
-                  # Ein quotiertes oder escaptes Operatorzeichen ist ein Wort und verschluckt die echte Umleitung dahinter nicht:
-                  ("echo '<' > m.ts", "m.ts"), ("echo \\< > n.ts", "n.ts"))
+                  # Ein escaptes Operatorzeichen ist ein Wort und verschluckt die echte Umleitung dahinter nicht (das quotierte
+                  # `'<'` und `'>'` deckt `test_audit_hauptsession`, `test_positivliste`, an derselben Zerlegung):
+                  ("echo \\< > n.ts", "n.ts"))
         for befehl, ziel in faelle:
             with self.subTest(befehl=befehl):
                 self.assertCodeGesperrt(self.bash(befehl), ziel, "(command)")
@@ -141,9 +142,7 @@ class CodePerBash(CodeTestBasis):
                   # Ein unbestimmtes Verzeichnis (`cd "$X"`) macht ein Ziel ohne Code-Endung nicht zum Fehler; Klammerlisten ohne Code:
                   'cd "$UNGESETZT" && echo x > notes.md', "echo | tee notes.{md,txt}", "sed -i -e s/a/b.ts/ notes.md",
                   # Das Skript zählt nicht als Datei (GNU: erstes Argument, BSD: nach dem leeren Suffix von `-i ''`):
-                  "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md",
-                  # Quotierte Operatorzeichen sind Wörter, keine Pipe oder Umleitung (`'>'` nähme sonst `a.ts` als Schreibziel):
-                  "echo '>' a.ts")
+                  "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md")
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl))

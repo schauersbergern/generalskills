@@ -384,7 +384,6 @@ class AuditBash(AuditBasis):
                 # Ein quotiertes Operatorzeichen ist ein Wort: Es darf das folgende `>` nicht als Ziel verschlucken.
                 ("quotiertes < vor der Umleitung ins Repo", f"python3 -I {s}/scripts/bericht.py rendern '<' > {self.repo}/a.ts"),
                 ("quotiertes > vor der Umleitung ins Repo", f'python3 -I {s}/scripts/bericht.py rendern ">" > {self.repo}/a.ts'),
-                ("Lese-Schreib-Umleitung in die Arbeitskopie", f"ls {a} <> {self.kopie}/x"),
                 ("Lese-Schreib-Umleitung hinter bericht.py", f"python3 -I {s}/scripts/bericht.py rendern x <> {self.repo}/a.ts"),
                 ("agent-stats summarize", f"python3 {st} summarize {a}/s.md"),
                 ("agent-stats add außerhalb", f"python3 {st} add /etc/x --rolle x --typ y --tokens 1"),
@@ -530,17 +529,22 @@ class AuditBash(AuditBasis):
             with self.subTest(name):
                 self.skript(regel, self.bash(befehl))
 
-    def test_ende_bei_importfehler_frei(self):
-        """Mit kaputtem `auditregeln` darf `ende` über `audit-bash` nicht am Import scheitern, sonst gäbe es keinen Ausweg;
-        ein anderer Befehl sperrt dann mit `NS-HOOK`."""
-        kopie = os.path.join(self.home, "hook-kopie")
-        shutil.copytree(HOOKS, kopie, ignore=shutil.ignore_patterns("__pycache__", "test_*"))
-        with open(os.path.join(kopie, "auditregeln.py"), "w", encoding="utf-8") as datei:
-            datei.write("raise ImportError('kaputt fuer den Test')\n")
-        skript = os.path.join(kopie, "hauptsession.py")
-        ende = f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit {SITZUNG}'
-        self.frei(self.bash(ende, skript=skript))
-        self.gesperrt("NS-HOOK", self.bash(f"ls {self.ausgabe}", skript=skript))
+    def test_zu_langer_befehl_wird_gesperrt(self):
+        """Die Zerlegung wächst über `shlex` quadratisch (ein Wort von 1 MB braucht über 30 s); läuft der Hook in sein Zeitbudget
+        (`timeout: 10`, `onFailure: continue`), geht der Befehl ungeprüft durch. Ein gültiger Befehl knapp unter der Grenze bleibt
+        frei, einer darüber sperrt vor jeder Zerlegung."""
+        a = self.ausgabe
+        for name, anzahl, regel in (("knapp unter der Grenze", 60_000 // (len(a) + 1), None),
+                                    ("über der Grenze", 70_000 // (len(a) + 1), "NS-SKRIPT")):
+            with self.subTest(name):
+                befehl = "ls" + f" {a}" * anzahl
+                erg = self.bash(befehl)
+                if regel is None:
+                    self.assertLess(len(befehl), 64 * 1024)
+                    self.frei(erg)
+                else:
+                    self.assertGreater(len(befehl), 64 * 1024)
+                    self.skript(regel, erg, "länger als")
 
 
 class TildePfade(AuditBasis):

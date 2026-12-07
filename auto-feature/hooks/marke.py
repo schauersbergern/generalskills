@@ -244,9 +244,17 @@ def _startdaten(skill: str, argumente: str, cwd: str):
 
 def starte(skill: str, sitzung: str, argumente: str, cwd: str) -> str:
     """Startbefehl: schreibt die Marke neu (`quelle` `start`, `ende` `null`) und beendet die Marken aller anderen
-    Workflow-Skills der Sitzung, auch die schwachen. Liefert den Ausgabetext."""
+    Workflow-Skills der Sitzung, auch die schwachen. Liefert den Ausgabetext. Ein abgelehnter Start (`Abgelehnt`, nur
+    `security-audit`) beendet dessen vorhandene Marke und schreibt keine neue."""
     _pruefe(skill, sitzung)
-    daten, warnung = _startdaten(skill, argumente, cwd)
+    try:
+        daten, warnung = _startdaten(skill, argumente, cwd)
+    except Abgelehnt:
+        # Der Skilltext sagt „kein Start, keine Marke, kein Endbefehl“. Der `once`-Hook hat aber auf demselben Aufruf schon eine
+        # schwache Marke angelegt (oder ein früherer Audit ließ eine laufende liegen): sie sperrte die Session bis zu 48 h.
+        with contextlib.suppress(OSError):
+            _beende_datei(skill, sitzung)
+        raise
     _schreibe(skill, sitzung, _neue_marke(skill, sitzung, "start", daten))
     for anderer in WORKFLOW_SKILLS:
         if anderer != skill:

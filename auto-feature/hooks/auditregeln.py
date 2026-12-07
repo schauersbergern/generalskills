@@ -38,6 +38,10 @@ MODELL_APIS = ("api.openai.com", "api.anthropic.com")
 # Zeichenregel von `netzregel.ist_poc_aufruf` für einen einfachen Befehl: außerhalb von `'…'` kein Operator, keine Substitution.
 _UNSICHER = frozenset(";&|<>$`(){}#\\\"!*")
 _BASH_ERSATZ = "Bash nur für die Skripte des Skills, `agent-stats.py add` und `ls`"
+# Obergrenze der Befehlslänge: Die Zerlegung wächst über `shlex` quadratisch (1 MB in einem Wort: über 30 s), und ein Hook, der in
+# sein Zeitbudget läuft (`timeout: 10`, `onFailure: continue`), lässt den Aufruf ungeprüft durch. Kein vorgeschriebener Befehl
+# kommt auch nur in die Nähe (`poc.py anfrage` bekommt Request-Dateien statt langer Argumente).
+MAX_BEFEHL = 64 * 1024
 # Pfadteil `.env…` (außer `.env.example`) am Anfang, nach `/` oder in einer Klammer-Alternative (`{a,.env}`, `[…]`).
 _ENV_MUSTER = re.compile(r"(?:^|[/{,\[(|])\.env(?!\.example(?:$|[/,}\])|]))")
 
@@ -173,7 +177,10 @@ def pruefe_werkzeug(tool_name, tool_input: dict, rolle: str):
             frei = (tool_input or {}).get("skill") in marke.WORKFLOW_SKILLS
     if frei:
         return None
-    erlaubt = "Bash, Read, Grep, Glob, Write und die Aufgabenliste" if rolle == "haupt" else "Read, Grep, Glob, Bash und Write"
+    # Aus den Konstanten statt von Hand: Eine Liste, der `Agent` oder `SubagentHandback` fehlt, hielte die Session von ihrem Auftrag ab.
+    erlaubt = ", ".join(sorted(WERKZEUGE_HAUPT if rolle == "haupt" else WERKZEUGE_SUB))
+    if rolle == "haupt":
+        erlaubt += " (Skill nur mit den Workflow-Skills, Agent nur `opus-xhigh`) und die Aufgabenliste der App"
     return "NS-WERKZEUG", f"Werkzeug {tool_name!r} (tool_name). Stattdessen: im Audit nur {erlaubt}."
 
 
@@ -387,6 +394,8 @@ def pruefe_audit_bash(befehl, cwd, daten: dict, eingabe: dict):
         return _skript("Monitor startet Shells (tool_name)")
     if not isinstance(befehl, str) or not befehl.strip():
         return _skript("Befehl fehlt")
+    if len(befehl) > MAX_BEFEHL:
+        return _skript(f"Befehl länger als {MAX_BEFEHL} Zeichen: die Prüfung liefe in das Zeitbudget des Hooks")
     try:
         befehle = shellzerlegung.zerlege(befehl, cwd if cwd is not None else os.getcwd(), dict(os.environ))
         zuweisungen = shellzerlegung.reine_zuweisungen(befehl)

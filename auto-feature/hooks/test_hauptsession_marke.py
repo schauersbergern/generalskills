@@ -538,6 +538,28 @@ class AuditMarke(MarkeTestBasis):
                 self.assertNotEqual(err, "")
                 self.assertEqual(self.marke_roh(), vorher)
 
+    def test_abgelehnter_start_laesst_keine_marke_zurueck(self):
+        """Der `once`-Hook legt auf demselben Aufruf wie der Startbefehl eine schwache Marke an. Lehnt der Start ab (Exit 2), sagt
+        der Skilltext „keine Marke, also kein Endbefehl“; bliebe die schwache (oder eine laufende des vorigen Audits) liegen,
+        sperrte `NS-MARKE` jeden Bash-, Lese- und Schreibaufruf der Session bis zu 48 h, und der genannte Startbefehl scheiterte
+        wieder."""
+        daten = {"skill_ordner": self.skill, "dynamisch": False, "ausgabe": None, "arbeitskopie": None}
+
+        def sperrt(sitzung):                # `npm --version`: NS-MARKE bei schwacher, NS-HOST bei laufender Marke, sonst frei
+            return self.haupt("security-audit", "audit-bash", sitzung, tool_input={"command": "npm --version"})[0] == 2
+
+        for name, quelle, marke_daten in (("schwache Marke vom once-Hook", "once", None),
+                                          ("laufende Marke des vorigen Audits", "start", daten)):
+            with self.subTest(name):
+                sitzung = "abgelehnt-" + quelle
+                marke_setzen(self.home, sitzung, "security-audit", quelle=quelle, daten=marke_daten)
+                self.assertTrue(sperrt(sitzung))
+                code, _out, err = starte_marke("start", "security-audit", sitzung, home=self.home,
+                                               stdin="${CLAUDE_SKILL_DIR}\nsrc/\n", cwd=self.arbeit)
+                self.assertEqual(code, 2)
+                self.assertNotEqual(err, "")
+                self.assertFalse(sperrt(sitzung))
+
 
 if __name__ == "__main__":
     unittest.main()
