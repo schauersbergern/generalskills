@@ -103,9 +103,11 @@ def binaer_dateien(laeufer: GitLaeufer, repo: str, basis: str) -> list:
 Pruefung = collections.namedtuple("Pruefung", "abweichungen hinweise")
 
 _ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis (?:[0-9]+(?:\.[0-9])?|–)(?![0-9])")
-_DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
 _UEBERSCHRIFT = re.compile(r"^## ", re.M)
 _TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
+_ZEILE_ID = re.compile(r"^[ \t]*[-*] (?:\[[ xX]\] )?(TF\d+[a-z]?)-D\d+\b", re.M)
+_ART = re.compile(r"\[(Test|Code|Durchklick|Ops|Abnahme)\]")
+_BACKTICKS = re.compile(r"`[^`]*`")
 
 
 def _abw(was: str, ort: str, ersatz: str) -> str:
@@ -136,9 +138,9 @@ def _basis_vorhanden(laeufer: GitLaeufer, repo: str, basis: str) -> bool:
     return lauf.returncode == 0
 
 
-def _dod_abschnitt(body: str) -> Optional[str]:
-    """Der Text unter `## DoD` bis zur nächsten `## `-Überschrift; None ohne den Abschnitt."""
-    kopf = _DOD_KOPF.search(body)
+def _abschnitt(body: str, name: str) -> Optional[str]:
+    """Der Text unter `## <name>` bis zur nächsten `## `-Überschrift (ohne Nächste: bis zum Body-Ende); None ohne den Abschnitt."""
+    kopf = re.search(r"^##[ \t]+" + re.escape(name) + r"[ \t]*$", body, re.M)
     if kopf is None:
         return None
     rest = body[kopf.end():]
@@ -146,17 +148,29 @@ def _dod_abschnitt(body: str) -> Optional[str]:
     return rest[:naechste.start()] if naechste else rest
 
 
+def _dod_abschnitt(body: str) -> Optional[str]:
+    """Der Text unter `## DoD` bis zur nächsten `## `-Überschrift; None ohne den Abschnitt."""
+    return _abschnitt(body, "DoD")
+
+
 def _feature_ids(text: str, tf: str) -> list:
-    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge, ohne gestrichene (Zeile enthält `~~` vor
-    der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4)."""
+    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge als `(id, art)`, ohne gestrichene (Zeile
+    enthält `~~` vor der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4). `art` ist die erste Marke aus
+    `[Test]`, `[Code]`, `[Durchklick]`, `[Ops]`, `[Abnahme]` hinter `**<ID>**` in derselben Zeile außerhalb von Backticks (bis zur
+    nächsten ID-Marke der Zeile), aus der ersten Zeile der ID; ohne Marke `None`."""
     marke = re.compile(r"\*\*(" + re.escape(tf) + r"-D\d+)\*\*")
-    ids = []
+    alle_marken = re.compile(r"\*\*TF\d+[a-z]?-D\d+\*\*")
+    ids: list = []
     for zeile in text.splitlines():
         for treffer in marke.finditer(zeile):
             if "~~" in zeile[:treffer.start()] or "gestrichen" in zeile:
                 continue
-            if treffer.group(1) not in ids:
-                ids.append(treffer.group(1))
+            if any(id_ == treffer.group(1) for id_, _ in ids):
+                continue
+            naechste = alle_marken.search(zeile, treffer.end())
+            rest = zeile[treffer.end():naechste.start() if naechste else len(zeile)]
+            art = _ART.search(_BACKTICKS.sub("", rest))
+            ids.append((treffer.group(1), art.group(1) if art else None))
     return ids
 
 
@@ -172,7 +186,8 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
         abweichungen.append(_abw("Abschnitt `## DoD` fehlt im PR-Body", "Body",
                                  "den Abschnitt `## DoD` mit den Checkboxen aller DoD-Punkte anlegen"))
         return
-    treffer = _TF_ID.search(abschnitt)
+    abnahme = _abschnitt(body, "Abnahme") or ""
+    treffer = _TF_ID.search(abschnitt) or _ZEILE_ID.search(abnahme)    # ein TF nur mit `[Abnahme]`-Punkten hat unter DoD keine ID
     if treffer is None:
         abweichungen.append(_abw("DoD-Abschnitt ohne TF-ID", "Body, Abschnitt `## DoD`",
                                  "die DoD-Punkte als `- [ ] TF<n>-D<m> …` auflisten"))
@@ -198,8 +213,15 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
         else:                                       # ein File ganz ohne Marken (die Spec vergibt die IDs erst): E3
             hinweise.append(f"DoD-IDs für {tf} nicht im Feature-File, nicht geprüft.")
         return
-    for id_ in ids:
-        if not re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):
+    for id_, art in ids:
+        if re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):
+            continue
+        if art == "Abnahme":
+            if not re.search(r"^[ \t]*[-*] (?:\[[ xX]\] )?" + re.escape(id_) + r"\b", abnahme, re.M):
+                abweichungen.append(_abw(f"DoD-Punkt {id_} [Abnahme] fehlt im Abschnitt `## Abnahme` und als Checkbox (TF {tf})",
+                                         "Body",
+                                         f"`- {id_} [Abnahme] …` unter `## Abnahme` eintragen"))
+        else:
             abweichungen.append(_abw(f"DoD-Punkt {id_} fehlt als Checkbox im PR-Body (TF {tf})", "Abschnitt `## DoD`",
                                      f"`- [ ] {id_} …` ergänzen (offene Punkte bleiben offen)"))
 
