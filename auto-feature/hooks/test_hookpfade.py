@@ -33,6 +33,8 @@ PRE_TOOL_USE = {
     "Agent|Task": ("agent", "block"),
     "Edit|Write|MultiEdit|NotebookEdit": ("edit", "continue"),
     "SubagentHandback": ("handback", "continue"),
+    "Read|Grep|Glob": ("lesen", "continue"),       # TF4 Spec § 4.4: Audit-Regeln der Subagenten, ohne aktive Marke wirkungslos
+    "*": ("werkzeug", "continue"),
 }
 
 # Skill-Hooks (Spec § 4.1): Skill -> Matcher -> Modus; `None` = der Skill trägt für diesen Matcher keinen Eintrag.

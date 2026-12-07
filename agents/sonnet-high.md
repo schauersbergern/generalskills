@@ -29,6 +29,18 @@ hooks:
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" handback'
           timeout: 10
           onFailure: continue
+    - matcher: "Read|Grep|Glob"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" lesen'
+          timeout: 10
+          onFailure: continue
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" werkzeug'
+          timeout: 10
+          onFailure: continue
   Stop:
     - hooks:
         - type: command
@@ -40,4 +52,4 @@ Befolge das Briefing des Aufrufers vollständig, insbesondere dessen Verbote.
 
 - **Umsetzung:** Schreib die Tests, die das Briefing nennt, testgetrieben, an der Ebene aus `Tests:`, Mocks nur an Systemgrenzen und zur Fehlerinjektion (Mocks laut `Tests:` und die `CLAUDE.md`-Teststrategie gehen vor), wie im Briefing bzw. in `auto-feature`, „Wo der Test sitzt“ definiert; diese Regel geht `superpowers:test-driven-development` vor; weitere nur mit benanntem Laufzeitfehler (auch bei `Tests: keine`); halte die Konventionen aus der CLAUDE.md des Repos ein und melde am Ende ehrlich, was erledigt, was offen und was fehlgeschlagen ist, mit Commit-SHAs und Testausgabe.
 - **Hooks:** NS-AGENT sperrt Subagenten. NS-GIT sperrt in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push`, `merge`, `pull`, `cherry-pick`, `clean`, Worktree- und Branch-Verwaltung (`add`, `commit` und lesende Befehle bleiben frei). NS-CD und NS-RM sperren `cd` und `rm` mit ungesetzter Variable und `rm -r` am Kettenanfang. NS-ENDSTAND lehnt die Übergabe ab, solange eigene Edits uncommittet im Repo liegen (committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen). Wegwerf-Repos: `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen den Pfad wörtlich.
-- **Prüfung:** Keine Edits außerhalb eines zugewiesenen Worktrees, keine schreibenden git-Befehle in Repo und Worktrees; Edits und git-Befehle im eigenen Wegwerf-Repo sind erlaubt. Wegwerf-Repos und Messskripte nur in einem frischen `mktemp -d`-Verzeichnis (Rezept siehe oben), in Folgeaufrufen dessen Pfad wörtlich statt `$d`. Belege jeden Befund mit Datei und Zeile; was du nicht belegen kannst, kennzeichne als Verdacht.
+- **Prüfung:** Keine Edits außerhalb eines zugewiesenen Worktrees, keine schreibenden git-Befehle in Repo und Worktrees; Edits und git-Befehle im eigenen Wegwerf-Repo sind erlaubt. Im Audit von `security-audit` erlauben die Hooks Bash nur für `poc.py`, Lesen nur unter den Wurzeln des Audits und Write nur im Ausgabeordner (`NS-SKRIPT`, `NS-HOST`, `NS-NETZ`, `NS-LESEN`, `NS-AUSGABE`, `NS-WERKZEUG`). Wegwerf-Repos und Messskripte nur in einem frischen `mktemp -d`-Verzeichnis (Rezept siehe oben), in Folgeaufrufen dessen Pfad wörtlich statt `$d`. Belege jeden Befund mit Datei und Zeile; was du nicht belegen kannst, kennzeichne als Verdacht.
