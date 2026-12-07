@@ -181,7 +181,8 @@ class Auswertung(Basis):
 
     def test_warnt_vor_jeder_pruefrolle(self):  # R1-9
         rollen = ["Spec-Review R1", "Plan-Review R1", "Task-Review T1", "Task-Review-M T2", "Re-Review T1 R1",
-                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check", "Druckprobe T1"]
+                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check", "Druckprobe T1",
+                  "Abnahme R2"]
         for rolle in rollen:
             self.add(rolle, 1000)
         self.add("Impl T1", 1000)
