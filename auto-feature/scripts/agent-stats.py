@@ -108,6 +108,9 @@ def ist_datenzeile(zeile):
     return len(z) >= len(SPALTEN_ALT) and z[0].isdigit()
 
 
+ZIFFERN = re.compile(r"[0-9]+")  # nur die Ziffern 0–9: str.isdigit() ließe „²“ durch, und int("²") wirft
+
+
 def zahl(text):
     t = text.replace("(kum.)", "").replace(".", "").replace(",", "").replace(" ", "").strip()
     return int(t) if t.isdigit() else None
@@ -496,12 +499,16 @@ def lies_zeilen(pfad, uebersprungen=None):
                 continue
             bwk = re.search(r"(\d+)/(\d+)/(\d+)", c[11])
             betr = re.match(r"\s*(\d+)", c[13])  # „–“ = nicht erhoben
-            gek = re.fullmatch(r"[0-9]+", c[16]) if len(c) > 16 else None  # nur reine Ziffern, sonst nicht erhoben
+            gek = ZIFFERN.fullmatch(c[16]) if len(c) > 16 else None  # nur reine Ziffern, sonst nicht erhoben
+            frueher = ZIFFERN.fullmatch(c[17]) if len(c) > 17 else None  # Index, nicht „letzte Zelle“ (Spec TF7 § 4.4)
+            angenommen = ZIFFERN.fullmatch(c[12])
             out.append({"nr": int(c[0]), "gruppe": gruppe(c[3]), "typ": c[4], "delta": delta,
                         "zeit": c[1][:10], "tf": c[2], "rolle": c[3], "fix": zahl(c[14]) or 0,
                         "ms": zahl(c[9]), "bwk": tuple(map(int, bwk.groups())) if bwk else None,
                         "betr": int(betr.group(1)) if betr else None,
                         "gek": int(gek.group()) if gek else None,
+                        "frueher": int(frueher.group()) if frueher else None,
+                        "angenommen": int(angenommen.group()) if angenommen else None,
                         "abgebrochen": c[15].strip().lower().startswith("abgebrochen")})
     return out
 
@@ -541,6 +548,21 @@ def auswertung(rows):
     return out
 
 
+def herkunft_auto_feature(pfad):
+    """True, wenn vor der ersten Tabelle genau die Zeile „- Herkunft: auto-feature“ steht (Kopfformat aus pr-review-loop)."""
+    for z in open(pfad, encoding="utf-8"):
+        if z.lstrip().startswith("|"):
+            return False
+        if z.strip() == "- Herkunft: auto-feature":
+            return True
+    return False
+
+
+def ist_review_r1(r):
+    """Rolle „Review R1 …“ (nicht „Delta-Review“, nicht „Review R10“): gruppe() hängt den Fokus an „Review R1“."""
+    return r["gruppe"] == "Review R1" or r["gruppe"].startswith("Review R1 ")
+
+
 def cmd_summarize(a):
     pfad = os.path.expanduser(a.datei)
     weg = []
@@ -560,6 +582,13 @@ def cmd_summarize(a):
     if offen:
         print(f"{len(offen)} Prüfläufe ohne bewerte (B/W/K und betriebsrelevant leer): "
               f"{', '.join(offen)}", file=sys.stderr)
+    # Ohne frueher fiele eine Zeile still aus der Selbstbewertung (Spec TF7 § 4.5a): nur bei Herkunft auto-feature,
+    # nur Rolle „Review R1 …“, nicht für abgebrochene Läufe.
+    if herkunft_auto_feature(pfad):
+        fehlt = [f"#{r['nr']}" for r in rows if ist_review_r1(r) and r["frueher"] is None and not r["abgebrochen"]]
+        if fehlt:
+            print(f"Warnung: frueher fehlt bei {', '.join(fehlt)} (Herkunft auto-feature) – mit bewerte nachtragen.",
+                  file=sys.stderr)
     # Zusätze in der Überschrift sind erlaubt („## Threads (Stand …)“), andere Wörter nicht.
     if not any(re.match(r"##\s+Threads\b", z.strip()) for z in open(pfad, encoding="utf-8")):
         print("Abschnitt „## Threads“ fehlt: threads … --subagents --md nachtragen, bevor "
@@ -1122,7 +1151,9 @@ def cmd_import(a):
 # ---------- bewerte ----------
 
 # „Fix-Runden“ fehlt hier: Die Spalte führt `import` aus den Fortsetzungen im Transkript (bei Handeinträgen `add --fix-runden`).
-BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppelt": 16}
+BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppelt": 16, "frueher": 17}
+# Felder mit Ganzzahl ≥ 0 oder „–“ (U+2013) als Wert; jede Prüfung nennt das Feld.
+ZAHLFELDER = ("gekoppelt", "frueher")
 
 
 def cmd_bewerte(a):
@@ -1144,11 +1175,12 @@ def cmd_bewerte(a):
         unbekannt = set(e) - set(BEWERTBAR) - {"nr", "tf", "rolle"}
         if unbekannt:
             sys.exit(f"Eingabezeile {n}: unbekannte Felder {sorted(unbekannt)}.")
-        if "gekoppelt" in e:
-            v = e["gekoppelt"]  # JSON-Ganzzahl ≥ 0 (kein Boolean, keine Dezimalzahl, kein String) oder „–“ (U+2013)
-            if not ((type(v) is int and v >= 0) or v == "–"):
-                sys.exit(f"Eingabezeile {n}: „gekoppelt“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht "
-                         f"{json.dumps(v, ensure_ascii=False)}. Nichts geschrieben.")
+        for feld in ZAHLFELDER:
+            if feld in e:
+                v = e[feld]  # JSON-Ganzzahl ≥ 0 (kein Boolean, keine Dezimalzahl, kein String) oder „–“ (U+2013)
+                if not ((type(v) is int and v >= 0) or v == "–"):
+                    sys.exit(f"Eingabezeile {n}: „{feld}“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht "
+                             f"{json.dumps(v, ensure_ascii=False)}. Nichts geschrieben.")
         # „tf“ vergleicht tf_norm: „PR12“ trifft die Zeile mit TF „12“.
         passt = lambda c: ("rolle" not in e or c[3] == e["rolle"]) and ("tf" not in e or tf_norm(c[2]) == tf_norm(e["tf"]))
         if "nr" in e:
@@ -1166,15 +1198,24 @@ def cmd_bewerte(a):
         if status_bloecke[treffer[0]] == FREMD:
             nr = zellen(zeilen[treffer[0]])[0]
             sys.exit(f"Eingabezeile {n}: " + fremdkopf_meldung(zeilen, treffer[0], f"das Urteil für #{nr}"))
-        eintraege.append((treffer[0], e))
+        eintraege.append((treffer[0], e, n))
     if not eintraege:
         sys.exit("Keine Eingabe auf stdin.")
-    for i, e in eintraege:
+    zuletzt = {}  # Zeile → Nummer der letzten Eingabezeile, die sie ändert
+    for i, e, n in eintraege:
         c = zellen(zeilen[i])[:len(SPALTEN)]
         for feld, spalte in BEWERTBAR.items():
             if feld in e:
                 c[spalte] = str(e[feld])
         zeilen[i] = zeile_md(c)
+        zuletzt[i] = n
+    # Nenner-Prüfung (Spec TF7 § 4.5) auf dem Ergebnis nach allen Eingabezeilen: eine spätere Eingabe, die nur
+    # „angenommen“ senkt, darf kein „frueher“ darüber stehen lassen (Quote ≤ 100 %).
+    for i, n in zuletzt.items():
+        c = zellen(zeilen[i])
+        if ZIFFERN.fullmatch(c[17]) and not (ZIFFERN.fullmatch(c[12]) and int(c[12]) >= int(c[17])):
+            sys.exit(f"Eingabezeile {n}: „frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher, in #{c[0]} steht "
+                     f"angenommen „{c[12]}“ und frueher {c[17]}. Nichts geschrieben.")
     schreibe(pfad, zeilen, vorher)
     print(f"{len(eintraege)} Zeilen bewertet.")
 

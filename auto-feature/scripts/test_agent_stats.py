@@ -209,6 +209,50 @@ class Auswertung(Basis):
         self.assertNotIn("#1", warnung)
         self.assertIn("1 Prüfläufe", warnung)
 
+    def test_warnt_bei_fehlendem_frueher_nur_bei_herkunft_auto_feature(self):
+        # Ohne die Warnung fiele ein vergessenes „frueher“ still aus der Zählung (TF7-D2). Gewarnt wird nur für
+        # Rollen „Review R1 …“ in Dateien mit „- Herkunft: auto-feature“ vor der ersten Tabelle, nicht für
+        # „Delta-Review“, nicht für abgebrochene Zeilen, nicht bei gesetztem Wert.
+        def stand(herkunft, zeilen):
+            datei = os.path.join(self.d, "w.md")
+            if os.path.exists(datei):
+                os.remove(datei)
+            self.datei = datei
+            for rolle, extra in zeilen:
+                self.add(rolle, 1000, *extra, *(["--kopf", herkunft] if herkunft else []))
+            return lauf("summarize", datei)
+
+        zeilen = [("Review R1 Korrektheit", ["--bwk", "0/1/0", "--angenommen", "1"]),  # #1 ohne frueher
+                  ("Review R1 Tests", ["--bwk", "0/0/1"]),                             # #2 ohne frueher
+                  ("Delta-Review R2", ["--bwk", "0/0/0"]),                             # #3 Delta: nie
+                  ("Review R1 Architektur", ["--bwk", "0/0/0", "--status", "abgebrochen"]),  # #4 abgebrochen
+                  ("Review R1 Sicherheit", ["--bwk", "0/0/0"])]                        # #5 bekommt gleich einen Wert
+        r = stand("Herkunft: auto-feature", zeilen)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        warnung = next(z for z in r.stderr.splitlines() if "frueher fehlt" in z)
+        self.assertEqual(warnung, "Warnung: frueher fehlt bei #1, #2, #5 (Herkunft auto-feature) – mit bewerte "
+                                  "nachtragen.")
+        r = lauf("bewerte", self.datei, input=json.dumps({"nr": 5, "angenommen": 0, "frueher": 0}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = lauf("summarize", self.datei)
+        warnung = next(z for z in r.stderr.splitlines() if "frueher fehlt" in z)
+        self.assertIn("#1, #2 ", warnung)
+        self.assertNotIn("#5", warnung)
+        r = stand("Herkunft: sonst", zeilen)
+        self.assertNotIn("frueher fehlt", r.stderr)
+        r = stand(None, zeilen)
+        self.assertNotIn("frueher fehlt", r.stderr)
+        # nur Delta- und abgebrochene Zeilen: keine Warnung, auch bei Herkunft auto-feature
+        r = stand("Herkunft: auto-feature", [zeilen[2], zeilen[3]])
+        self.assertNotIn("frueher fehlt", r.stderr)
+        # „auto-feature“ nur im Kopf zählt: dieselbe Zeile hinter der ersten Tabelle ist keine Herkunft
+        datei = os.path.join(self.d, "spaet.md")
+        self.datei = datei
+        self.add("Review R1 Korrektheit", 1000, "--bwk", "0/1/0")
+        with open(datei, "a", encoding="utf-8") as f:
+            f.write("\n- Herkunft: auto-feature\n")
+        self.assertNotIn("frueher fehlt", lauf("summarize", datei).stderr)
+
     def test_warnt_ohne_threads_abschnitt(self):
         self.add("Impl T1", 1000)
         r = lauf("summarize", self.datei)
@@ -1349,6 +1393,15 @@ class Anhebung(Basis):
         soll_bewerte = {k: v for k, v in soll.items() if k != "96"}  # ohne die Zeile aus dem add
         self.assertEqual(gekoppelt(self.struktur(mit_bewerte)), {**soll_bewerte, "95": "2"})
         self.assertEqual(neun(lauf("summarize", mit_bewerte).stdout), SUMMARIZE_ALT.splitlines())
+        # dasselbe mit „frueher“ auf der kopflosen 17er-Zeile 95 (angenommen 1): der Wert landet in Zelle 18
+        mit_frueher = self.alt17("frueher.md")
+        r = lauf("bewerte", mit_frueher, input=json.dumps({"nr": 95, "frueher": 1}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        nach_frueher = [c for b in self.struktur(mit_frueher) for c in b if c[0][:1].isdigit()]
+        self.assertEqual({c[0]: c[17] for c in nach_frueher}, {**{k: "–" for k in soll_bewerte}, "95": "1"})
+        self.assertEqual({len(c) for c in nach_frueher}, {18})
+        self.assertEqual(neun(lauf("summarize", mit_frueher).stdout), SUMMARIZE_ALT.splitlines())
         # Ein älterer Skriptstand schreibt unter einen 18er-Kopf Zeilen mit 17 Zellen: das nächste bewerte füllt
         # sie auf, ohne etwas zu verschieben.
         zeilen = lies(mit_add).splitlines()
@@ -1368,6 +1421,20 @@ class Anhebung(Basis):
                 if c[0] == "96":
                     c[16] = "4"
         self.assertEqual(self.struktur(unter18), erwartet)
+        # und „frueher“ landet auf einer solchen 17er-Zeile in Zelle 18 (Zeile 3 hat angenommen „–“, also „–“ als Wert)
+        zeilen = lies(mit_add).splitlines()
+        for i, z in enumerate(zeilen):
+            if z.startswith(("| 4 |", "| 96 |")):
+                zeilen[i] = z[:-len(" – |")]
+        unter18b = os.path.join(self.d, "unter18b.md")
+        with open(unter18b, "w", encoding="utf-8") as f:
+            f.write("\n".join(zeilen) + "\n")
+        self.assertEqual([len(c) for b in self.struktur(unter18b) for c in b if c[0] in ("4", "96")], [17, 17])
+        r = lauf("bewerte", unter18b, input=json.dumps({"nr": 4, "frueher": 3}))  # Zeile 4 hat angenommen 3
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nach = {c[0]: c for b in self.struktur(unter18b) for c in b if c[0] in ("4", "96")}
+        self.assertEqual((len(nach["4"]), nach["4"][17], nach["4"][16]), (18, "3", "–"))
+        self.assertEqual((len(nach["96"]), nach["96"][17]), (18, "–"))
 
     def test_add_schreibt_in_den_standardblock_und_laesst_fremde_tabellen_stehen(self):
         # Zwei Tabellen mit eigenem Kopf liegen vor dem Standardkopf: eine mit 16 eigenen Spalten und Zahlen vorn
@@ -1399,26 +1466,78 @@ class Anhebung(Basis):
                          [KOPF18, ["---"] * 18, zell(zeile1) + ["–"], neu, *[zell(z) for z in runden]])
 
     def test_bewerte_gekoppelt_typen(self):
+        # Typ- und Nenner-Prüfung für „gekoppelt“ und „frueher“ (TF7-D2). Datei danach jeweils byte-gleich.
         datei = self.alt()
         vorher = lies(datei, "rb")
-        # Nicht als Zahl oder „–“ (U+2013) gültig: Datei danach byte-gleich, die Meldung nennt die Eingabezeile.
-        for roh in ("-1", "2.0", '"3"', "true", "null", '"-"'):
-            with self.subTest(wert=roh):
-                r = lauf("bewerte", datei, input=f'{{"nr": 2, "gekoppelt": {roh}}}')
-                self.assertNotEqual(r.returncode, 0)
-                self.assertIn("Eingabezeile 1", r.stderr)
-                self.assertEqual(lies(datei, "rb"), vorher)
+        # Nicht als Zahl oder „–“ (U+2013) gültig: die Meldung nennt Feld und Eingabezeile, „gekoppelt“ wörtlich.
+        for feld in ("gekoppelt", "frueher"):
+            for roh in ("-1", "2.0", '"3"', "true", "null", '"-"'):
+                with self.subTest(feld=feld, wert=roh):
+                    r = lauf("bewerte", datei, input=f'{{"nr": 2, "{feld}": {roh}}}')
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("Eingabezeile 1", r.stderr)
+                    self.assertIn(f"„{feld}“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht {roh}. Nichts geschrieben.",
+                                  r.stderr)
+                    self.assertNotIn("Traceback", r.stderr)
+                    self.assertEqual(lies(datei, "rb"), vorher)
         # Eine gültige Zeile rettet die ungültige dahinter nicht: erst alles prüfen, dann schreiben.
-        r = lauf("bewerte", datei, input='{"nr": 1, "gekoppelt": 2}\n{"nr": 2, "gekoppelt": -1}\n')
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("Eingabezeile 2", r.stderr)
-        self.assertEqual(lies(datei, "rb"), vorher)
-        # Gültig: nur die adressierte Zeile ändert sich, alle anderen haben „–“.
+        for feld in ("gekoppelt", "frueher"):
+            with self.subTest(feld=feld):
+                r = lauf("bewerte", datei, input=f'{{"nr": 1, "{feld}": 2}}\n{{"nr": 2, "{feld}": -1}}\n')
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Eingabezeile 2", r.stderr)
+                self.assertEqual(lies(datei, "rb"), vorher)
+        # Gültig: nur die adressierte Zeile ändert sich, alle anderen haben „–“. Zeile 1 hat angenommen 2.
         for nr, wert, erwartet in ((2, 2, 2), (2, "–", "–"), (5, 0, 0)):
-            with self.subTest(nr=nr, wert=wert):
+            with self.subTest(feld="gekoppelt", nr=nr, wert=wert):
                 r = lauf("bewerte", datei, input=json.dumps({"nr": nr, "gekoppelt": wert}, ensure_ascii=False))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.struktur(datei), angehoben(gek=(nr, erwartet) if erwartet != "–" else None))
+        for wert in (0, 1, 2):  # nr 1: angenommen 2, also ist jedes frueher bis 2 gültig
+            with self.subTest(feld="frueher", wert=wert):
+                frisch = self.alt(f"frueher{wert}.md")
+                r = lauf("bewerte", frisch, input=json.dumps({"nr": 1, "frueher": wert}))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.struktur(frisch), angehoben(frueher=(1, wert)))  # richtige Spalte, sonst nichts
+        frisch = self.alt("frueher-strich.md")
+        r = lauf("bewerte", frisch, input=json.dumps({"nr": 3, "frueher": "–"}, ensure_ascii=False))
+        self.assertEqual(r.returncode, 0, r.stderr)  # „–“ braucht keinen Nenner: angenommen von #3 ist „–“
+        self.assertEqual(self.struktur(frisch), angehoben(frueher=(3, "–")))
+        # Nenner-Prüfung: frueher aus Ziffern braucht angenommen aus Ziffern und mindestens so groß. Zeile 6 hat
+        # angenommen 1, Zeile 3 „–“. Frische Datei: die gültigen Läufe oben haben `datei` verändert.
+        datei = self.alt("nenner-ungueltig.md")
+        vorher = lies(datei, "rb")
+        for eingabe in ('{"nr": 6, "frueher": 2}', '{"nr": 3, "frueher": 0}'):
+            with self.subTest(eingabe=eingabe):
+                r = lauf("bewerte", datei, input=eingabe)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(lies(datei, "rb"), vorher)
+        nenner = self.alt("nenner.md")
+        r = lauf("bewerte", nenner, input='{"nr": 6, "angenommen": "8/8"}')  # „8/8“ ist keine Ganzzahl
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mit_bruch = lies(nenner, "rb")
+        for eingabe in ('{"nr": 6, "frueher": 2}', '{"nr": 6, "angenommen": "8/8", "frueher": 2}'):
+            with self.subTest(eingabe=eingabe):
+                r = lauf("bewerte", nenner, input=eingabe)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher", r.stderr)
+                self.assertEqual(lies(nenner, "rb"), mit_bruch)
+        # angenommen 3 und frueher 2 in einer Zeile sind gültig (Zeile 2 hat angenommen 0).
+        frisch = self.alt("gleichzeitig.md")
+        r = lauf("bewerte", frisch, input='{"nr": 2, "angenommen": 3, "frueher": 2}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        soll = angehoben(frueher=(2, 2))
+        next(c for c in soll[0] if c[0] == "2")[12] = "3"
+        self.assertEqual(self.struktur(frisch), soll)
+        # In einem Aufruf: die spätere Eingabe senkt angenommen unter frueher. Die Prüfung gilt dem Ergebnis nach
+        # allen Eingabezeilen, nicht jeder Eingabezeile einzeln (die erste ist für sich gültig).
+        r = lauf("bewerte", datei, input='{"nr": 2, "angenommen": 3, "frueher": 2}\n{"nr": 2, "angenommen": 1}\n')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(lies(datei, "rb"), vorher)
 
     def test_neue_datei_aus_add_hat_18_spalten(self):
         # Sonst stünde über den 18-Zellen-Zeilen ein kürzerer Kopf, bis ein späteres Schreiben ihn anhebt; eine
@@ -1431,6 +1550,8 @@ class Anhebung(Basis):
         # Von Hand eingetragene Zellen zählen nur, wenn sie ganz aus den Ziffern 0–9 bestehen. „²“ ist für
         # str.isdigit() eine Ziffer, int("²") wirft ValueError (summarize bräche mit Traceback ab); „2,5“ und
         # „3 offen“ zählten bei einem bloßen Präfix-Treffer als 2 und 3 und verfälschten die Summe ohne Hinweis.
+        # Das gilt auch für „frueher“ und „angenommen“ (TF7-D2): dort bricht „²“ die Auswertung ebenso ab; ein
+        # Präfix-Treffer bei „frueher“ fängt der Test der Selbstbewertung in summarize-all, denn summarize gibt es nicht aus.
         zellen_ = ["²", "2,5", "3 offen", "4"]
         for n in range(len(zellen_)):
             self.add("Impl T1", 1000 * (n + 1))
@@ -1439,6 +1560,8 @@ class Anhebung(Basis):
             c = zell(z)
             if z.startswith("|") and c[0].isdigit():
                 c[16] = zellen_[int(c[0]) - 1]  # Spalte „gekoppelt“ nach Index, die letzte Zelle ist „frueher“
+                c[17] = zellen_[-int(c[0])]  # „frueher“ dieselben Werte in umgekehrter Reihenfolge
+                c[12] = zellen_[int(c[0]) - 1]  # und „angenommen“: auch dort darf „²“ nichts abbrechen
                 zeilen[i] = "| " + " | ".join(c) + " |"
         with open(self.datei, "w", encoding="utf-8") as f:
             f.write("\n".join(zeilen) + "\n")
