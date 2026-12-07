@@ -90,7 +90,7 @@ Die teuersten Fixer-Threads von Haas Runde 2 (#174, #176) kamen auf 150 bzw. 192
 2. **Jeden Befund prüfen, bevor du etwas änderst:** Stelle lesen, Szenario nachvollziehen. Ein Klammerhinweis in der Liste ersetzt das Nachlesen nicht. Ist der Branch seit dem geprüften SHA weitergelaufen, die Stelle am aktuellen Head suchen. Ist der Befund dort schon erledigt, lautet das Urteil „erledigt“ mit dem Commit, der ihn erledigt hat. Mögliche Urteile:
    - **angenommen**
    - **angenommen, anders umgesetzt:** Der Befund stimmt, der Vorschlag taugt nicht. Prüffragen: Kann der Angreifer bzw. die Eingabe den Wert kontrollieren, gegen den der Fix prüft? Verlagert der Fix das Problem nur?
-   - **abgelehnt:** mit Beleg (`datei:zeile`, Testausgabe, Doku). Höflichkeit ist kein Grund zum Annehmen.
+   - **abgelehnt:** mit Beleg (`datei:zeile`, Testausgabe, Doku). Höflichkeit ist kein Grund zum Annehmen. Trägt der Befund eine Zeile `Früher: abgelehnt <Quelle>` oder `Früher: offen <Quelle>`, gehört sie zum Befund: Eine frühere Ablehnung der Hauptsession ist für sich kein Beleg, du prüfst am Code wie bei jedem Befund. Lehnst du erneut ab, nennt die Spalte „Begründung / Beleg“ der Tabelle zusätzlich diese frühere Quelle.
    - **offen:** Hängt der Befund an einer Entscheidung, die nur der User treffen kann (Produktverhalten, Kosten, Human-Gate), bleibt er offen. Nichts erfinden. Die Entscheidungsfrage steht unter der Tabelle. Kam die Liste von einem Reviewer-Thread, geht sie zusätzlich an den User im Chat.
 3. **Klasse statt Instanz:** Zu jedem angenommenen Befund nach Geschwisterstellen derselben Eigenschaft suchen (`grep`, Aufrufer) und alle im selben Commit beheben. In der Tabelle unter „Mitbehoben“ aufführen. Bei „Test überflüssig“ und „Test gekoppelt“ nur unter den neuen oder inhaltlich geänderten Tests des PRs (Ablauf 4).
    - **Zweiter Fund = Design-Problem.** Gemeint ist: Ein Code-Befund trifft dieselbe Eigenschaft im selben Modul, die in einer früheren Runde dieses PRs schon gefixt wurde. Frühere Runden erkennst du an Review-IDs in Commit-Messages (`git log origin/<basis>..HEAD --grep 'Review R'`, nur die Commits dieses PRs). Prosa zählt nicht. Selbst gefundene Geschwisterstellen derselben Runde sind „Mitbehoben“ und kein zweiter Fund. Auf dem Audit-Weg entfällt die Regel (eine Runde).
@@ -156,6 +156,8 @@ Offene Entscheidungen: <Frage je offenem Befund>
 Verifikation: <Befehle + Ergebnis>
 Nicht gemergt, nicht deployt.
 ```
+
+Bei einem Befund mit `Früher:`, den du erneut ablehnst, nennt „Begründung / Beleg“ neben dem Beleg die frühere Quelle (z. B. „repo.ts:33; früher: Plan, Review Focus 5“).
 
 Die letzte Zeile entfällt nur, wenn mit Befehlswort gemergt bzw. deployt wurde. Dann steht dort, was passiert ist, samt Merge-SHA und Ergebnis des Deploy-Laufs. Oder die Rückfrage zum Auto-Deploy, siehe oben.
 
