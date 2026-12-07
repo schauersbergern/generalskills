@@ -23,7 +23,8 @@ Lesen geändert hat (Abbruch mit Meldung, Befehl wiederholen); Skripte aus der Z
 typ liefert Agent-Typ und Rolle nach der Effort-Regel des Skills auto-feature (Spec TF3 § 4.6) in einer Zeile:
 `typ=<agent-typ> model=<opus|sonnet> rolle="<Rolle>" beschreibung="<TF> <Rolle>"`, bei fix zusätzlich `weg=` und
 `danach=` (und `hinweis=`). `<rolle>`: spec-review, plan-review, impl, task-review, re-review, fix, haertung,
-fix-haertung, design-pass. Fehlende Pflichtargumente und Widersprüche enden mit Exit 2 und Meldung.
+fix-haertung, design-pass, abnahme (--runde 1 oder 2), fix-abnahme. Fehlende Pflichtargumente und Widersprüche
+enden mit Exit 2 und Meldung.
 
 Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10; gültig 0 < t <= 86400, sonst gilt git als
 nicht verfügbar); AGENT_STATS_REPOS (Ordner für summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH
@@ -400,14 +401,14 @@ def gruppe(rolle):
 
 
 PRUEFROLLEN = ("Spec-Review", "Plan-Review", "Task-Review", "Re-Review", "Review", "Delta-Review",
-               "Härtung", "Builder-Check", "Druckprobe")
+               "Härtung", "Builder-Check", "Druckprobe", "Abnahme")
 
 # Erlaubte Rollen im Agent-Aufruf (erstes Wort nach dem Präfix). Einzige Quelle: Der Hook `hauptsession.py` (NS-ROLLE)
 # liest dieses Tupel per `ast`; es muss ein Literal aus Strings bleiben.
 ROLLEN = ("Spec-Review", "Plan-Review", "Spec-Review-H", "Plan-Review-H", "Impl", "Impl-M", "Impl-V",
           "Task-Review", "Task-Review-M", "Re-Review", "Fix", "Härtung", "Design-Pass", "Builder-Check",
           "Druckprobe", "Druckprobe-alt", "Review", "Delta-Review", "Repro", "Audit-Review", "Audit-Prüfer",
-          "Injection-Replay", "Pentest-Agent", "Rat-Pragmatiker", "Rat-Risiko", "Hook-Probe", "Recherche")
+          "Injection-Replay", "Pentest-Agent", "Rat-Pragmatiker", "Rat-Risiko", "Hook-Probe", "Recherche", "Abnahme")
 
 
 def lies_zeilen(pfad, uebersprungen=None):
@@ -1293,13 +1294,14 @@ def cmd_tests_im_diff(a):
 # ---- typ: Agent-Typ und Rolle nach der Effort-Regel (Spec TF3 § 4.6) -------------------------------------------------
 
 TYP_ROLLEN = ("spec-review", "plan-review", "impl", "task-review", "re-review", "fix", "haertung", "fix-haertung",
-              "design-pass")
+              "design-pass", "abnahme", "fix-abnahme")
 TYP_BEREICHE = ("db", "sperre", "job", "zustandsautomat", "migration", "rawsql")
 # Pflichtargumente je Rolle (`--tf` steht in der Beschreibung jeder Rolle)
 TYP_PFLICHT = {"spec-review": ("tf", "runde"), "plan-review": ("tf", "runde"), "impl": ("tf", "task"),
                "task-review": ("tf", "task"), "re-review": ("tf", "task", "korrektur"),
                "fix": ("tf", "task", "kontext"), "haertung": ("tf",), "fix-haertung": ("tf",),
-               "design-pass": ("tf",)}
+               "design-pass": ("tf",), "abnahme": ("tf",), "fix-abnahme": ("tf",)}
+ABNAHME_MAX_RUNDE = 2  # eine Abnahme und höchstens eine erneute (Spec TF6 § 4.8)
 # Impl in diesen Bereichen bleibt `Impl` auf sonnet-xhigh, außerhalb der Messphase Implementierer; derselbe Satz
 # entscheidet, ob ein Fix die Messfähigkeit eines `Impl-M`-Tasks bricht.
 BEREICHE_OHNE_MESSUNG = {"sperre", "migration", "zustandsautomat"}
@@ -1387,9 +1389,14 @@ def typ_fuer(a):
         typ, name = "sonnet-high", f"Re-Review {a.task} R{a.korrektur}"
     elif a.rolle == "fix":
         typ, name, ergebnis = typ_fuer_fix(a, bereiche)
-    else:  # haertung, fix-haertung, design-pass: immer sonnet-xhigh
+    elif a.rolle == "abnahme":
+        if a.runde is not None and a.runde > ABNAHME_MAX_RUNDE:
+            raise TypFehler(f"typ abnahme: --runde {a.runde} nicht erlaubt, höchstens {ABNAHME_MAX_RUNDE} "
+                            "(eine Abnahme und höchstens eine erneute)")
+        typ, name = "sonnet-high", f"Abnahme R{a.runde}" if a.runde and a.runde > 1 else "Abnahme"
+    else:  # haertung, fix-haertung, design-pass, fix-abnahme: immer sonnet-xhigh
         typ, name = "sonnet-xhigh", {"haertung": "Härtung", "fix-haertung": "Fix Härtung",
-                                     "design-pass": "Design-Pass"}[a.rolle]
+                                     "design-pass": "Design-Pass", "fix-abnahme": "Fix Abnahme"}[a.rolle]
     return {"typ": typ, "model": TYPEN[typ][0], "rolle": name, "beschreibung": f"{a.tf} {name}", **ergebnis}
 
 
@@ -1510,7 +1517,7 @@ def main():
     s.add_argument("rolle", choices=TYP_ROLLEN)
     s.add_argument("--tf", type=typ_tf, metavar="TF<n>")
     s.add_argument("--task", type=typ_task, metavar="T<n>", help="Task-ID unverändert (T2a, T1+T2); die Parität gilt für die erste Ziffernfolge")
-    s.add_argument("--runde", type=typ_zahl(1), help="Review-Runde (spec-review, plan-review)")
+    s.add_argument("--runde", type=typ_zahl(1), help="Review-Runde (spec-review, plan-review); Abnahme-Runde 1 oder 2 (abnahme, ab 2 mit R<r>)")
     s.add_argument("--korrektur", type=typ_zahl(1, 2), help="Korrekturdurchlauf 1 oder 2 (re-review)")
     s.add_argument("--bereiche", type=typ_bereiche, metavar=",".join(TYP_BEREICHE),
                    help="Bereiche des Tasks, bei fix die des Fixes (mit , getrennt)")
