@@ -22,8 +22,8 @@ TABS = "mcp__playwright__browser_tabs"
 UNSAFE = "mcp__plugin_playwright_playwright__browser_run_code_unsafe"
 
 ENDE = "Externe Doku: WebFetch."
-ERSATZ_URL = ("Stattdessen: nur localhost, 127.0.0.1, ::1 oder einen Compose-Dienst ohne Punkt aufrufen, "
-              "mit http:// oder https://.")
+ERSATZ_URL = ("Stattdessen: nur localhost, 127.0.0.1, ::1 oder einen Compose-Dienst ohne Punkt aufrufen, mit http:// oder "
+              "https://; Leerzeichen, Backslash und Nicht-ASCII-Zeichen in der URL prozentkodieren (%20, %C3%BC).")
 ERSATZ_CODE = "Stattdessen: browser_snapshot, browser_click, browser_type und die übrigen Werkzeuge benutzen."
 
 
@@ -157,6 +157,17 @@ class BrowserHook(unittest.TestCase):
                 code, out, err = navigiere(url)
                 self.assertEqual((code, out), (2, ""), err)
                 self.assertTrue(err.startswith("NS-BROWSER: "), err)
+
+    def test_lokale_url_mit_sonderzeichen_nennt_die_prozentkodierung(self):
+        """Eine lokale URL mit Leerzeichen oder Umlaut in Pfad oder Query (`/suche?q=Müller`) sperrt der Hook vorab; die Meldung
+        hält sie für nicht lokal und nennt keinen Weg, sodass ein Abnahme-Agent einer deutschen App an einer lokalen Suche
+        scheitert und den Punkt abbricht, obwohl die prozentkodierte URL frei ist."""
+        for url in ("http://localhost:4317/suche?q=Müller", "http://localhost:4317/suche?q=a b"):
+            with self.subTest(url):
+                code, out, err = navigiere(url)
+                self.assertEqual((code, out), (2, ""), err)
+                self.assertIn("prozentkodieren", err)
+        self.assertEqual(navigiere("http://localhost:4317/suche?q=M%C3%BCller%20Meier"), (0, "", ""))
 
     def test_importfehler_sperrt_nur_den_browser_modus(self):
         """Ein Importfehler in `browserregel.py` darf nur `browser` sperren (`NS-HOOK`, nie still frei); ein Import auf Modulebene

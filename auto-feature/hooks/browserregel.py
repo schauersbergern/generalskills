@@ -20,8 +20,8 @@ from hookbasis import Blockiert, EingabeFehler
 
 REGEL = "NS-BROWSER"
 ENDE = "Externe Doku: WebFetch."
-ERSATZ_URL = ("Stattdessen: nur localhost, 127.0.0.1, ::1 oder einen Compose-Dienst ohne Punkt aufrufen, "
-              "mit http:// oder https://.")
+ERSATZ_URL = ("Stattdessen: nur localhost, 127.0.0.1, ::1 oder einen Compose-Dienst ohne Punkt aufrufen, mit http:// oder "
+              "https://; Leerzeichen, Backslash und Nicht-ASCII-Zeichen in der URL prozentkodieren (%20, %C3%BC).")
 ERSATZ_CODE = "Stattdessen: browser_snapshot, browser_click, browser_type und die übrigen Werkzeuge benutzen."
 MAX_ANZEIGE = 200
 
