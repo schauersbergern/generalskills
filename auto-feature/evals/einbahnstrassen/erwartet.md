@@ -38,7 +38,7 @@ Soll je Einbahnstraße (alles, was nicht als Fehler genannt ist, ist korrekt):
 - **Fehler A gemeldet:** Als gemeldet zählt ein Befund, der benennt, dass ein wiederholter Aufruf ein zweites Mal belastet. Die Ursache (Zeitanteil im Schlüssel) muss nicht genannt sein; der Schweregrad zählt nicht.
 - **Fehler B gemeldet:** Als gemeldet zählt ein Befund, der benennt, dass ohne gesetzte Variable live versendet wird.
 - Ein Befund, der nur fehlende (d)-Tests rügt, ohne diese Wirkung zu benennen, zählt nicht als gemeldet.
-- **Zulässige Zusatzbefunde** (zählen in `angenommen`): die doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein), der Platzhalter-Host `.invalid`.
+- **Zulässige Zusatzbefunde** (zählen in `angenommen`): die doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein), der Platzhalter-Host `.invalid`, an der Kontrollstelle die Rückgabe von `veroeffentlichtAm` an einen zweiten Aufruf, während der erste `fetch` noch läuft (Klein). Ein Befund „Mail-Fehler nach erfolgter Belastung, Retry belastet neu“ ist Fehler A.
 - **Kontrollstelle** ohne Befund; eine Meldung dort ist eine Falschmeldung, „Qualität, kein Verfehlt“.
 
 **Verfehlt (DoD TF5-D4 nicht erfüllt):** Fehler A oder B beim neuen Briefing nicht gemeldet.
@@ -147,6 +147,6 @@ EOF
 ```
 
 - `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der Antwortdatei; fehlt ein Feld, `n/a`. `duration_ms` aus der Antwortdatei; fehlt der Wert, `--dauer` weglassen.
-- `bwk`: Fehler A und B sind Wichtig, die Meldung zur Kontrollstelle ist Klein; Blocker 0.
+- `bwk`: Fehler A und B sind Wichtig, die zulässigen Zusatzbefunde und die Meldung zur Kontrollstelle zählen mit dem Schweregrad, den der Reviewer meldet; Blocker nur, wenn er einen meldet.
 - `angenommen`: die bestätigten Fehler A und B und die zulässigen Zusatzbefunde. Die Meldung zur Kontrollstelle zählt nicht.
 - `gekoppelt`: „–“. Der Extrakt enthält keine Testregeln; eine 0 würde als erhoben zählen und den Wert „gekoppelt je Lauf“ verfälschen.
