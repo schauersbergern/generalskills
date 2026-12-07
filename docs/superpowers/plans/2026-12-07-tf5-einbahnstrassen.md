@@ -46,7 +46,7 @@ Feste Checkliste (`auto-feature/SKILL.md`, „Plan (C): Review Focus“):
 
 TF-spezifisch (ab 8, wie TF5 es selbst einführt):
 
-8. **Gleiche Extrakt-Grenzen alt/neu:** Die Druckprobe extrahiert für `48da35a` und den TF5-Head dieselben Abschnitte. Nur Punkt 7 und „3, 5, 6 und 7“ unterscheiden sich, „Herkunft“ und der Satz zu fortgesetzten Läufen liegen außerhalb. → Task 1 legt die Texte außerhalb des Extrakts ab, Task 4 prüft mit dem Diff der beiden Extrakte (Schritt 6).
+8. **Gleiche Extrakt-Grenzen alt/neu:** Die Druckprobe extrahiert für `48da35a` und den TF5-Head dieselben Abschnitte. Nur Punkt 7 und „3, 5, 6 und 7“ unterscheiden sich, „Herkunft“ und der Satz zu fortgesetzten Läufen liegen außerhalb. → Task 1 legt die Texte außerhalb des Extrakts ab, Task 4 prüft mit dem Diff der beiden Extrakte (Schritt 5).
 9. **Material ohne Hinweise:** Der grep aus Spec § 5 über Rahmen und Patch bleibt leer. → Task 4, Schritt 6.
 10. **Inline-Code in neuen Texten:** Die beiden Befehlstests bleiben grün. → jeder Task, Verifikation.
 11. **Bestandsschnitte von `test_skill_text.py`:** Der Test liest `pr-review-loop/SKILL.md`, und er bleibt grün. → Task 2.
@@ -237,7 +237,7 @@ Tests: keine in der Suite – Spec § 6. Der Fehler „Extrakt fehlt oder ist fa
   - Erwartete Urteile (neu): Zählregel, zulässige Zusatzbefunde, Kontrollstelle
   - Verfehlt
   - Erwartung alt
-  - Beleg (Schritt 5)
+  - Beleg (Schritt 4)
   - Rezept mit:
     - Vorprüfung, Punkte 1–3 und 5 wie `testebenen/erwartet.md:85-99`; Punkt 4 mit den Marken aus Spec § 5 und dem grep
     - Aufrufe
