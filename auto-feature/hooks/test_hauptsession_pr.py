@@ -352,6 +352,17 @@ class PrPruefung(PrTestBasis):
         self.assertEqual(len(zeilen), 1, zeilen)
         self.assertIn("TF3-D2", zeilen[0])
 
+    def test_abnahme_zeile_ausserhalb_des_abschnitts_zaehlt_nicht(self):
+        """Beleg ist nur die Zeile im Abschnitt `## Abnahme`: Eine Aufzählungszeile mit der ID an anderer Stelle (hier in der
+        Zusammenfassung vor `## DoD`) ist keiner. Ohne die Begrenzung auf den Abschnitt kommt ein PR ohne Abnahme-Zeile durch,
+        obwohl die Abnahme dieses Punkts im Body nirgends belegt ist."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = (f"Herkunft: auto-feature\n\n## Zusammenfassung\n- TF3-D2 [Abnahme] bestanden: im Kopf erwähnt\n\n## DoD\n"
+                f"{self.DOD_ABNAHME}\n## Verifikation\n- **Tests im Diff:** `{ZAEHLZEILE}`.\n\n## Abnahme\nRezept: benutzt.\n")
+        zeilen = self.meldungen(self.pr(text))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("TF3-D2", zeilen[0])
+
     def test_tf_aus_dem_abschnitt_abnahme(self):
         """Ein TF nur mit `[Abnahme]`-Punkten hat unter `## DoD` keine ID: ohne den Rückfall auf den Abschnitt `## Abnahme`
         sperrte „DoD-Abschnitt ohne TF-ID“ jeden solchen PR."""
