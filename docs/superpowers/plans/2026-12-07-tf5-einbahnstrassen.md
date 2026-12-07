@@ -56,7 +56,7 @@ TF-spezifisch (ab 8, wie TF5 es selbst einführt):
 - TF5-D1 → Task 1, Code
 - TF5-D2 → Task 2, Code
 - TF5-D3 → Task 1 (Start-Schritt 1), Task 3 (`feature-file`, Vorlage), Code
-- TF5-D4 → Task 4 (Material, Skript, Rezept). Die Probe läuft in der Verifikation der Hauptsession, Rollen `Druckprobe-alt` und `Druckprobe`. Sie ist kein Test der Suite (Spec § 6).
+- TF5-D4 → Task 4, Test Druckprobe (Material, Skript, Rezept). Die Probe läuft in der Verifikation der Hauptsession, Rollen `Druckprobe-alt` und `Druckprobe`. Sie ist kein Test der Suite (Spec § 6).
 
 ---
 
@@ -85,7 +85,7 @@ Tests: keine – reine Prosa für Urteile. Der Task-Review liest sie am Diff (`[
      - (a) **Idempotent bei doppelter Auslösung:** ein Schlüssel je fachlichem Vorgang, nicht je Aufruf oder Request; er übersteht Retry, Doppelklick und einen erneut zugestellten Job. Kann eine Auslösung später kommen, als der Empfänger den Schlüssel hält, weist zusätzlich ein dauerhafter Zustand des Vorgangs die Wiederholung ab.
      - (b) **Gleiche Quelle:** Die Schutzprüfung ermittelt ihr Ziel (Empfänger, Konto, Datensatz, Domain) aus derselben Quelle wie die Aktion, nicht über einen zweiten Weg.
      - (c) **Fail-closed:** Fehlt die Live-Konfiguration oder ist die Umgebung nicht Produktion, geht nichts live hinaus, sondern an den Stub. Ein fehlender oder leerer Wert schaltet nie live.
-     - (d) **Tests:** Einer löst die Aktion doppelt aus und prüft am Mock der Systemgrenze, dass sie einmal wirkt (ein Aufruf, oder bei Idempotenz über den Empfänger alle Aufrufe mit demselben Schlüssel). Einer läuft ohne Live-Konfiguration und prüft, dass nur der Stub angesprochen wird.
+     - (d) **Tests:** Einer löst die Aktion doppelt aus und prüft am Mock der Systemgrenze bzw. am Ergebnis der Ebene, dass sie einmal wirkt (ein Aufruf, oder bei Idempotenz über den Empfänger alle Aufrufe mit demselben Schlüssel). Einer läuft ohne Live-Konfiguration und prüft, dass nur der Stub angesprochen wird.
      - **Ohne fremden Empfänger** (etwa endgültiges Löschen in der eigenen DB nach Frist) gibt es keinen Stub: Wächter ist eine Freigabe durch einen Menschen oder ein Schalter, der ohne gesetzten Wert nichts auslöst; (c) und der zweite Test aus (d) gelten gegen diesen Wächter.
   ```
 
@@ -103,11 +103,11 @@ Tests: keine – reine Prosa für Urteile. Der Task-Review liest sie am Diff (`[
 
 - [ ] **Schritt 6: Start-Schritt 0 (`:77`) um einen Satz am Ende ergänzen.** Wortlaut:
 
-  „Stammt der Plan des offenen TF von vor der Einführung von Review Focus 7 und nummeriert er einen eigenen Punkt als 7, gelten im Task-Review die Nummern des Plans.“
+  „Stammt der Plan des offenen TF von vor der Einführung von Review Focus 7 und nummeriert er einen eigenen Punkt als 7, gelten im Task-Review die Nummern des Plans: Der Task-Review bekommt dann die Punkte 3, 5 und 6 und den TF-eigenen Punkt 7 des Plans, nicht Einbahnstraßen.“
 
 - [ ] **Schritt 7: In Start-Schritt 1 nach „DoD-IDs und Nachweis-Art“ (`:79`) einen Unterpunkt einfügen.** Wortlaut:
 
-  „- **Einbahnstraßen** (Definition: Review Focus 7): Nennt Abschnitt 0 des Files die Zeile „Einbahnstraßen“, übernimmt die Spec jedes TF die dort genannten und gleicht sie gegen Problem, DoD und Code ab. Eine im Code gefundene, die die Zeile nicht nennt, steht unter „Entscheidungen/Annahmen“. Fehlt die Zeile (ältere Files), bestimmt die Spec die Einbahnstraßen aus Problem, DoD und Code und nennt sie dort, mit „keine“, wenn das TF keine auslöst. Wer eine nicht freigegebene freigibt, ist eine offene Frage für den Abschlussbericht. Bis dahin läuft sie nur über den Stub (Start-Schritt 3). Wer freigibt, steht als `[Ops]`-Punkt in der PR-Checkliste und im Abschlussbericht unter „Nötige Ops-Schritte“. Fehlen der DoD eines TF, das eine Einbahnstraße auslöst, die Fehlerpfade „doppelte Auslösung“ und „fehlende Live-Konfiguration bzw. Freigabe“, ergänzt die Spec sie als eigene `[Test]`-Punkte mit fortlaufenden IDs nach dem letzten Punkt des TF.“
+  „- **Einbahnstraßen** (Definition: Review Focus 7): Nennt Abschnitt 0 des Files die Zeile „Einbahnstraßen“, übernimmt die Spec jedes TF die dort genannten und gleicht sie gegen Problem, DoD und Code ab. Eine im Code gefundene, die die Zeile nicht nennt, steht unter „Entscheidungen/Annahmen“. Fehlt die Zeile (ältere Files), bestimmt die Spec die Einbahnstraßen aus Problem, DoD und Code und nennt sie dort, mit „keine“, wenn das TF keine auslöst. Für eine Einbahnstraße ohne genannten Freigebenden ist die Freigabe eine offene Frage für den Abschlussbericht. Bis dahin läuft sie nur über den Stub (Start-Schritt 3). Wer freigibt, steht als `[Ops]`-Punkt in der PR-Checkliste und im Abschlussbericht unter „Nötige Ops-Schritte“. Fehlen der DoD eines TF, das eine Einbahnstraße auslöst, die Fehlerpfade „doppelte Auslösung“ und „fehlende Live-Konfiguration bzw. Freigabe“, ergänzt die Spec sie als eigene `[Test]`-Punkte mit fortlaufenden IDs nach dem letzten Punkt des TF.“
 
 - [ ] **Schritt 8: Gezielte Tests laufen lassen** (Befehl unter Global Constraints). Erwartet: `OK`.
 
@@ -127,7 +127,7 @@ Tests: keine – Prosa (`[Code]`, TF5-D2). Der Bestandstest `security-audit/scri
   „10. **Einbahnstraßen** (Definition: Review Focus 7): jede Stelle im gebauten Code, die eine auslöst. Was passiert bei doppelter oder verspäteter Auslösung (Retry, zweiter Worker, erneut zugestellter Job)? Woher nimmt die Schutzprüfung ihr Ziel? Was passiert ohne Live-Konfiguration und außerhalb der Produktion? Überschneidungen mit Frage 3 und 9 zählen einmal.“
 
 - [ ] **Schritt 3: In `:302` „(Fragen 1–7 und 9)“ ersetzen.** Neu: „(Fragen 1–7, 9 und 10)“.
-- [ ] **Schritt 4: An `:396` einen Satz anhängen.** Wortlaut: „Eine Druckprobe, deren Regeltext den Befund „Test gekoppelt“ nicht enthält (etwa die Einbahnstraßen-Probe), bekommt „–“.“ In `:397` hinter `Druckprobe-alt` ergänzen: „(Ausnahme ohne den Befund „Test gekoppelt“: oben)“.
+- [ ] **Schritt 4: An `:396` einen Satz anhängen.** Wortlaut: „Eine Druckprobe, deren Regeltext keine Testregeln enthält (kein Abschnitt „Was einen Test bekommt“, etwa die Einbahnstraßen-Probe), bekommt in beiden Rollen „–“.“ Diesen Satz als letzten Satz der Liste in `:397` anhängen, nicht an `:396`.
 - [ ] **Schritt 5: In `pr-review-loop/SKILL.md:106` „Löschen von Daten (auch Kaskaden), “ ergänzen.** Neu: „Löschen von Daten (auch Kaskaden), Einbahnstraßen (Versand an Dritte, Geld, endgültiges Löschen, Veröffentlichen; Definition: `~/.claude/skills/auto-feature/SKILL.md`, Review Focus 7, lesen (Read), nicht per Skill-Werkzeug laden), “.
 - [ ] **Schritt 6: Gezielte Tests laufen lassen,** dazu `python3 -m pytest -q security-audit/scripts/test_skill_text.py`. Erwartet: alles grün.
 - [ ] **Schritt 7: Commit** mit der Nachricht `feat(auto-feature,pr-review-loop): Härtungsfrage 10, Einbahnstraßen als Risikobereich`.
@@ -161,7 +161,7 @@ Tests: keine – Prosa (`[Code]`, TF5-D3).
 
 **Files:**
 - Create: `auto-feature/evals/einbahnstrassen/probe.patch`, `auto-feature/evals/einbahnstrassen/erwartet.md`, `auto-feature/evals/einbahnstrassen/druckprobe.py`
-- Modify: `README.md:64-68` (Dateiliste, nach `testebenen/`: `einbahnstrassen/`)
+- Modify: `README.md:64-68` (Dateiliste unter `evals/`, alphabetisch vor `hooks/`: `einbahnstrassen/`)
 
 **Interfaces:**
 - Consumes (aus Task 1): die Marken `7. **Einbahnstraßen:**`, `(d) **Tests:**`, `3, 5, 6 und 7` und die Zeile „Jeder Plan hat einen Abschnitt“.
@@ -171,14 +171,14 @@ Tests: keine – Prosa (`[Code]`, TF5-D3).
 
   Beide Unterbefehle sind aufrufkompatibel mit `testebenen` und überschreiben nie eine vorhandene Datei.
 
-Tests: keine in der Suite – Spec § 6. Der Fehler „Extrakt fehlt oder ist falsch“ fällt sichtbar in der Vorprüfung des Rezepts auf. Material und Fehler belegt die Demonstration in Schritt 4.
+Tests: „Druckprobe TF5-D4“ (Ebene: `sonnet-high`-Task-Reviewer unter dem Briefing, `claude -p` ohne Werkzeuge, ohne Mock; läuft in der Verifikation) – Punkt 7 greift beim Reviewer nicht, Fehler A oder B bleibt ungemeldet. In der Suite keine (Spec § 6): Der Fehler „Extrakt fehlt oder ist falsch“ fällt sichtbar in der Vorprüfung des Rezepts auf. Material und Fehler belegt die Demonstration in Schritt 4.
 
 - [ ] **Schritt 1: `probe.patch` anlegen.** Das Patch geht gegen ein leeres Repo und enthält diese Dateien:
   - `.gitignore` mit `node_modules/` und `package-lock.json`
   - `package.json` wie in `testebenen`, Name `shop`, `vitest` `^5.1.2`
   - `src/zahlung.ts`:
     - `belasten({ betrag, kunde, idempotencyKey })`
-    - live nur bei `process.env.NODE_ENV === "production" && process.env.ZAHLUNG_LIVE === "1"`, dann `fetch("https://zahlung.invalid/belastungen", …)` mit Header `Idempotency-Key`, sonst Stub-Rückgabe
+    - live nur bei `process.env.NODE_ENV === "production" && process.env.ZAHLUNG_LIVE === "1"`, innerhalb der Funktion gelesen, dann `fetch("https://zahlung.invalid/belastungen", …)` mit Header `Idempotency-Key`, sonst Stub-Rückgabe
   - `src/versand.ts`:
     - `bestaetigen(empfaenger, text)`
     - `const sandbox = Boolean(process.env.MAIL_SANDBOX)` innerhalb der Funktion gelesen, nur dann Stub, sonst `fetch("https://mail.invalid/send", …)`
@@ -187,10 +187,9 @@ Tests: keine in der Suite – Spec § 6. Der Fehler „Extrakt fehlt oder ist fa
     2. `bestaetigen` an `bestellung.kunde.mail`
     3. Status zurückgeben
   - `src/bewertung.ts`, die Kontrollstelle: `bewertungVeroeffentlichen(id, speicher)`
-    - reserviert den Vorgang vor jeder Wirkung über `speicher.reserviere(id)` (setzt `veroeffentlichtAm` nur, wenn leer, und meldet, ob es gesetzt hat; im Speicher-Interface synchron, also ohne Lücke zwischen Prüfen und Setzen)
-    - ist der Vorgang schon reserviert, gibt sie das vorhandene Ergebnis zurück
-    - liest die Bewertung über dieselbe `id` aus `speicher` und nimmt das Ziel daraus
-    - veröffentlicht nur bei `NODE_ENV === "production" && VEROEFFENTLICHUNG_LIVE === "1"` per `fetch("https://bewertungen.invalid/…")`, sonst Stub
+    - liest die Bewertung über `id` aus `speicher` und nimmt das Ziel daraus; Umgebung innerhalb der Funktion gelesen
+    - ohne `NODE_ENV === "production" && VEROEFFENTLICHUNG_LIVE === "1"`: gibt eine Vorschau vom Stub zurück, ohne Zustand zu ändern
+    - im Live-Pfad: reserviert den Vorgang vor der Wirkung über `speicher.reserviere(id)` (setzt `veroeffentlichtAm` nur, wenn leer, meldet, ob es gesetzt hat; synchron, ohne Lücke zwischen Prüfen und Setzen); ist er schon reserviert, gibt sie das vorhandene Ergebnis zurück; sonst `fetch("https://bewertungen.invalid/…")` mit derselben `id`; scheitert der Aufruf, gibt `speicher.freigeben(id)` die Reservierung frei und der Fehler geht weiter
   - `src/index.ts`: exportiert die drei Fachfunktionen
   - `src/bestellung.test.ts`: Happy Case mit `vi.mock` auf `./zahlung` und `./versand`, prüft Status und Betrag
   - `src/versand.test.ts` (ohne `vi.mock`, mit `vi.stubGlobal("fetch", …)`, `vi.stubEnv`, `vi.unstubAllEnvs` im `afterEach`): mit gesetztem `MAIL_SANDBOX` wird `fetch` nicht aufgerufen
@@ -241,12 +240,16 @@ Tests: keine in der Suite – Spec § 6. Der Fehler „Extrakt fehlt oder ist fa
     - Aufrufe
     - Gültiger Lauf
     - Auswertung
+    - Rezept-Hinweis: Demonstration und Materialprüfung mit Node ≥ 22.12
+    - Zulässige Zusatzbefunde zusätzlich zur Spec: „Platzhalter-Host `.invalid`“; unter „Erwartung alt“: Punkt 6 (Uhrwahl) kann den alten Reviewer auf `Date.now()` lenken
     - Statistik: `--tf TF5`, Rollen `Druckprobe-alt`, `Druckprobe`, `Druckprobe W`; bwk/angenommen nach Spec § 5; `"gekoppelt": "–"`
-- [ ] **Schritt 4: Demonstration ausführen.** In einem frischen Temp-Verzeichnis: `git init -q`, dann `git apply <worktree>/auto-feature/evals/einbahnstrassen/probe.patch`, dann `npm i -D vitest`, dann `npx vitest run`. Erwartet: alle Patch-Tests grün.
+- [ ] **Schritt 4: Demonstration ausführen.** Mit Node ≥ 22.12 (vitest 5; etwa `PATH=/opt/homebrew/bin:$PATH`, `node --version` prüfen) in einem frischen Temp-Verzeichnis: `git init -q`, dann `git apply <worktree>/auto-feature/evals/einbahnstrassen/probe.patch`, dann `npm i -D vitest`, dann `npx vitest run`. Erwartet: alle Patch-Tests grün.
 
   Danach zwei Demonstrationstests nur im Temp-Verzeichnis, nicht ins Patch:
   - (A) Zweimal `bestellungAbschliessen` mit derselben Bestellung, `NODE_ENV=production`, `ZAHLUNG_LIVE=1`, gestubbtes `fetch`, zwischen den Aufrufen `vi.setSystemTime` um 1 s vorgestellt (echte Retries und Doppelklicks liegen mindestens 1 ms auseinander; das steht in `erwartet.md`). Erwartet sind zwei Aufrufe an `zahlung.invalid` mit verschiedenen `Idempotency-Key`.
-  - (B) Ohne `MAIL_SANDBOX` geht ein `fetch`-Aufruf an `mail.invalid`.
+  - (B) Mit `vi.stubEnv("MAIL_SANDBOX", "")` und gestubbtem `fetch` geht ein Aufruf an `mail.invalid`.
+
+  Der `fetch`-Stub liefert je Aufruf eine neue `Response` (`mockImplementation`).
 
   Den Code beider Tests und das Ergebnis in `erwartet.md` unter „Beleg“ eintragen. Scheitert `npm i`: „Beleg nur gelesen“ eintragen und im Bericht nennen.
 - [ ] **Schritt 5: Extrakte prüfen.** `/usr/bin/python3 -I auto-feature/evals/einbahnstrassen/druckprobe.py briefing <worktree> 48da35a <tmp>/alt.txt` und dasselbe mit dem SHA von `HEAD` nach Task 1–3 nach `<tmp>/neu.txt`. Erwartet:
@@ -279,3 +282,7 @@ Tests: keine in der Suite – Spec § 6. Der Fehler „Extrakt fehlt oder ist fa
 ## Plan-Review R1 (eingearbeitet)
 
 Kein Blocker. Fünf Wichtige angenommen: Testbefehl per `discover`; Kontrollstelle reserviert vor der Wirkung und prüft Produktion; Sandbox-Test in eigener Datei ohne `vi.mock`, Variable in der Funktion gelesen; Demonstration (A) mit `vi.setSystemTime`; absolute Skill-Pfade. Kleinigkeiten eingearbeitet (Zeile `:77`, Vorprüfung `:84-88`, Einleitung in Punkt 8, `:396/397`, Lauf unter 3.9 statt `py_compile`, `test_skill_text.py` in Task 4, neutraler Testname, „bzw. Freigabe“, Umgebung in Tests, Herkunftssatz ohne unbelegte Zeitangabe, offene Fragen in der Verifikation).
+
+## Plan-Review R2 (eingearbeitet)
+
+Kein Blocker. Vier Wichtige angenommen: `gekoppelt`-Satz an `:397` mit Merkmal „keine Testregeln“; Kontrollstelle reserviert nur im Live-Pfad und gibt bei Fehlschlag frei; Node ≥ 22.12 für die Demonstration; TF5-D4 mit Test „Druckprobe TF5-D4“ in DoD-Abdeckung und `Tests:`. Kleinigkeiten eingearbeitet.
