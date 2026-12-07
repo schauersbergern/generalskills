@@ -245,6 +245,14 @@ class Auswertung(Basis):
         # nur Delta- und abgebrochene Zeilen: keine Warnung, auch bei Herkunft auto-feature
         r = stand("Herkunft: auto-feature", [zeilen[2], zeilen[3]])
         self.assertNotIn("frueher fehlt", r.stderr)
+        # Härtung TF7, Frage 8: Nur die Zeile „- Herkunft: auto-feature“ zählt, nicht jede Kopfzeile, die das Wort nennt
+        # (ein von Hand geöffneter PR gegen den Skill selbst, „feat(auto-feature): …“, hat Herkunft sonst). Sonst
+        # warnte summarize dort vor einem frueher, das „–“ sein soll, und summarize-all zählte den PR mit.
+        datei = os.path.join(self.d, "skill-pr.md")
+        self.datei = datei
+        self.add("Review R1 Korrektheit", 1000, "--bwk", "0/1/0", "--kopf", "Herkunft: sonst", "--kopf",
+                 "PR: feat(auto-feature): Spalte frueher")
+        self.assertNotIn("frueher fehlt", lauf("summarize", datei).stderr)
         # „auto-feature“ nur im Kopf zählt: dieselbe Zeile hinter der ersten Tabelle ist keine Herkunft
         datei = os.path.join(self.d, "spaet.md")
         self.datei = datei
