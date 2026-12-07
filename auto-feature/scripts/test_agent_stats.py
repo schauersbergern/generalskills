@@ -1568,6 +1568,15 @@ class Anhebung(Basis):
         self.assertIn("„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(lies(datei, "rb"), vorher)
+        # Härtung TF7, Frage 8: Steht frueher schon in der Datei und ändert die Eingabe nur angenommen (in einem späteren
+        # Aufruf, etwa beim Nachzählen), gilt die Prüfung auch: Freitext und ein Nenner unter frueher gehen nicht durch.
+        mit_frueher = lies(frisch, "rb")  # Zeile 2: angenommen 3, frueher 2
+        for eingabe in ('{"nr": 2, "angenommen": 1}', '{"nr": 2, "angenommen": "8/8"}'):
+            with self.subTest(eingabe=eingabe):
+                r = lauf("bewerte", frisch, input=eingabe)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher", r.stderr)
+                self.assertEqual(lies(frisch, "rb"), mit_frueher)
 
     def test_neue_datei_aus_add_hat_18_spalten(self):
         # Sonst stünde über den 18-Zellen-Zeilen ein kürzerer Kopf, bis ein späteres Schreiben ihn anhebt; eine
