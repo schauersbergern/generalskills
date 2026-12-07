@@ -1,0 +1,147 @@
+# TF7 Selbstbewertung der Hauptsession messen – Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** `pr-review-loop` gleicht bestätigte Befunde mit früheren Urteilen der Hauptsession (B, D, E2) ab und markiert Treffer mit `Früher:`. `agent-stats.py` bekommt die 18. Spalte `frueher` samt Anhebung, Fremdkopf-Schutz, Nenner-Prüfung und Warnung, `summarize-all` den Block „Selbstbewertung“ mit Abbruchkriterium bei 20 PRs.
+
+**Architecture:** Alles Prüfbare sitzt in `auto-feature/scripts/agent-stats.py` (Spalte, Anhebung, `bewerte`, Warnung in `summarize`, Block in `summarize-all`). Der Abgleich selbst ist Prosa in `pr-review-loop/SKILL.md`; `fix-findings` und `auto-feature` bekommen Prosa.
+
+**Tech Stack:** Python 3 (nur Standardbibliothek), Markdown.
+
+**Spec:** `docs/superpowers/specs/2026-12-07-tf7-selbstbewertung-design.md` (Stand `2de8c06`), bindend. Zeilen beziehen sich auf die Basis `d6321fc`.
+
+## Global Constraints
+
+- **Öffentliches Repo:** keine Namen privater Repos oder von Kunden in Commits, Skilltext, Testdaten.
+- **Nicht ändern:** `~/.claude/settings.json`, `~/.claude/skills/`, `~/.claude/agents/`, `agentic-guardrails`; Content-Skills; `security-audit/`; `auto-feature/evals/`; das Feature-File.
+- **Skill-Prosa:** Bestehende Inline-Stücke mit `agent-stats.py` bleiben in allen vier Workflow-Skills wörtlich (Schlüssel in `EINSTUFUNG` von `auto-feature/hooks/test_hauptsession_befehle.py`). Neue Inline-Stücke mit `git`, `cd`, `rm`, `gh`, `tee`, `sed`, `pr-check.py`, `agent-stats.py`, `marke.py` oder losem `<`/`>` vermeiden; wo unvermeidbar, Eintrag in `EINSTUFUNG` im selben Task.
+- **`ROLLEN` und `PRAEFIX` bleiben unverändert** (`hauptsession.py` liest sie per `ast` unter Python 3.9).
+- **Commit-Trailer:** `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **Gezielte Tests je Task** (nicht die ganze Suite):
+  - Skript: `python3 auto-feature/scripts/test_agent_stats.py <Klasse> …`
+  - Prosa: `/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*_befehle.py'` und `cd security-audit && python3 -m pytest -q scripts/test_skill_text.py`
+
+## Review Focus
+
+Feste Checkliste (`auto-feature/SKILL.md`, „Plan (C): Review Focus“):
+
+1. Sperren – trifft nicht zu: keine Sperre; `agent-stats.py` schreibt wie bisher per Vergleich mit dem gelesenen Stand (`lies_datei`), daran ändert TF7 nichts.
+2. Werte an Prisma/PostgreSQL – trifft nicht zu: keine DB.
+3. Transaktions-Timeouts – trifft nicht zu: keine Transaktion.
+4. Org-/Owner-Scope – trifft nicht zu: kein Modul mit Abfragen über Mandanten.
+5. Testaufbau mit genug Quellen – trifft nicht zu: keine Zusammenführungs- oder Nebenläufigkeitstests. (Die PR-Zählung über mehrere Dateien ist kein Nebenläufigkeitsthema; sie hat ihren Test in Task 3.)
+6. Uhrsprung bei Sperren – trifft nicht zu: keine Sperre, kein Lease.
+7. Einbahnstraßen – trifft nicht zu: TF7 schreibt nur Dateien unter Temp-Verzeichnissen der Tests und Markdown im Repo.
+
+TF-spezifisch (ab 8):
+
+8. **Fremdkopf strukturell, Nachbartabellen frei** (Spec § 4.4): Kopf = Zeile vor der Trennzeile; Threads-, Auswertungs-, Runden-Tabellen blockieren nichts; „14b“ ist Datenzeile. → Task 1; die Bestandstests `test_import_nach_summarize_write_landet_in_der_tabelle` und `test_alte_datei_import_zweimal` müssen grün bleiben (fangen dateiweite Prüfung bzw. „14b als Kopf“).
+9. **Abwärtskompatibilität:** `SUMMARIZE_ALT` bleibt byte-gleich, `SUMMARIZE_ALL_ALT` bis auf den neuen Block. → Task 1 (Anhebung), Task 3 (Block).
+10. **Alles oder nichts in `bewerte`:** erst alle Eingabezeilen prüfen (Typ, Fremdkopf, Nenner), dann schreiben. → Task 2, Test „frueher Typen und Nenner“.
+11. **Nenner-Prüfung auf der Ergebniszeile**, auch wenn eine spätere Eingabe nur `angenommen` ändert (Spec § 4.5). → Task 2, derselbe Test.
+12. **Division durch 0 und Schwelle** (Spec § 4.6). → Task 3, Test „Selbstbewertung“.
+13. **Befehls- und Skilltext-Tests der Prosa** bleiben grün (`EINSTUFUNG`, `test_skill_text.py`). → Task 4, Task 5.
+14. **Spaltenindex statt „letzte Zelle“:** Wo der Code heute `c[-1]` oder `c[16]` für `gekoppelt` nimmt, muss er nach der Anhebung `c[16]` behalten und `frueher` aus `c[17]` lesen. → Task 1, Task 2.
+
+## DoD-Abdeckung
+
+- TF7-D1 → Task 4, Code
+- TF7-D2 → Task 2, Test „frueher Typen und Nenner“ (`test_bewerte_gekoppelt_typen`, erweitert) und „Zelle zählt nur reine Ziffern“ (`test_gekoppelt_zelle_zaehlt_nur_reine_ziffern`, nachgezogen)
+- TF7-D3 → Task 1, Test `test_alte_datei_zahlen_und_anhebung` (auf 18), neuer Test „17er-Standarddatei“, `test_alte_datei_import_zweimal` (auf 18), Handformat-Test (erweitert)
+- TF7-D4 → Task 3, Test „Selbstbewertung in summarize-all“, `SUMMARIZE_ALL_ALT` mit „–“-Block
+- TF7-D5 → Task 4 (`pr-review-loop`), Task 5 (`auto-feature`), Code
+- TF7-D6 → PR-Checkliste (Ops)
+
+## Agent-Typen (Effort-Regel, Messphase Implementierer)
+
+- Task 1: Dateiformat (Storage), ungerade → `Impl-V T1` (`sonnet-xhigh`); Task-Review `sonnet-high`.
+- Task 2: `bewerte`/`lies_zeilen`/Warnung, gerade → `Impl-M T2` (`sonnet-high`).
+- Task 3: `summarize-all`, ungerade → `Impl-V T3` (`sonnet-xhigh`).
+- Task 4, Task 5: Prosa → `Impl T4`, `Impl T5` (`sonnet-high`); laufen parallel zu Task 1–3 (andere Dateien).
+
+Reihenfolge: Task 1 → Task 2 → Task 3 (dieselbe Datei). Task 4 und Task 5 parallel dazu, nur eigene Dateien stagen.
+
+---
+
+### Task 1: 18. Spalte, Anhebung, Fremdkopf
+
+**Files:**
+- Modify: `auto-feature/scripts/agent-stats.py` (`SPALTEN` `:58-62`, `agenten_ende` `:157-170`, `hebe_an` `:186-210`, `cmd_add` `:326`/`:361-377`, `cmd_import` `:944`/`:1003`/`:1018-1036`, `cmd_bewerte` `:1057` nur Anhebung und Fremdkopf-Abbruch), `auto-feature/scripts/test_agent_stats.py` (`KOPF16`/`KOPF17` `:1010`, `ALT16` `:1028`, `angehoben` `:1113`, Klasse `Anhebung` `:1158-1272`, `Import.test_neue_datei_aus_import_hat_17_spalten` `:959`, `Import.test_alte_datei_import_zweimal` `:965`)
+
+**Interfaces:**
+- Produces: `SPALTEN` mit 18 Einträgen (`frueher` am Ende), eine Konstante für den 17er-Standardkopf; eine Funktion, die je Zeilenindex den Block-Status liefert (Standard, fremd, sonstig, kopflos), von `hebe_an`, `agenten_ende` und `cmd_bewerte` genutzt; Fehlermeldung bei Fremdkopf mit Ausweg (Spec § 4.4).
+
+Tests:
+- `test_alte_datei_zahlen_und_anhebung` (CLI `summarize`/`summarize-all`/`add`/`bewerte`, ohne Mock), auf 18 nachgezogen inkl. kopfloser Zeile 95 – fängt eine Anhebung, die alte Dateien bricht oder Werte verschiebt (TF7-D3).
+- „17er-Standarddatei“ (CLI, ohne Mock), neu: `ALT16` einmal mit dem Stand vor TF7 angehoben (die Fixture ist der fertige Text: `angehoben(gek=…)` mit kopfloser 17er-Zeile 95, wie ihn `d6321fc` schreibt), dann `summarize` = `SUMMARIZE_ALT`; nach `add` jede Datenzeile 18 Zellen, `gekoppelt` an Stelle 17; `bewerte {"nr":95,"frueher":1}` ohne Traceback (Feld `frueher` kommt in Task 2; in Task 1 prüft der Test mit `gekoppelt` auf Zeile 95, Task 2 ergänzt `frueher`); eine 17er-Zeile unter einem 18er-Kopf wird beim nächsten `bewerte` aufgefüllt – fängt den IndexError der kopflosen 17er-Zeile und stillen Verlust bei älteren Skriptständen (TF7-D3).
+- Handformat-Test (`test_kopf_mit_eigener_17_spalte_bleibt_die_tabelle`, inhaltlich geändert, zieht nach `Import`, weil er `import` braucht): Kopf mit `KOPF16 + ["Notiz"]` und einer Datenzeile; `add`, `import` und `bewerte` enden mit Exit ≠ 0, Meldung nennt den Ausweg, Datei byte-gleich – fängt das Überschreiben einer fremden Spalte (TF7-D3).
+- `test_alte_datei_import_zweimal` (CLI `import`, Transkript-Fixture), auf 18 nachgezogen – fängt doppelte Einträge nach der Anhebung (TF7-D3).
+- `test_neue_datei_aus_add_hat_17_spalten`/`…_import_hat_17_spalten`: nur Konstante und Name auf 18 (kein inhaltlicher Umbau).
+
+- [ ] **Schritt 1:** Tests umstellen bzw. neu schreiben (rot): `SPALTEN`-Erwartungen auf 18, `angehoben` liefert 18 Zellen, 17er-Fixture, Handformat mit Datenzeile.
+- [ ] **Schritt 2:** `SPALTEN` + 17er-Konstante; Block-Status-Funktion nach Spec § 4.4 (Tabellenblock, Kopf vor Trennzeile, Datenzeile = ≥ 16 Zellen und Ziffer vorn, Standard/Fremd).
+- [ ] **Schritt 3:** `hebe_an`: Standardköpfe → `SPALTEN`, deren Trennzeile → 18 × `---`; Datenzeilen mit 16/17 Zellen außerhalb von Fremdkopf-Blöcken → 18 mit „–“.
+- [ ] **Schritt 4:** `agenten_ende`: erster Standardkopf als Ziel, Fremdköpfe überspringen; ohne Standardkopf mit Fremdkopf-Ziel → Abbruch in `add`/`import` (Exit ≠ 0, nichts geschrieben). `import`-Update einer Zeile im Fremdkopf-Block und `bewerte` dort → derselbe Abbruch. `add`/`import` schreiben 18 Zellen, das Update lässt `c[16]` und `c[17]` stehen.
+- [ ] **Schritt 5:** `python3 auto-feature/scripts/test_agent_stats.py Anhebung Import Schreiben Auswertung SkillStand Fortsetzung` grün; Commit `feat(agent-stats): 18. Spalte frueher, Anhebung und Fremdkopf-Schutz (TF7-D3)`.
+
+### Task 2: `bewerte frueher`, Nenner-Prüfung, Lesen, Warnung
+
+**Files:**
+- Modify: `auto-feature/scripts/agent-stats.py` (`BEWERTBAR` `:1050`, `cmd_bewerte` `:1053-1101`, `lies_zeilen` `:414-434`, `cmd_summarize` `:472-490`), `auto-feature/scripts/test_agent_stats.py` (`Anhebung.test_bewerte_gekoppelt_typen`, `Anhebung.test_gekoppelt_zelle_zaehlt_nur_reine_ziffern`, neuer Test in `Auswertung`, Ergänzung „17er-Standarddatei“ um `frueher` auf Zeile 95)
+
+**Interfaces:**
+- Consumes: `SPALTEN`, Block-Status aus Task 1.
+- Produces: Zeilen-Dict aus `lies_zeilen` mit `frueher` und `angenommen` (int oder None; nur reine Ziffern 0–9), Feld `frueher` in `bewerte`, Warnung in `summarize` (stderr).
+
+Tests:
+- „frueher Typen und Nenner“ (`test_bewerte_gekoppelt_typen`, inhaltlich erweitert; CLI `bewerte`, ohne Mock): dieselben ungültigen Werte für beide Felder, Meldung nennt Feld und Eingabezeile, `gekoppelt`-Meldung wörtlich; `frueher` 2 bei `angenommen` „8/8“ und bei `angenommen` 1 → Exit ≠ 0, byte-gleich; `angenommen` 3 und `frueher` 2 in einer Zeile gültig; danach nur `angenommen` 1 → Exit ≠ 0 – fängt geschriebene ungültige Werte und einen Nenner unter `frueher` (TF7-D2).
+- „Zelle zählt nur reine Ziffern“ (`test_gekoppelt_zelle_zaehlt_nur_reine_ziffern`, nachgezogen): ersetzt die Zellen per Spaltenindex statt „letzte Zelle“ und gilt für `gekoppelt` und `frueher` – fängt Traceback bei „²“ und Präfix-Treffer (TF7-D2).
+- „Warnung frueher fehlt“ (CLI `summarize`, ohne Mock), neu: Datei mit `- Herkunft: auto-feature` vor der Tabelle und `Review R1 Korrektheit` ohne `frueher` → stderr nennt die Nummer; mit Wert oder mit `- Herkunft: sonst` keine Warnung – fängt ein vergessenes `frueher`, das sonst still aus der Zählung fällt.
+- „17er-Standarddatei“ (aus Task 1) ergänzt `bewerte {"nr":95,"frueher":1}` – Teil des Tests aus Task 1, kein neuer Test.
+
+- [ ] **Schritt 1:** Tests erweitern/neu (rot).
+- [ ] **Schritt 2:** `BEWERTBAR["frueher"] = 17`, Typprüfung wie `gekoppelt` mit feldbezogener Meldung; Nenner-Prüfung auf der Ergebniszeile nach Anwendung jeder Eingabezeile, alles vor dem Schreiben.
+- [ ] **Schritt 3:** `lies_zeilen`: `frueher` aus `c[17]`, `angenommen` aus `c[12]`, jeweils nur reine Ziffern 0–9, sonst None.
+- [ ] **Schritt 4:** `cmd_summarize`: Herkunft = genau die Zeile `- Herkunft: auto-feature` vor der ersten Tabelle; Warnung für Zeilen mit Rolle `Review R1 …` ohne `frueher`.
+- [ ] **Schritt 5:** `python3 auto-feature/scripts/test_agent_stats.py Anhebung Auswertung Import` grün; Commit `feat(agent-stats): bewerte frueher mit Nenner-Prüfung, Warnung bei fehlendem frueher (TF7-D2)`.
+
+### Task 3: Block „Selbstbewertung“ in `summarize-all`
+
+**Files:**
+- Modify: `auto-feature/scripts/agent-stats.py` (`cmd_summarize_all` `:637-717`, neue Funktion für den Block), `auto-feature/scripts/test_agent_stats.py` (`SUMMARIZE_ALL_ALT` `:1065`, neuer Test in `Messphasen` oder eigener Klasse)
+
+**Interfaces:**
+- Consumes: `frueher`, `angenommen` aus `lies_zeilen` (Task 2), `tf_norm`, Herkunft-Erkennung aus Task 2.
+
+Tests:
+- „Selbstbewertung in summarize-all“ (CLI `summarize-all --root`, ohne Mock), neu: mehrere Dateien mit Werten → n, Summen, Quote „12,5 %“-Format; gleicher PR als „PR12“ und „12“ im selben Repo = 1, gleiche Nummer im anderen Repo = 2; `Herkunft: sonst` und Freitext-`angenommen` zählen nicht; n ≥ 1 mit Σ 0 → Quote „–“; 19 → „läuft (19 von 20 PRs)“, 20 → „Entscheidung des Users fällig“; ohne Zeile „–“-Satz – fängt falsche PR-Zählung, Division durch 0, verschobene Schwelle, 0 statt „–“ (TF7-D4).
+- `test_alte_datei_zahlen_und_anhebung` über `SUMMARIZE_ALL_ALT`: Referenz bekommt den „–“-Block am Ende (Assertion-Änderung, kein neuer Test).
+
+- [ ] **Schritt 1:** Test und Referenz (rot).
+- [ ] **Schritt 2:** Block nach Spec § 4.6 (`## Selbstbewertung`, Tabelle, Statuszeile), nach dem `messphasen`-Aufruf, `--seit` gilt, `--nach-version` nicht; (Repo klein, `tf_norm`).
+- [ ] **Schritt 3:** `python3 auto-feature/scripts/test_agent_stats.py Anhebung Messphasen SkillStand Auswertung` grün; Commit `feat(agent-stats): Block Selbstbewertung in summarize-all (TF7-D4)`.
+
+### Task 4: Prosa `pr-review-loop` und `fix-findings`
+
+**Files:**
+- Modify: `pr-review-loop/SKILL.md` (Schritt 3 `:157-166`, Befundformat `:256-269`, Agent-Statistik `:292-293`, Auswertung `:297`), `fix-findings/SKILL.md` (Ablauf 2 `:90-94`, Entscheidungstabelle `:146-155`)
+
+Tests: keine – Prosa; die Befehls- und Skilltext-Tests laufen als Regression.
+
+- [ ] **Schritt 1:** Schritt 3: Abgleich nach Spec § 4.1 (Wann, Quellentabelle mit Klassen inkl. Reasoning-Weg, Ausschlüsse, Vorrang „offen“, Treffer inkl. Ausnahme „trifft nicht zu“, Folgezeile, ohne Treffer keine Zeile).
+- [ ] **Schritt 2:** Befundformat: Folgezeile `Früher:` nach `Klasse:`.
+- [ ] **Schritt 3:** Agent-Statistik: neuer Bullet „`frueher` in `bewerte`“ nach dem `gekoppelt`-Bullet (Spec § 4.3: Definition, `angenommen` als Ganzzahl als Bruch der losen Bedeutung, „ausgeliefert“, einmal je Befund, erneut verschickt zählt nicht, Rollen mit Wert/„–“, Nenner-Prüfung). Auswertung: die neue Warnung gehört zu den nachzuholenden.
+- [ ] **Schritt 4:** `fix-findings`: `Früher:` als Teil des Befunds, frühere Ablehnung ist kein Beleg, Entscheidungstabelle nennt die Quelle.
+- [ ] **Schritt 5:** `/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*_befehle.py'` und `cd security-audit && python3 -m pytest -q scripts/test_skill_text.py` grün; Commit `docs(pr-review-loop,fix-findings): Abgleich Früher und Zählung frueher (TF7-D1, TF7-D5)`.
+
+### Task 5: Prosa `auto-feature` und README
+
+**Files:**
+- Modify: `auto-feature/SKILL.md` (Agent-Statistik `:439-475`, Abschlussbericht `:429`), `README.md` (`:18`)
+
+Tests: keine – Prosa; die Befehls- und Skilltext-Tests laufen als Regression.
+
+- [ ] **Schritt 1:** Spaltenliste mit `frueher`; Bullet „Spalte `frueher`“ (Anhebung 16/17 → 18, Fremdkopf mit Abbruch, ältere Skriptstände); `bewerte` nennt das Feld mit Typ- und Nenner-Prüfung; Bullet „Zählung `frueher`“ (Rollen mit Wert/„–“, Verweis auf `pr-review-loop`); `summarize` nennt die neue Warnung, `summarize-all` den Block.
+- [ ] **Schritt 2:** Abschlussbericht: Block „Selbstbewertung“ neben den Messphasen, „Entscheidung des Users fällig“ als offene Entscheidung.
+- [ ] **Schritt 3:** README `:18`: Spalten `gekoppelt` und `frueher`, Selbstbewertung in `summarize-all`.
+- [ ] **Schritt 4:** Befehls- und Skilltext-Tests wie Task 4 grün; Commit `docs(auto-feature): Spalte frueher und Block Selbstbewertung (TF7-D5)`.
