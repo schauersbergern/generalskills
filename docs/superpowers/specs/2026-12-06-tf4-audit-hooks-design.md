@@ -45,7 +45,7 @@ $ARGUMENTS
 NS_ARGUMENTE
 ```
 
-`daten` der Marke: `skill_ordner` (realpath der ersten Zeile; muss `SKILL.md` und `scripts/poc.py` enthalten, sonst Exit 2 ohne Marke), `dynamisch` (`true`, wenn ein Wort der zweiten Zeile, nach `shlex.split`, genau `dynamisch` ist; Fehler bei `shlex` → Wortliste per Leerraum), `ausgabe` und `arbeitskopie` (beide `null` bis § 4.2). `starte` beendet wie heute alle anderen Marken der Sitzung. `once` (`"*"`-Eintrag) legt wie in TF2 eine schwache Marke ohne Daten an; jede Regel, die `skill_ordner` braucht, blockt dann mit `NS-MARKE` und dem Startbefehl (`verlange_daten`). `marke.startbefehl("security-audit", sid)` liefert dafür die Heredoc-Form oben (mit dem Hinweis, sie aus dem Skill zu übernehmen), nicht `</dev/null` (R1-K5). Die neuen Fehler der CLI `marke.py` (ungültiger Skill-Ordner, `setze` ungültig) enden mit Exit 2; bestehende Fehler behalten Exit 1 (R2-K2).
+`daten` der Marke: `skill_ordner` (realpath der ersten Zeile; muss `SKILL.md` und `scripts/poc.py` enthalten, sonst Exit 2 ohne Marke), `dynamisch` (`true`, wenn ein Wort der zweiten Zeile, nach `shlex.split`, genau `dynamisch` ist; Fehler bei `shlex` → Wortliste per Leerraum), `ausgabe` und `arbeitskopie` (beide `null` bis § 4.2). `starte` beendet wie heute alle anderen Marken der Sitzung. `once` (`"*"`-Eintrag) legt wie in TF2 eine schwache Marke ohne Daten an, aber nicht, solange die Sitzung eine beendete Marke des Skills hat, die höchstens 48 h alt ist (E12); jede Regel, die `skill_ordner` braucht, blockt dann mit `NS-MARKE` und dem Startbefehl (`verlange_daten`). `marke.startbefehl("security-audit", sid)` liefert dafür die Heredoc-Form oben (mit dem Hinweis, sie aus dem Skill zu übernehmen), nicht `</dev/null` (R1-K5). Die neuen Fehler der CLI `marke.py` (ungültiger Skill-Ordner, `setze` ungültig) enden mit Exit 2; bestehende Fehler behalten Exit 1 (R2-K2).
 
 ### 4.2 Nachtrag `setze`
 
@@ -80,7 +80,7 @@ Nur mit aktiver Marke `security-audit` und ohne `agent_id` (wie TF2). Start-, Se
 - **`audit-lesen`** (Matcher `Read|Grep|Glob`): NS-LESEN (§ 4.4).
 - **`audit-schreiben`** (Matcher `Edit|Write|MultiEdit|NotebookEdit`): Ziel (`file_path`, `notebook_path`) realpath unter `daten.ausgabe` → frei; `ausgabe` noch `null` oder Ziel außerhalb → `NS-AUSGABE` („Write nur im Ausgabeordner; vorher `setze … ausgabe`“).
 - **`audit-werkzeug`** (Matcher `*`, ohne `once`, R2-W3): Bei aktiver Audit-Marke sind nur diese Werkzeuge frei: `Bash`, `Monitor` (dann `audit-bash`), `Read`, `Grep`, `Glob`, `Write`, `Edit`, `MultiEdit`, `Agent`, `Task`, `Skill`, `TodoWrite`, `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`, `ToolSearch` und Namen mit Präfix `mcp__ccd_turn__` (Aufgabenliste der App, keine Shell); `Skill` nur mit einem der fünf Workflow-Skills (`marke.WORKFLOW_SKILLS`; Skills, die als Subagent ohne Audit-Hooks laufen, wären eine Umgehung). Jedes andere Werkzeug (etwa `mcp__terminal__run_in_terminal`, `mcp__ccd_session__start_session`, MCP-Werkzeuge mit Netz) → `NS-WERKZEUG`. Die übrigen Matcher prüfen ihre Werkzeuge zusätzlich.
-- **`skill`** (Matcher `Skill`): wie TF2 (`Skill(security-audit)` beendet eine eigene Marke anderer Skills, `hauptsession.py:1330-1333`; ein erneuter Startbefehl setzt die Audit-Marke neu, R2-K4).
+- **`skill`** (Matcher `Skill`): wie TF2 (`Skill(security-audit)` beendet eine eigene Marke anderer Skills, `hauptsession.py:1330-1333`; ein erneuter Startbefehl setzt die Audit-Marke neu, R2-K4); ruft das Skill-Werkzeug den eigenen Skill erneut auf, entfernt `skill` danach die beendete eigene Marke, damit `once` wieder eine schwache Marke anlegt, E12).
 - **`audit-netz`** (Matcher `WebFetch|WebSearch`): immer `NS-NETZ` (vor `audit-werkzeug`, damit die Meldung die Grundregel nennt). `disallowed-tools` sperrt sie heute schon, gilt laut Grundregel 9 aber womöglich nur bis zur nächsten User-Nachricht.
 
 ### 4.4 Gemeinsame Regeln (`auditregeln.py`) und Subagenten
@@ -169,6 +169,9 @@ Urteile je Schritt `bestanden`/`nicht bestanden`/`nicht auswertbar` wie TF2. Ein
 - **E6 `netzregel.py` bleibt die Quelle der Netzregeln**, auch im Hook (Import per Pfad); zweite Schicht im Nachhinein bleibt.
 - **E7 Regel 7:** `general-purpose` hätte keinen Audit-Hook; Abbruch statt Ersatz (Feature-File-Default).
 - **E8 Eval mit Worktree-Hooks:** `run_eval.py` schreibt die Hookpfade auf `<repo>/auto-feature/` um, wie die Live-Proben; sonst liefe das Eval vor dem Merge gegen `main` ohne die Audit-Modi.
+
+- **E12 `once` ohne `once: true`** (Live-Probe 1, claude 2.1.337): `once: true` im Skill-Frontmatter wird nicht beachtet, der `"*"`-Hook `once` feuert bei jedem Werkzeugaufruf (Probe: 3 von 3 Aufrufen, mit und ohne zweiten `"*"`-Eintrag). Ohne Ausnahme legte er nach jedem Endbefehl eine schwache Marke an (Audit: `NS-MARKE` nach dem Ende; TF2-Skills: Regeln wirkten nach dem Ende weiter). Daher keine schwache Marke neben einer jungen beendeten; ein erneuter Aufruf desselben Skills über das Skill-Werkzeug räumt die beendete weg. Grenzen: ein per `/skill` getippter erneuter Aufruf bekommt keine schwache Marke; nach 48 h legt `once` wieder an. Die Abweichung betrifft das TF2-Verhalten aller Skills.
+- **E13 Probe-Schritt `lesen_sub` statt `netz_suche`**: `disallowed-tools: WebFetch, WebSearch` nimmt WebSearch auch dem Subagenten; der Schritt war nie auswertbar. Ein Read außerhalb der Wurzeln (NS-LESEN) belegt die Subagent-Hooks ebenso.
 
 ## 8. Grenzen
 
