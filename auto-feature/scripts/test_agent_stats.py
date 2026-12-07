@@ -1743,7 +1743,7 @@ class Selbstbewertung(Basis):
 
     def test_zaehlt_pr_summen_und_quote(self):
         # Fängt: falsche PR-Zählung (Dateien statt PRs, Repo oder tf_norm vergessen), Freitext und Präfix-Treffer
-        # im Nenner oder bei frueher, Dateien ohne Herkunft auto-feature, falsches Quote-Format, eine Summe, die
+        # im Nenner oder bei frueher, Zahlen in einer Delta-Review-Zeile (zählt nur Review R1), Dateien ohne Herkunft auto-feature, falsches Quote-Format, eine Summe, die
         # nur den größten oder die Zahl der Zeilen mit Wert nimmt (TF7-D4).
         self.pr_datei("alpha", "2026-12-01-pr12-a.md", [("PR12", "Review R1 Korrektheit", 3, 1),
                                                          ("PR12", "Review R1 Verträge", 1, 0)])
@@ -1752,7 +1752,7 @@ class Selbstbewertung(Basis):
         self.pr_datei("alpha", "2026-12-04-sonst.md", [("PR20", "Review R1 Korrektheit", 100, 50)], herkunft="sonst")
         self.pr_datei("alpha", "2026-12-05-ungueltig.md", [("PR13", "Review R1 Korrektheit", "8/8", 3),
                                                             ("PR13", "Review R1 Verträge", 5, "3 offen"),
-                                                            ("PR13", "Delta-Review R2", 7, "–")])
+                                                            ("PR13", "Delta-Review R2", 7, 4)])  # Zahlen in einer Delta-Zeile: zählt nicht (nur Review R1)
         erwartet = ["## Selbstbewertung", "",
                     "| geprüfte auto-feature-PRs | ausgelieferte Befunde | davon früher abgelehnt | Quote |",
                     "| --- | --- | --- | --- |",

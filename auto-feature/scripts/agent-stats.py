@@ -749,9 +749,10 @@ SELBST_ZIEL = 20  # Abbruchkriterium: geprüfte auto-feature-PRs (Spec TF7 Entsc
 
 
 def selbstbewertung(rows):
-    """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen mit frueher und
-    angenommen als Ziffern; n zählt PRs (Repo klein, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
-    zeilen = [r for r in rows if r["auto"] and r["frueher"] is not None and r["angenommen"] is not None]
+    """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen „Review R1 …“ mit
+    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo klein, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
+    zeilen = [r for r in rows if r["auto"] and ist_review_r1(r) and r["frueher"] is not None
+              and r["angenommen"] is not None]
     kopf = ["## Selbstbewertung", ""]
     if not zeilen:
         return kopf + ["Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher)."]
