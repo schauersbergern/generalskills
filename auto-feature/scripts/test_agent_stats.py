@@ -956,15 +956,54 @@ class Import(Basis):
         r = self.importiere()  # ohne die Störung geht derselbe Import durch und trägt den zweiten Agenten ein
         self.assertEqual(len(self.zeilen()), 2, r.stdout)
 
-    def test_neue_datei_aus_import_hat_17_spalten(self):
+    def test_neue_datei_aus_import_hat_18_spalten(self):
         self.agent("a1", "TF1 Impl T1")
         self.importiere()
         kopf, trenn, zeile = tabellen(lies(self.datei))[0]
-        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF17, 17, 17))
+        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF18, 18, 18))
+
+    def test_kopf_mit_eigener_17_spalte_bleibt_die_tabelle(self):
+        # Ein von Hand um eine Spalte erweiterter Kopf (die ersten 16 Zellen Standard) ist ein Fremdkopf (Spec TF7
+        # § 4.4) und wird nie beschrieben: add, import (neuer Agent und Update einer Zeile) und bewerte enden mit
+        # einer Meldung samt Ausweg, die Datei bleibt byte-gleich. Sonst überschriebe `bewerte gekoppelt` die eigene
+        # 17. Spalte, und `add` schriebe 18 Zellen unter einen Kopf mit 17. Dasselbe gilt für eine noch leere
+        # Handformat-Tabelle (sonst legte `add` dort die erste Zeile an) und für einen anderen Kopf mit Datenzeilen
+        # (16 eigene Spalten, Zahl vorn: `add` setzte seine Zeile dorthin, `bewerte` brächte einen IndexError).
+        kopf = "| " + " | ".join(KOPF16 + ["Notiz"]) + " |"
+        leer = "# Stats\n\n## Agenten\n\n" + kopf + "\n|" + "---|" * 17 + "\n\n## Threads\n"
+        eigen = ("# Stats\n\n## Eigene Tabelle\n\n| " + " | ".join(f"s{n}" for n in range(16)) + " |\n|" + "---|" * 16
+                 + "\n| 1 | " + " | ".join(f"w{n}" for n in range(15)) + " |\n")
+        add_args = ("add", self.datei, "--rolle", "Impl T2", "--typ", "sonnet-xhigh", "--tokens", "1000", "--tf", "TF1",
+                    "--zeit", "2026-12-02 10:00")
+        zeile = ("| 1 | 2026-11-02 09:00 | TF1 | Impl T1 | sonnet-xhigh | sonnet | xhigh | 100 | 100 | 1000 | 1 | – | – "
+                 "| – | – | fertig | meine Notiz |")
+        hand = "# Stats\n\n## Agenten\n\n" + kopf + "\n|" + "---|" * 17 + "\n" + zeile + "\n\n## Threads\n"
+        marke = "\n<!-- agent-stats:importiert a1:1:1 -->\n"  # a1 ist bekannt, das Transkript ist größer: Update
+        self.agent("a1", "TF1 Impl T1")
+        bewerte = {"input": json.dumps({"nr": 1, "gekoppelt": 2})}
+        faelle = {
+            "add": (hand, add_args, {}),
+            "import neuer Agent": (hand, ("import", self.datei, "s1"), {"home": self.home}),
+            "import Update einer Zeile": (hand + marke, ("import", self.datei, "s1"), {"home": self.home}),
+            "bewerte": (hand, ("bewerte", self.datei), bewerte),
+            "add in leere Handformat-Tabelle": (leer, add_args, {}),
+            "add, anderer Kopf mit Datenzeilen": (eigen, add_args, {}),
+            "bewerte, anderer Kopf mit Datenzeilen": (eigen, ("bewerte", self.datei), bewerte),
+        }
+        for name, (inhalt, args, extra) in faelle.items():
+            with self.subTest(befehl=name):
+                with open(self.datei, "w", encoding="utf-8") as f:
+                    f.write(inhalt)
+                r = lauf(*args, stand=ALT16_STAND, **extra)
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("Standardspalten", r.stderr)  # der Ausweg steht in der Meldung
+                self.assertIn("eigene Tabelle", r.stderr)
+                self.assertEqual(lies(self.datei), inhalt)
 
     def test_alte_datei_import_zweimal(self):
         # Zusage TF1-D5: Eine Datei mit 16 Spalten wird beim Import angehoben, ohne dass die Tabelle sich
-        # teilt, ein Agent doppelt eingetragen oder das Urteil „gekoppelt“ beim Aktualisieren überschrieben wird.
+        # teilt, ein Agent doppelt eingetragen oder ein Urteil („gekoppelt“) beim Aktualisieren überschrieben wird.
         with open(self.datei, "w", encoding="utf-8") as f:
             f.write(ALT16)
         # Nichts zu importieren: nichts geschrieben, die Datei bleibt bei 16 Spalten.
@@ -972,7 +1011,7 @@ class Import(Basis):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Nichts Neues", r.stdout)
         self.assertEqual(lies(self.datei), ALT16)
-        # Neuer Agent: Zeile im Block der alten Tabelle (Nummer 96: 95 steht weiter unten), alles auf 17 Spalten.
+        # Neuer Agent: Zeile im Block der alten Tabelle (Nummer 96: 95 steht weiter unten), alles auf 18 Spalten.
         self.agent("a1", "TF1 Impl T9")
         self.importiere(stand=ALT16_STAND)
         text = lies(self.datei)
@@ -980,18 +1019,18 @@ class Import(Basis):
         self.assertEqual(len(tabellen(text)), 3, text)  # keine zweite Agenten-Tabelle
         self.assertEqual([c[0] for c in b0], ["#", "---", "1", "2", "3", "4", "5", "6", "14b", "96"])
         self.assertEqual([c[0] for c in b1], ["#", "---", "90", "91"])
-        self.assertEqual((b0[-1][2:4], b0[-1][16]), (["TF1", "Impl T9"], "–"))
+        self.assertEqual((b0[-1][2:4], b0[-1][16], b0[-1][17]), (["TF1", "Impl T9"], "–", "–"))
         self.assertEqual(len([z for b in tabellen(text) for z in b if z.startswith("| # |")]), 2)
         self.assertEqual(text.count("agent-stats:importiert"), 1)
         for c in b0[2:-1]:  # die alten Zeilen zählen unverändert weiter
             self.assertEqual(c[:16], zell(next(z for z in ALT16.splitlines() if z.startswith(f"| {c[0]} |"))))
-        for c in b0 + b1 + [b2[0]]:
-            self.assertEqual(len(c), 17, c)
+        for c in b0 + b1 + b2:  # auch die kopflosen Zeilen 95 und 14c
+            self.assertEqual(len(c), 18, c)
         # Zweiter Import: nichts doppelt, Datei byte-gleich.
         nach_erstem = text
         self.assertIn("Nichts Neues", self.importiere(stand=ALT16_STAND).stdout)
         self.assertEqual(lies(self.datei), nach_erstem)
-        # Urteil „gekoppelt“ von Hand, danach wächst das Transkript: Import-Update lässt Spalte 17 stehen.
+        # Urteil „gekoppelt“ von Hand, danach wächst das Transkript: Import-Update lässt Spalte 17 und 18 stehen.
         r = lauf("bewerte", self.datei, input=json.dumps({"nr": 96, "gekoppelt": 3}))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.agent("a1", "TF1 Impl T9", nach=[("2026-11-10T10:30:00Z", "2026-11-10T10:31:00Z",
@@ -1001,15 +1040,16 @@ class Import(Basis):
         zeilen = [zell(z) for bl in tabellen(lies(self.datei)) for z in bl]
         z96 = [c for c in zeilen if c[0] == "96"]
         self.assertEqual(len(z96), 1)  # aktualisiert, keine zweite Zeile
-        self.assertEqual((len(z96[0]), z96[0][14], z96[0][16]), (17, "1", "3"))
+        self.assertEqual((len(z96[0]), z96[0][14], z96[0][16], z96[0][17]), (18, "1", "3", "–"))
         self.assertEqual(next(c for c in zeilen if c[0] == "2")[16], "–")  # nur die eigene Zeile
-        self.assertEqual({len(c) for c in zeilen if c[0] != "14c"}, {17})  # keine Zeile zweimal angehoben
+        self.assertEqual({len(c) for c in zeilen}, {18})  # keine Zeile zweimal angehoben, keine blieb zurück
         self.assertIn("Nichts Neues", self.importiere(stand=ALT16_STAND).stdout)
 
 
 KOPF16 = ["#", "Zeitpunkt", "TF", "Rolle", "Agent-Typ", "Modell", "Effort", "tokens", "Δ tokens", "duration_ms",
           "tool_uses", "B/W/K", "angenommen", "betriebsrelevant", "Fix-Runden", "Status"]
 KOPF17 = KOPF16 + ["gekoppelt"]
+KOPF18 = KOPF17 + ["frueher"]
 ALT16_STAND = "gs@aaa (2026-11-01 10:00, main)"
 
 
@@ -1021,10 +1061,11 @@ def alt_zeile(nr, zeit, rolle, typ, tokens, ms, tools, bwk="–", angenommen="�
 
 
 # Eine Statistikdatei aus der Zeit vor „gekoppelt“ (16 Spalten), erfundene Namen. Drei Tabellen:
-# 1. die Agenten-Tabelle mit Standardkopf, Nummer „14b“ (keine Datenzeile, eine Zelle nur „-“) und dem Marker
-#    des Imports dahinter,
+# 1. die Agenten-Tabelle mit Standardkopf, Nummer „14b“ (für `ist_datenzeile` keine Datenzeile, eine Zelle nur „-“;
+#    für Block-Status und Anhebung eine, weil die erste Zelle mit einer Ziffer beginnt) und dem Marker des Imports
+#    dahinter,
 # 2. eine zweite Tabelle mit Standardkopf außerhalb des Blocks (Nummern ab 90, die im Block fehlen),
-# 3. ein Block ohne Kopf: Datenzeile 95 (wird angehoben) und „14c“ (keine Datenzeile, bleibt bei 16 Zellen).
+# 3. ein Block ohne Kopf: Datenzeile 95 und „14c“ (beide werden mit angehoben).
 ALT16 = "\n".join([
     "# Agent-Statistik · alt16", "",
     "- Repo: beispiel-a/alpha",
@@ -1051,7 +1092,7 @@ ALT16 = "\n".join([
     alt_zeile("14c", "2026-11-04 10:30", "Nachtrag", "sonnet-high", 2000, "n/a", "n/a"),
     ""])
 NEUE_ZEILE_ADD = ["96", "2026-12-02 10:00", "TF1", "Impl T9", "sonnet-xhigh", "sonnet", "xhigh", "n/a", "n/a",
-                  "n/a", "n/a", "–", "–", "–", "–", "fertig", "–"]
+                  "n/a", "n/a", "–", "–", "–", "–", "fertig", "–", "–"]
 # Ausgabe von `summarize` und `summarize-all --root …` auf ALT16, einmal erzeugt mit dem Skript von origin/main
 # (3ab323c, vor dem Umbau): `git show origin/main:auto-feature/scripts/agent-stats.py`. Die Zahlen stehen für
 # die Zusage „alte Dateien liefern dieselben Zahlen“ und dürfen sich nicht mit dem Code ändern.
@@ -1076,6 +1117,50 @@ SUMMARIZE_ALL_ALT = """\
 | beispiel-a | 1.300.000 |
 
 Messphasen: noch keine Zeilen der Messgruppen (Spec-Review-H, Plan-Review-H, Impl-M).
+"""
+# ALT16 nach einem `bewerte {"nr": 2, "gekoppelt": 1}` des Skripts von d6321fc (vor TF7), einmal erzeugt mit
+# `git show d6321fc:auto-feature/scripts/agent-stats.py`: die Standardfassung mit 17 Spalten, samt der kopflosen
+# 17er-Zeile 95 (14c bleibt bei 16 Zellen), wie sie seit TF1 in den Dateien steht.
+ALT17 = """\
+# Agent-Statistik · alt16
+
+- Repo: beispiel-a/alpha
+- Skills: gs@aaa (2026-11-01 10:00, main)
+
+## Agenten
+
+| # | Zeitpunkt | TF | Rolle | Agent-Typ | Modell | Effort | tokens | Δ tokens | duration_ms | tool_uses | B/W/K | angenommen | betriebsrelevant | Fix-Runden | Status | gekoppelt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2026-11-02 09:00 | TF1 | Spec-Review R1 | opus-xhigh | opus | xhigh | 120000 | 120000 | 300000 | 12 | 0/1/2 | 2 | – | – | fertig | – |
+| 2 | 2026-11-02 09:30 | TF1 | Spec-Review R2 | opus-xhigh | opus | xhigh | 90000 | 90000 | 240000 | 9 | 0/0/1 | 0 | – | – | fertig | 1 |
+| 3 | 2026-11-02 10:00 | TF1 | Impl T1 | sonnet-xhigh | sonnet | xhigh | 200000 | 200000 | 600000 | 30 | – | – | – | 1 | fertig | – |
+| 4 | 2026-11-02 10:30 | TF1 | Task-Review T1 | sonnet-high | sonnet | high | 150000 | 150000 | 400000 | 20 | 1/2/0 | 3 | 1: Leck | – | fertig | – |
+| 5 | 2026-11-02 11:00 | TF1 | Impl T2 | sonnet-xhigh | sonnet | xhigh | 250000 | 250000 | 700000 | 33 | – | – | – | 2 | fertig | – |
+| 6 | 2026-11-02 11:30 | TF1 | Task-Review T2 | sonnet-high | sonnet | high | 110000 | 110000 | 350000 | 18 | 0/1/0 | 1 | 2: Absturz | – | fertig | – |
+| 14b | 2026-11-02 12:00 | TF1 | Nachtrag | sonnet-high | sonnet | high | 1000 | 1000 | n/a | n/a | - | – | – | – | fertig | – |
+
+<!-- agent-stats:importiert alt1:1:100 alt2:2:100 -->
+
+## Notizen
+
+| # | Zeitpunkt | TF | Rolle | Agent-Typ | Modell | Effort | tokens | Δ tokens | duration_ms | tool_uses | B/W/K | angenommen | betriebsrelevant | Fix-Runden | Status | gekoppelt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 90 | 2026-11-03 10:00 | TF1 | Impl T1 | sonnet-xhigh | sonnet | xhigh | 180000 | 180000 | 500000 | 25 | – | – | – | – | fertig | – |
+| 91 | 2026-11-03 10:30 | TF1 | Task-Review T1 | sonnet-high | sonnet | high | 130000 | 130000 | 380000 | 19 | 0/0/0 | 0 | – | – | fertig | – |
+
+## Nachtrag
+
+| 95 | 2026-11-04 10:00 | TF1 | Spec-Review R3 | opus-xhigh | opus | xhigh | 70000 | 70000 | 200000 | 7 | 0/1/0 | 1 | – | – | fertig | – |
+| 14c | 2026-11-04 10:30 | TF1 | Nachtrag | sonnet-high | sonnet | high | 2000 | 2000 | n/a | n/a | – | – | – | – | fertig |
+"""
+# Volle Ausgabe von `summarize` auf ALT17, einmal erzeugt mit demselben Skript (d6321fc), inklusive der Spalten
+# „gekoppelt“. Die Zusage „17er-Dateien liefern dieselben Zahlen“ hängt daran und darf sich nicht mit dem Code ändern.
+SUMMARIZE_ALT17 = """\
+| Rolle | Agent-Typ | Läufe | Σ Δ tokens | Median Δ tokens | Dauer-Median | B/W/K | B+W je 100k (erhoben) | betriebsrelevant je 100k (erhoben) | gekoppelt Σ | gekoppelt je Lauf (erhoben) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Impl | sonnet-xhigh | 3 | 630.000 | 200.000 | 600 s | – | – | – | – | – |
+| Task-Review | sonnet-high | 3 | 390.000 | 130.000 | 380 s | 1/3/0 | 1,03 (3 von 3) | 1,15 (2 von 3) | – | – |
+| Spec-Review | opus-xhigh | 3 | 280.000 | 90.000 | 240 s | 0/2/3 | 0,71 (3 von 3) | – | 1 | 1,00 (1 von 3) |
 """
 
 
@@ -1110,17 +1195,20 @@ def neun(text):
             for z in text.splitlines()]
 
 
-def angehoben(neu=(), gek=None):
-    """Zellen der drei Tabellen von ALT16 nach der Anhebung; neu: Zeilen am Ende der ersten Tabelle,
-    gek: (Nummer, Wert) für die Zelle „gekoppelt“ einer Zeile."""
+def angehoben(neu=(), gek=None, frueher=None):
+    """Zellen der drei Tabellen von ALT16 nach der Anhebung auf 18 Spalten; neu: Zeilen am Ende der ersten Tabelle,
+    gek / frueher: (Nummer, Wert) für die Zelle „gekoppelt“ (Index 16) bzw. „frueher“ (Index 17) einer Zeile."""
     b0, b1, b2 = [[zell(z) for z in b] for b in tabellen(ALT16)]
-    soll = [[KOPF17, ["---"] * 17] + [c + ["–"] for c in b0[2:]] + [list(n) for n in neu],
-            [KOPF17, ["---"] * 17] + [c + ["–"] for c in b1[2:]],
-            [b2[0] + ["–"], b2[1]]]  # „14c“ ist keine Datenzeile und bleibt bei 16 Zellen
+    auf = ["–", "–"]  # „gekoppelt“ und „frueher“ nicht erhoben
+    soll = [[KOPF18, ["---"] * 18] + [c + auf for c in b0[2:]] + [list(n) for n in neu],
+            [KOPF18, ["---"] * 18] + [c + auf for c in b1[2:]],
+            [c + auf for c in b2]]  # kopflos; „14c“ beginnt mit einer Ziffer und zählt als Datenzeile
     for block in soll:
         for c in block:
             if gek and c[0] == str(gek[0]):
                 c[16] = str(gek[1])
+            if frueher and c[0] == str(frueher[0]):
+                c[17] = str(frueher[1])
     return soll
 
 
@@ -1156,12 +1244,19 @@ class Locale(Basis):
 
 
 class Anhebung(Basis):
-    """Dateien mit 16 Spalten (vor „gekoppelt“) bleiben les- und schreibbar und werden beim Schreiben angehoben."""
+    """Dateien mit 16 oder 17 Spalten (vor „gekoppelt“ bzw. „frueher“) bleiben les- und schreibbar und werden beim
+    Schreiben auf 18 Spalten angehoben."""
 
     def alt(self, name="alt.md"):
         pfad = os.path.join(self.d, name)
         with open(pfad, "w", encoding="utf-8") as f:
             f.write(ALT16)
+        return pfad
+
+    def alt17(self, name="alt17.md"):
+        pfad = os.path.join(self.d, name)
+        with open(pfad, "w", encoding="utf-8") as f:
+            f.write(ALT17)
         return pfad
 
     def struktur(self, pfad):
@@ -1179,7 +1274,7 @@ class Anhebung(Basis):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(neun(r.stdout), SUMMARIZE_ALL_ALT.splitlines())
         self.assertEqual(lies(datei), ALT16)  # Lesen schreibt nichts
-        # add: die neue Zeile ohne Δ zählt nicht, alle alten Tabellenzeilen haben danach 17 Zellen
+        # add: die neue Zeile ohne Δ zählt nicht, alle alten Tabellenzeilen haben danach 18 Zellen
         mit_add = self.alt("add.md")
         for fehler in (["--tokens", "viel"], ["--tokens", "n/a", "--fortsetzung-von", "999"]):  # Abbruch: nichts geschrieben
             with self.subTest(fehler=fehler):
@@ -1194,7 +1289,7 @@ class Anhebung(Basis):
         r = lauf("summarize", mit_add)
         self.assertEqual(neun(r.stdout), SUMMARIZE_ALT.splitlines())
         self.assertIn("Nicht ausgewertet: #96", r.stderr)
-        # ein zweites add auf der angehobenen Datei hebt nichts noch einmal an (keine 18 Zellen)
+        # ein zweites add auf der angehobenen Datei hebt nichts noch einmal an (keine 19 Zellen)
         r = lauf("add", mit_add, "--rolle", "Impl T10", "--typ", "sonnet-xhigh", "--tokens", "n/a", "--tf", "TF1",
                  "--zeit", "2026-12-02 10:00", stand=ALT16_STAND)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1208,6 +1303,100 @@ class Anhebung(Basis):
         self.assertEqual(ohne_tabellen(lies(mit_bewerte)), ohne_tabellen(ALT16))
         r = lauf("summarize", mit_bewerte)
         self.assertEqual(neun(r.stdout), SUMMARIZE_ALT.splitlines())
+
+    def test_17er_standarddatei_zahlen_und_anhebung(self):
+        # Die Standardfassung seit TF1 (17 Spalten, samt kopfloser 17er-Zeile 95) liefert dieselben Zahlen wie vor
+        # TF7, auch die Spalten „gekoppelt“, und wird beim Schreiben auf 18 Spalten angehoben.
+        datei = self.alt17()
+        b0, b1, b2 = self.struktur(datei)
+        self.assertEqual((b0[0], b1[0], b2[0][0], len(b2[0])), (KOPF17, KOPF17, "95", 17))  # Fixture wie erzeugt
+        r = lauf("summarize", datei)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, SUMMARIZE_ALT17)  # volle Ausgabe: ein Lesen, das c[16] verlöre, ließe „1“ fallen
+        root = os.path.join(self.d, "root")
+        os.makedirs(os.path.join(root, "beispiel-a"))
+        shutil.copy(datei, os.path.join(root, "beispiel-a", "2026-11-02-alt17.md"))
+        r = lauf("summarize-all", "--root", root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(neun(r.stdout), SUMMARIZE_ALL_ALT.splitlines())
+        self.assertEqual(lies(datei), ALT17)  # Lesen schreibt nichts
+
+        def gekoppelt(bloecke):  # Nummer → Zelle „gekoppelt“ aller Datenzeilen; prüft nebenbei: 18 Zellen, „frueher“ „–“
+            zeilen = [c for b in bloecke for c in b if c[0][:1].isdigit()]
+            self.assertEqual({len(c) for c in zeilen}, {18}, zeilen)
+            self.assertEqual({c[17] for c in zeilen}, {"–"})
+            return {c[0]: c[16] for c in zeilen}
+
+        # add: Kopf und Trennzeile 18 Zellen, jede Datenzeile 18 Zellen (auch die kopflose 95), „gekoppelt“ bleibt
+        mit_add = self.alt17("add.md")
+        r = lauf("add", mit_add, "--rolle", "Impl T9", "--typ", "sonnet-xhigh", "--tokens", "n/a", "--tf", "TF1",
+                 "--zeit", "2026-12-02 10:00", stand=ALT16_STAND)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        nach_add = self.struktur(mit_add)
+        self.assertEqual((nach_add[0][0], nach_add[1][0]), (KOPF18, KOPF18))
+        self.assertEqual((len(nach_add[0][1]), len(nach_add[1][1])), (18, 18))
+        self.assertEqual(nach_add[0][-1], NEUE_ZEILE_ADD)  # am Ende des Standardblocks
+        soll = {"1": "–", "2": "1", "3": "–", "4": "–", "5": "–", "6": "–", "14b": "–", "90": "–", "91": "–",
+                "95": "–", "14c": "–", "96": "–"}
+        self.assertEqual(gekoppelt(nach_add), soll)
+        self.assertEqual(ohne_tabellen(lies(mit_add)), ohne_tabellen(ALT17))
+        self.assertEqual(lauf("summarize", mit_add).stdout, SUMMARIZE_ALT17)
+        # bewerte auf der kopflosen 17er-Zeile 95: kein Traceback, der Wert landet dort, die Zeile hat danach 18 Zellen
+        mit_bewerte = self.alt17("bewerte.md")
+        r = lauf("bewerte", mit_bewerte, input=json.dumps({"nr": 95, "gekoppelt": 2}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        soll_bewerte = {k: v for k, v in soll.items() if k != "96"}  # ohne die Zeile aus dem add
+        self.assertEqual(gekoppelt(self.struktur(mit_bewerte)), {**soll_bewerte, "95": "2"})
+        self.assertEqual(neun(lauf("summarize", mit_bewerte).stdout), SUMMARIZE_ALT.splitlines())
+        # Ein älterer Skriptstand schreibt unter einen 18er-Kopf Zeilen mit 17 Zellen: das nächste bewerte füllt
+        # sie auf, ohne etwas zu verschieben.
+        zeilen = lies(mit_add).splitlines()
+        for i, z in enumerate(zeilen):
+            if z.startswith(("| 3 |", "| 96 |")):
+                zeilen[i] = z[:-len(" – |")]
+        unter18 = os.path.join(self.d, "unter18.md")
+        with open(unter18, "w", encoding="utf-8") as f:
+            f.write("\n".join(zeilen) + "\n")
+        vorher = self.struktur(unter18)
+        self.assertEqual([len(c) for c in vorher[0] if c[0] in ("3", "96")], [17, 17])  # Fixture wie gedacht
+        r = lauf("bewerte", unter18, input=json.dumps({"nr": 96, "gekoppelt": 4}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        erwartet = [[c + ["–"] if c[0] in ("3", "96") else c for c in b] for b in vorher]
+        for b in erwartet:
+            for c in b:
+                if c[0] == "96":
+                    c[16] = "4"
+        self.assertEqual(self.struktur(unter18), erwartet)
+
+    def test_add_schreibt_in_den_standardblock_und_laesst_fremde_tabellen_stehen(self):
+        # Zwei Tabellen mit eigenem Kopf liegen vor dem Standardkopf: eine mit 16 eigenen Spalten und Zahlen vorn
+        # (fremd, weil Datenzeilen darunter stehen), eine im Handformat (Standardspalten plus „Notiz“). Hinter dem
+        # Standardblock folgt im selben Tabellenblock eine weitere Tabelle. Ein Ziel „erster Treffer auf die
+        # 16 Standardspalten“ bräche ab oder schriebe in die Handformat-Tabelle; ein Ende „Tabellenblock“ legte die neue
+        # Zeile unter den fremden Kopf dahinter; eine Anhebung nach Zellenzahl allein hängte „–“ an fremde Zeilen.
+        eigen = ["| " + " | ".join(f"s{n}" for n in range(16)) + " |", "|" + "---|" * 16,
+                 "| 1 | " + " | ".join(f"w{n}" for n in range(15)) + " |"]
+        hand = ["| " + " | ".join(KOPF16 + ["Notiz"]) + " |", "|" + "---|" * 17,
+                "| 7 | " + " | ".join(["x"] * 15) + " | meine Notiz |"]
+        zeile1 = ("| 1 | 2026-11-02 09:00 | TF1 | Impl T1 | sonnet-xhigh | sonnet | xhigh | 100 | 100 | 1000 | 1 | – | – "
+                  "| – | – | fertig | – |")
+        standard = ["| " + " | ".join(KOPF17) + " |", "|" + "---|" * 17, zeile1]
+        runden = ["| Runde | Befunde |", "| --- | --- |", "| 1 | 3 |"]
+        vorne = "\n".join(["# Stats", "", f"- Skills: {ALT16_STAND}", "", "## Eigene Tabelle", "", *eigen, "",
+                           "## Handformat", "", *hand, "", "## Agenten", ""])
+        with open(self.datei, "w", encoding="utf-8") as f:
+            f.write(vorne + "\n" + "\n".join(standard + runden) + "\n")
+        r = lauf("add", self.datei, "--rolle", "Impl T2", "--typ", "sonnet-xhigh", "--tokens", "n/a", "--tf", "TF1",
+                 "--zeit", "2026-12-02 10:00", stand=ALT16_STAND)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = lies(self.datei)
+        self.assertTrue(text.startswith(vorne + "\n"), text)  # fremde Tabellen und Text davor byte-gleich
+        # Nummer 8: die Zählung läuft wie bisher über alle Datenzeilen der Datei (die Handformat-Zeile hat 7)
+        neu = ["8", "2026-12-02 10:00", "TF1", "Impl T2", "sonnet-xhigh", "sonnet", "xhigh", "n/a", "n/a", "n/a", "n/a",
+               "–", "–", "–", "–", "fertig", "–", "–"]
+        self.assertEqual([zell(z) for z in tabellen(text)[2]],
+                         [KOPF18, ["---"] * 18, zell(zeile1) + ["–"], neu, *[zell(z) for z in runden]])
 
     def test_bewerte_gekoppelt_typen(self):
         datei = self.alt()
@@ -1231,24 +1420,12 @@ class Anhebung(Basis):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.struktur(datei), angehoben(gek=(nr, erwartet) if erwartet != "–" else None))
 
-    def test_neue_datei_aus_add_hat_17_spalten(self):
-        # Sonst stünde über den 17-Zellen-Zeilen ein 16-Spalten-Kopf, bis ein späteres Schreiben ihn anhebt; eine
-        # gerenderte Tabelle blendet die überzählige Zelle aus, „gekoppelt“ wäre in der Ansicht nicht zu sehen.
+    def test_neue_datei_aus_add_hat_18_spalten(self):
+        # Sonst stünde über den 18-Zellen-Zeilen ein kürzerer Kopf, bis ein späteres Schreiben ihn anhebt; eine
+        # gerenderte Tabelle blendet die überzählige Zelle aus, „frueher“ wäre in der Ansicht nicht zu sehen.
         self.add("Impl T1", 1000)
         kopf, trenn, zeile = tabellen(lies(self.datei))[0]
-        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF17, 17, 17))
-
-    def test_kopf_mit_eigener_17_spalte_bleibt_die_tabelle(self):
-        # Ein von Hand um eine Spalte erweiterter Kopf (die ersten 16 Zellen Standard) erkennt agenten_ende wie
-        # vor dem Umbau; sonst legt `add` bei einer noch leeren Tabelle eine zweite an.
-        kopf = "| " + " | ".join(KOPF16 + ["Notiz"]) + " |"
-        with open(self.datei, "w", encoding="utf-8") as f:
-            f.write("# Stats\n\n## Agenten\n\n" + kopf + "\n|" + "---|" * 17 + "\n\n## Threads\n")
-        self.add("A", 1000)
-        text = lies(self.datei)
-        self.assertEqual(text.count("## Agenten"), 1)
-        self.assertEqual(len([z for z in text.splitlines() if z.startswith("| # |")]), 1)
-        self.assertLess(text.index("| 1 |"), text.index("## Threads"))
+        self.assertEqual((zell(kopf), len(zell(trenn)), len(zell(zeile))), (KOPF18, 18, 18))
 
     def test_gekoppelt_zelle_zaehlt_nur_reine_ziffern(self):
         # Von Hand eingetragene Zellen zählen nur, wenn sie ganz aus den Ziffern 0–9 bestehen. „²“ ist für
@@ -1259,9 +1436,10 @@ class Anhebung(Basis):
             self.add("Impl T1", 1000 * (n + 1))
         zeilen = lies(self.datei).splitlines()
         for i, z in enumerate(zeilen):
-            m = re.match(r"\| (\d) \|", z)
-            if m and z.endswith("| – |"):
-                zeilen[i] = z[:-len("| – |")] + f"| {zellen_[int(m.group(1)) - 1]} |"
+            c = zell(z)
+            if z.startswith("|") and c[0].isdigit():
+                c[16] = zellen_[int(c[0]) - 1]  # Spalte „gekoppelt“ nach Index, die letzte Zelle ist „frueher“
+                zeilen[i] = "| " + " | ".join(c) + " |"
         with open(self.datei, "w", encoding="utf-8") as f:
             f.write("\n".join(zeilen) + "\n")
         self.assertIn("| ² |", lies(self.datei))
