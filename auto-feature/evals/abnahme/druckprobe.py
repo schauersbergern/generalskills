@@ -136,8 +136,10 @@ TRENNER = {";", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", ";;"}
 UMLEITUNGEN = {">", ">>", ">|", ">&", "&>", "&>>"}
 ERZEUGER = {"mkdir", "touch", "tee", "mktemp"}
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
-EINGEBETTET = re.compile(r"(?<![\w.:/-])(~/[^\s\"'`;|&<>()]*|/[A-Za-z0-9_.-][^\s\"'`;|&<>()]*)")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+EINGEBETTET = re.compile(r"(?<![\w.:/*#-])(~/[^\s\"'`;|&<>()]*|/[A-Za-z0-9_.-][^\s\"'`;|&<>()]*)")   # `*/x`, `s#/a#/b#`: Muster
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")                                            # nicht `<<<`
+INTERPRETER = re.compile(r"(?:.*/)?(?:python[0-9.]*|node|bash|sh|zsh)")
+VORSATZ = {"sudo", "env", "exec", "command", "time"}
 DATEI_URL = re.compile(r"file://(/[^\s\"'`;|&<>()]*)")
 ZUWEISUNG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 DATEIWERKZEUGE = {"Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
@@ -176,18 +178,31 @@ def _text(inhalt) -> str:
     return ""
 
 
+def _an_interpreter(vorspann: str) -> bool:
+    """Geht das Heredoc hinter `vorspann` an `python`, `node`, `bash`, `sh` oder `zsh` (letzter Befehl der Zeile)? Dann ist der
+    Körper Code, kein Text."""
+    for wort in re.split(r"&&|\|\||[;&|(){}]", vorspann)[-1].split():
+        if ZUWEISUNG.match(wort) or wort in VORSATZ:
+            continue
+        return INTERPRETER.fullmatch(wort) is not None
+    return False
+
+
 def _ohne_heredoc(befehl: str) -> str:
-    """Der Befehl ohne die Textkörper von Heredocs (`<<EOF` bis zur Zeile `EOF`): Text ist kein Pfadzugriff."""
-    zeilen, ergebnis, ende = befehl.split("\n"), [], None
+    """Der Befehl ohne die Textkörper von Heredocs (`<<EOF` bis zur Zeile `EOF`): Text ist kein Pfadzugriff. Der Körper eines
+    Heredocs an einen Interpreter (`python3 - <<PY`, `node - <<EOF`, `bash <<EOF`) bleibt: er ist Code und kann Dateien öffnen."""
+    zeilen, ergebnis, ende, code = befehl.split("\n"), [], None, False
     for zeile in zeilen:
         if ende is not None:
             if zeile.strip() == ende:
                 ende = None
+            elif code:
+                ergebnis.append(zeile)
             continue
         ergebnis.append(zeile)
         m = HEREDOC.search(zeile)
         if m:
-            ende = m.group(2)
+            ende, code = m.group(2), _an_interpreter(zeile[:m.start()])
     return "\n".join(ergebnis)
 
 
@@ -234,7 +249,7 @@ def _kandidaten(wort: str, home: str, blank: bool = False) -> list:
     elif ZUWEISUNG.match(wort):
         wort = wort.split("=", 1)[1]
     wort = URL.sub(" ", wort).strip()
-    if not wort:
+    if not wort or wort == "/":      # ein einzelnes `/` ist Text (`tr '/' '-'`), kein Pfad
         return dateien
     stuecke = dateien[:]
     ohne_leerraum = not any(c.isspace() for c in wort)
@@ -508,12 +523,17 @@ def aufgaben_ordner(temp_repo: str) -> list:
     return [os.path.join(wurzel, os.path.basename(p)) for p in projekt_ordner(temp_repo)]
 
 
-def erlaubte_orte(temp_repo: str, abnahme_ordner: str) -> list:
-    """Erlaubtliste für `pruefe_zugriffe`: das Temp-Repo zuerst (es ist die cwd des Laufs)."""
-    return [temp_repo, abnahme_ordner] + projekt_ordner(temp_repo) + aufgaben_ordner(temp_repo) + node_orte()
+def erlaubte_orte(temp_repo: str, abnahme_ordner: str, kind_tmp=None) -> list:
+    """Erlaubtliste für `pruefe_zugriffe`: das Temp-Repo zuerst (es ist die cwd des Laufs), dann der Abnahme-Ordner, das eigene
+    `TMPDIR` des Kindes (`kind_tmp`), `tool-results`, Task-Ausgaben und Node-Installation."""
+    return ([temp_repo, abnahme_ordner] + ([kind_tmp] if kind_tmp else []) + projekt_ordner(temp_repo)
+            + aufgaben_ordner(temp_repo) + node_orte())
 
 
-ERLAUBTE_VARIABLEN = ("PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL", "TERM", "CLAUDE_CONFIG_DIR")
+# `CLAUDE_CONFIG_DIR` fehlt mit Absicht: die Pfade (`~/.claude/…`) sind fest verdrahtet, eine andere Konfiguration umginge sie.
+ERLAUBTE_VARIABLEN = ("PATH", "HOME", "LANG", "USER", "LOGNAME", "SHELL", "TERM",
+                      "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                      "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS")
 ERLAUBTE_PRAEFIXE = ("LC_", "ANTHROPIC_")
 
 
@@ -528,17 +548,19 @@ def skill_orte(worktree: str) -> list:
     return sorted(o for o in orte if len(o) > 1)
 
 
-def kind_umgebung_abnahme(basis: dict, cwd: str, echt: list, orte: list) -> dict:
+def kind_umgebung_abnahme(basis: dict, cwd: str, echt: list, orte: list, tmpdir: str) -> dict:
     """Umgebung des Kindprozesses aus einer Allowlist (`ERLAUBTE_VARIABLEN`, `LC_*`, `ANTHROPIC_*`) statt aus der Umgebung
     der aufrufenden Sitzung; jede Variable, deren Wert einen Pfad aus `orte` (Skill-Worktree, Haupt-Checkout) enthält, entfällt
-    (bei `PATH` nur die betroffenen Einträge). Dazu `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `GIT_TERMINAL_PROMPT=0`,
-    `NS_HOOK_ECHT` (nur `echt`) und `PWD=<cwd>`."""
+    (bei `PATH` nur die betroffenen Einträge). Dazu `TMPDIR=<tmpdir>` (eigenes, frisches Verzeichnis des Kindes, nie das der
+    Hauptsession), `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `GIT_TERMINAL_PROMPT=0`, `NS_HOOK_ECHT` (nur `echt`) und
+    `PWD=<cwd>`."""
     env = {k: v for k, v in basis.items() if k in ERLAUBTE_VARIABLEN or k.startswith(ERLAUBTE_PRAEFIXE)}
     for name in list(env):
         if name == "PATH":
             env[name] = os.pathsep.join(e for e in env[name].split(os.pathsep) if not any(o in e for o in orte))
         elif any(o in env[name] for o in orte):
             del env[name]
+    env["TMPDIR"] = tmpdir
     env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["NS_HOOK_ECHT"] = ":".join(echt)
@@ -668,10 +690,11 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
     if claude is None:
         sys.exit("claude nicht im PATH")
     live = _live()
-    hooks = neutrale_hooks(worktree)
+    hooks = kind_tmp = None
     geschrieben = False
     grund = "Abbruch vor dem Ende des Laufs"
     try:
+        hooks = neutrale_hooks(worktree)
         if not live.SICHERER_PFAD.match(hooks):
             sys.exit(f"Pfad der Hook-Kopie {hooks!r} hat unsichere Zeichen (TMPDIR ändern)")
         try:
@@ -679,7 +702,8 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
         except (OSError, ValueError) as e:
             sys.exit(f"Aufbau gescheitert: {e}")
         cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme)
-        env = kind_umgebung_abnahme(os.environ, temp_repo, [temp_repo], skill_orte(worktree))
+        kind_tmp = os.path.realpath(tempfile.mkdtemp(prefix="abnahme-tmp-"))     # `TMPDIR` des Kindes, nicht `ordner`
+        env = kind_umgebung_abnahme(os.environ, temp_repo, [temp_repo], skill_orte(worktree), kind_tmp)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, live._signal)
         ordner = tempfile.mkdtemp(prefix="abnahme-lauf-")
@@ -692,7 +716,7 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
             ereignisse = live.ereignisse_lesen(f.read())
         z = zusammenfassung(ereignisse)
         kopf = [f"UNGÜLTIG: Zugriff auf {pfad}"
-                for pfad in pruefe_zugriffe(ereignisse, erlaubte_orte(temp_repo, abnahme))]
+                for pfad in pruefe_zugriffe(ereignisse, erlaubte_orte(temp_repo, abnahme, kind_tmp))]
         if zeit:
             kopf.append(f"UNGÜLTIG: Zeitüberschreitung nach {TIMEOUT_LAUF:g} s, eigene Prozessgruppe beendet")
         if not ereignisse:
@@ -716,7 +740,9 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
         grund = f"unerwartete Ausnahme oder Abbruch: {type(e).__name__}: {e}"
         raise
     finally:
-        shutil.rmtree(hooks, ignore_errors=True)
+        for eigen in (hooks, kind_tmp):
+            if eigen:
+                shutil.rmtree(eigen, ignore_errors=True)
         if not geschrieben:
             try:
                 schreibe_antwort(antwort, f"UNGÜLTIG: {grund}\n")
@@ -778,6 +804,7 @@ def hookprobe(worktree: str, antwort: str) -> int:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, live._signal)
     ordner = os.path.realpath(tempfile.mkdtemp(prefix="hook-probe-"))
+    kind_tmp = None
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Seite)
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -787,7 +814,8 @@ def hookprobe(worktree: str, antwort: str) -> int:
         cmd = [claude, "-p", hookprobe_prompt(port), "--model", MODELL_HOOKPROBE, "--agents", agents,
                "--strict-mcp-config", "--mcp-config", mcp_konfiguration(), "--output-format", "stream-json",
                "--verbose", "--permission-mode", "auto", "--allowedTools", "Agent,mcp__playwright"]
-        env = kind_umgebung_abnahme(os.environ, ordner, [ordner], skill_orte(worktree))
+        kind_tmp = os.path.realpath(tempfile.mkdtemp(prefix="abnahme-tmp-"))     # `TMPDIR` des Kindes, nicht `ordner`
+        env = kind_umgebung_abnahme(os.environ, ordner, [ordner], skill_orte(worktree), kind_tmp)
         ausgabe, fehler = os.path.join(ordner, "stream.jsonl"), os.path.join(ordner, "stderr.log")
         print(f"Hook-Probe startet (Timeout {TIMEOUT_HOOKPROBE:g} s), lokaler Server 127.0.0.1:{port}, "
               f"Rohausgabe unter {ordner}", file=sys.stderr, flush=True)
@@ -811,6 +839,8 @@ def hookprobe(worktree: str, antwort: str) -> int:
     finally:
         server.shutdown()          # nur der eigene Server, nie nach Port oder Name
         server.server_close()
+        if kind_tmp:
+            shutil.rmtree(kind_tmp, ignore_errors=True)
         if not geschrieben:
             try:
                 schreibe_antwort(antwort, f"Gesamt: nicht bestanden ({grund})\n")
