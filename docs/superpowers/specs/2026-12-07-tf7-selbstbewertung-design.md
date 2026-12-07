@@ -113,7 +113,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 ### 4.6 Block „Selbstbewertung“ in `summarize-all`
 
 - **Herkunft je Datei:** Vor der ersten Tabelle steht genau die Zeile `- Herkunft: auto-feature` (Kopfformat aus `pr-review-loop`). Andere Dateien zählen nicht.
-- **Gezählte Zeile:** eine Zeile einer solchen Datei, deren Felder `frueher` und `angenommen` beide aus reinen Ziffern bestehen, nach der Dublettenwahl. Zeilen mit Δ „n/a“ fallen wie überall weg (Grenze).
+- **Gezählte Zeile:** eine Zeile `Review R1 …` einer solchen Datei (Härtung: andere Rollen tragen laut § 4.3 „–“, eine Zahl dort zählt nicht), deren Felder `frueher` und `angenommen` beide aus reinen Ziffern bestehen, nach der Dublettenwahl. Zeilen mit Δ „n/a“ fallen wie überall weg (Grenze).
 - **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo wird klein geschrieben verglichen (wie `je_repo`), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
 - **Werte:**
   - n = Zahl der geprüften PRs
