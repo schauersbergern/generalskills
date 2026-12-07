@@ -1161,6 +1161,10 @@ SUMMARIZE_ALL_ALT = """\
 | beispiel-a | 1.300.000 |
 
 Messphasen: noch keine Zeilen der Messgruppen (Spec-Review-H, Plan-Review-H, Impl-M).
+
+## Selbstbewertung
+
+Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher).
 """
 # ALT16 nach einem `bewerte {"nr": 2, "gekoppelt": 1}` des Skripts von d6321fc (vor TF7), einmal erzeugt mit
 # `git show d6321fc:auto-feature/scripts/agent-stats.py`: die Standardfassung mit 17 Spalten, samt der kopflosen
@@ -1659,6 +1663,110 @@ class Messphasen(Basis):
         a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
         self.assertTrue(a.rstrip().endswith("| 1.234.000 |"), a)
 
+
+class Selbstbewertung(Basis):
+    """Block „Selbstbewertung“ von summarize-all (Spec TF7 § 4.6): das CLI mit Dateien unter --root, ohne Mocks."""
+
+    def pr_datei(self, repo, name, zeilen, herkunft="auto-feature"):
+        """<root>/<repo>/<name> im 18-Spalten-Format; zeilen: (TF, Rolle, angenommen, frueher) je Datenzeile."""
+        ordner = os.path.join(self.d, repo)
+        os.makedirs(ordner, exist_ok=True)
+        text = [f"# Agent-Statistik · {name}", "", f"- Repo: beispiel/{repo}", f"- Herkunft: {herkunft}", "",
+                "## Agenten", "", "| " + " | ".join(KOPF18) + " |", "|" + "---|" * 18]
+        for nr, (tf, rolle, angenommen, frueher) in enumerate(zeilen, 1):
+            werte = [nr, "2026-12-02 10:00", tf, rolle, "sonnet-high", "sonnet", "high", 1000, 1000, "n/a", "n/a",
+                     "–", angenommen, "–", "–", "fertig", "–", frueher]
+            text.append("| " + " | ".join(str(w) for w in werte) + " |")
+        with open(os.path.join(ordner, name), "w", encoding="utf-8") as f:
+            f.write("\n".join(text) + "\n")
+
+    def ausgabe(self, *args):
+        r = lauf("summarize-all", "--root", self.d, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        return r.stdout
+
+    def block(self, stdout):
+        """Zeilen ab der Überschrift; der Block steht einmal und am Ende der Ausgabe."""
+        z = stdout.splitlines()
+        self.assertEqual(z.count("## Selbstbewertung"), 1)
+        return z[z.index("## Selbstbewertung"):]
+
+    def status(self, stdout):
+        """Die Statuszeile des Blocks; der Satz „Abbruchkriterium erreicht“ steht auch in den Messphasen."""
+        z = [x for x in stdout.splitlines() if x.startswith(("Selbstbewertung:", "**Selbstbewertung:"))]
+        self.assertEqual(len(z), 1, z)
+        return z[0]
+
+    def test_zaehlt_pr_summen_und_quote(self):
+        # Fängt: falsche PR-Zählung (Dateien statt PRs, Repo oder tf_norm vergessen), Freitext und Präfix-Treffer
+        # im Nenner oder bei frueher, Dateien ohne Herkunft auto-feature, falsches Quote-Format (TF7-D4).
+        self.pr_datei("alpha", "2026-12-01-pr12-a.md", [("PR12", "Review R1 Korrektheit", 3, 1),
+                                                         ("PR12", "Review R1 Verträge", 2, 0)])
+        self.pr_datei("alpha", "2026-12-02-pr12-b.md", [("12", "Review R1 Korrektheit", 1, 0)])  # derselbe PR
+        self.pr_datei("beta", "2026-12-03-pr12.md", [("#12", "Review R1 Korrektheit", 2, 0)])  # zweites Repo
+        self.pr_datei("alpha", "2026-12-04-sonst.md", [("PR20", "Review R1 Korrektheit", 100, 50)], herkunft="sonst")
+        self.pr_datei("alpha", "2026-12-05-ungueltig.md", [("PR13", "Review R1 Korrektheit", "8/8", 3),
+                                                            ("PR13", "Review R1 Verträge", 5, "3 offen"),
+                                                            ("PR13", "Delta-Review R2", 7, "–")])
+        erwartet = ["## Selbstbewertung", "",
+                    "| geprüfte auto-feature-PRs | ausgelieferte Befunde | davon früher abgelehnt | Quote |",
+                    "| --- | --- | --- | --- |",
+                    "| 2 | 8 | 1 | 12,5 % |", "",
+                    "Selbstbewertung: läuft (2 von 20 PRs)."]
+        self.assertEqual(self.block(self.ausgabe()), erwartet)
+        # --nach-version filtert nicht: derselbe Block, einmal
+        self.assertEqual(self.block(self.ausgabe("--nach-version")), erwartet)
+        # --seit gilt: nur noch die Dateien ab dem 3.12. (beta, sonst, ungueltig); 0 früher bei 2 ausgelieferten
+        # ist „0,0 %“, nicht „–“
+        seit = self.block(self.ausgabe("--seit", "2026-12-03"))
+        self.assertEqual(seit[4], "| 1 | 2 | 0 | 0,0 % |")
+        self.assertEqual(seit[-1], "Selbstbewertung: läuft (1 von 20 PRs).")
+
+    def test_summe_null_ergibt_strich_statt_division(self):
+        # Fängt: ZeroDivisionError und „0“ oder „0,0 %“ statt „–“ bei n ≥ 1 und 0 ausgelieferten Befunden (TF7-D4).
+        self.pr_datei("alpha", "2026-12-01-pr1.md", [("PR1", "Review R1 Korrektheit", 0, 0)])
+        z = self.block(self.ausgabe())
+        self.assertEqual(z[4], "| 1 | 0 | 0 | – |")
+        self.assertEqual(z[-1], "Selbstbewertung: läuft (1 von 20 PRs).")
+
+    def test_schwelle_20_prs(self):
+        # Fängt: eine um eins verschobene Schwelle (19 oder 21), „>“ statt „>=“, Zählung der Zeilen statt der PRs
+        # (zwei Zeilen je PR) (TF7-D4).
+        def pr(i):
+            self.pr_datei("alpha", f"2026-12-01-pr{i}.md", [(f"PR{100 + i}", "Review R1 Korrektheit", 1, 0),
+                                                             (f"PR{100 + i}", "Review R1 Verträge", 1, 0)])
+        for i in range(19):
+            pr(i)
+        self.assertEqual(self.status(self.ausgabe()), "Selbstbewertung: läuft (19 von 20 PRs).")
+        pr(19)
+        self.assertEqual(self.status(self.ausgabe()),
+                         "**Selbstbewertung: Abbruchkriterium erreicht (20 PRs), Entscheidung des Users fällig.**")
+        pr(20)
+        self.assertEqual(self.status(self.ausgabe()),
+                         "**Selbstbewertung: Abbruchkriterium erreicht (21 PRs), Entscheidung des Users fällig.**")
+
+    def test_ohne_gezaehlte_zeile_steht_strich(self):
+        # Fängt: eine Tabelle mit 0 statt des „–“-Satzes, wenn nichts gezählt wird (andere Herkunft, Freitext,
+        # frueher „–“) (TF7-D4).
+        self.pr_datei("alpha", "2026-12-01-sonst.md", [("PR1", "Review R1 Korrektheit", 4, 1)], herkunft="sonst")
+        self.pr_datei("alpha", "2026-12-02-frei.md", [("PR2", "Review R1 Korrektheit", "8/8", 1),
+                                                       ("PR2", "Review R1 Verträge", 3, "–")])
+        self.assertEqual(self.block(self.ausgabe()), [
+            "## Selbstbewertung", "",
+            "Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher)."])
+
+    def test_repo_in_anderer_schreibweise_ist_ein_repo(self):
+        # Fängt: ein PR, den die Ablage als „App“ und der Checkout als „app“ liefert, zählt doppelt, weil das Repo
+        # nicht klein verglichen wird (je_repo und die Dublettenwahl tun es) (TF7-D4).
+        self.pr_datei("ablage/App", "2026-12-02-pr5.md", [("PR5", "Review R1 Korrektheit", 3, 1)])
+        self.pr_datei("proj/app/docs/runs", "2026-12-03-pr5-nachtrag-agent-stats.md",
+                      [("5", "Review R1 Korrektheit", 2, 0)])
+        subprocess.run(["git", "init", "-q", os.path.join(self.d, "proj", "app")], check=True)
+        r = lauf("summarize-all", "--root", os.path.join(self.d, "ablage"), "--repos", os.path.join(self.d, "proj"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("2 Dateien, 2 Läufe", r.stdout)
+        self.assertEqual(self.block(r.stdout)[4], "| 1 | 5 | 1 | 20,0 % |")
 
 class RepoSuche(Basis):
     def git(self, *args, cwd):

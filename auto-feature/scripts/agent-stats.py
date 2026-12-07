@@ -735,6 +735,26 @@ def messphasen(rows):
     return out + [""] + status
 
 
+SELBST_ZIEL = 20  # Abbruchkriterium: geprüfte auto-feature-PRs (Spec TF7 Entscheidung 11)
+
+
+def selbstbewertung(rows):
+    """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen mit frueher und
+    angenommen als Ziffern; n zählt PRs (Repo klein, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
+    zeilen = [r for r in rows if r["auto"] and r["frueher"] is not None and r["angenommen"] is not None]
+    kopf = ["## Selbstbewertung", ""]
+    if not zeilen:
+        return kopf + ["Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher)."]
+    n = len({(r["repo"], tf_norm(r["tf"])) for r in zeilen})
+    geliefert = sum(r["angenommen"] for r in zeilen)
+    frueher = sum(r["frueher"] for r in zeilen)
+    quote = f"{100 * frueher / geliefert:.1f}".replace(".", ",") + " %" if geliefert else "–"  # 0 ausgeliefert: „–“
+    tabelle = ["geprüfte auto-feature-PRs", "ausgelieferte Befunde", "davon früher abgelehnt", "Quote"]
+    status = (f"**Selbstbewertung: Abbruchkriterium erreicht ({n} PRs), Entscheidung des Users fällig.**"
+              if n >= SELBST_ZIEL else f"Selbstbewertung: läuft ({n} von {SELBST_ZIEL} PRs).")
+    return kopf + [zeile_md(tabelle), zeile_md(["---"] * 4), zeile_md([n, geliefert, frueher, quote]), "", status]
+
+
 def cmd_summarize_all(a):
     root = os.path.expanduser(a.root)
     rows, je_repo, dateien, ohne, weg = [], {}, 0, [], 0
@@ -774,9 +794,11 @@ def cmd_summarize_all(a):
             text = f.read()
         st = staende(text.splitlines())
         ies = thread_ie(text)
+        auto = herkunft_auto_feature(pfad)
         for x in r:
             x["stand"] = next((t for ab, t in reversed(st) if x["nr"] >= ab), "unbekannt")
             x["datei"] = pfad
+            x["repo"], x["auto"] = repo.lower(), auto  # für selbstbewertung(); Repo klein wie je_repo
             x["ie"] = ies.get(f"{x['tf']} {x['rolle']}" if x["tf"] not in ("", "–", "-") else x["rolle"])
         if r:
             dateien += 1
@@ -816,6 +838,7 @@ def cmd_summarize_all(a):
     for repo, s in sorted(je_repo.values(), key=lambda kv: -kv[1]):
         print(f"| {repo} | {s:,} |".replace(",", "."))
     print("\n" + "\n".join(messphasen(rows)))
+    print("\n" + "\n".join(selbstbewertung(rows)))  # außerhalb von messphasen(): das endet ohne Messgruppen vorzeitig
 
 
 def cmd_stamp(a):
