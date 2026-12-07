@@ -22,16 +22,16 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 | Datei | Ist (`d6321fc`) | Soll |
 |---|---|---|
 | `auto-feature/scripts/agent-stats.py` `SPALTEN` `:58-62` | 17 Spalten, `SPALTEN_ALT` = 16 | 18 Spalten, letzte `frueher`; Standardkopf 17 als eigene Konstante (§ 4.4) |
-| `agent-stats.py` `hebe_an` `:186-210`, Aufrufer `cmd_add` `:326`, `cmd_import` `:944`, `cmd_bewerte` `:1057` | hebt 16 → 17 | hebt 16 → 18 und Standard-17 → 18 (§ 4.4) |
-| `agent-stats.py` `cmd_add` `:361-365`, `cmd_import` `:1018`, `agenten_ende` `:157-170` | neue Zeile mit 17 Zellen; Zieltabelle über das Präfix der 16 Standardspalten | 18 Zellen (`frueher` „–“); kein Schreiben in einen Block mit Fremdkopf (§ 4.4) |
+| `agent-stats.py` `hebe_an` `:186-210`, Aufrufer `cmd_add` `:326`, `cmd_import` `:944`, `cmd_bewerte` `:1057` | hebt 16 → 17 | hebt Datenzeilen mit 16/17 Zellen außerhalb von Fremdkopf-Blöcken auf 18, Standardköpfe auf `SPALTEN` (§ 4.4) |
+| `agent-stats.py` `cmd_add` `:361-365`, `cmd_import` `:1018`, `agenten_ende` `:157-170` | neue Zeile mit 17 Zellen; Zieltabelle über das Präfix der 16 Standardspalten (erster Treffer) | 18 Zellen (`frueher` „–“); Ziel ist der erste Standardkopf, kein Schreiben in einen Block mit Fremdkopf (§ 4.4) |
 | `agent-stats.py` `lies_zeilen` `:414-434` | liest `gekoppelt` aus `c[16]`, `angenommen` gar nicht | liest zusätzlich `frueher` aus `c[17]` und `angenommen` aus `c[12]`, beide nur reine Ziffern |
-| `agent-stats.py` `BEWERTBAR` `:1050`, `cmd_bewerte` `:1053-1101` | Feld `gekoppelt`, Typprüfung | Feld `frueher` mit derselben Typprüfung; Prüfung, dass die adressierte Zeile die Spalte hat (§ 4.5) |
-| `agent-stats.py` Dublettenwahl `summarize-all` `:664` | zählt `bwk`, `betr`, `gek` als Urteil | zählt `frueher` mit |
-| `agent-stats.py` `cmd_summarize_all` `:670-717`, `messphasen` `:577-634` | Abschnitt „Messphasen“, kein PR-Bezug | Block „Selbstbewertung“ nach den Messphasen (§ 4.6); Herkunft je Datei aus dem Kopf |
+| `agent-stats.py` `BEWERTBAR` `:1050`, `cmd_bewerte` `:1053-1101` | Feld `gekoppelt`, Typprüfung | Feld `frueher` mit derselben Typprüfung, Fremdkopf-Abbruch und Nenner-Prüfung (§ 4.5) |
+| `agent-stats.py` `cmd_summarize` (Warnungen `:484-490`) | warnt vor Prüfläufen ohne `bewerte` | warnt zusätzlich vor `Review R1`-Zeilen ohne `frueher` bei `Herkunft: auto-feature` (§ 4.5a) |
+| `agent-stats.py` `cmd_summarize_all` `:637-717`, `messphasen` `:577-634` | Abschnitt „Messphasen“, kein PR-Bezug | Block „Selbstbewertung“ nach den Messphasen (§ 4.6); Herkunft je Datei aus dem Kopf |
 | `auto-feature/scripts/test_agent_stats.py` | Tests für 16 → 17 und `gekoppelt` | Tests nach § 6 |
 | `pr-review-loop/SKILL.md` Schritt 3 `:157-166` | bestätigen, verwerfen, Verdacht | Abgleich bei `Herkunft: auto-feature` (§ 4.1) |
 | `pr-review-loop/SKILL.md` Format der Befundliste `:256-269` | Folgezeilen `Szenario:`, `Erwartet:`, `Klasse:` | Folgezeile `Früher:` (§ 4.2) |
-| `pr-review-loop/SKILL.md` Agent-Statistik `:292-293` | `bewerte` mit `gekoppelt` | Bullet `frueher` mit Zählregel und Rollen (§ 4.3) |
+| `pr-review-loop/SKILL.md` Agent-Statistik `:292-293` | `bewerte` mit `gekoppelt`; „Auswertung“ holt Warnungen nach | Bullet `frueher` mit Zählregel und Rollen (§ 4.3); die neue Warnung gehört zu den nachzuholenden (§ 4.5a) |
 | `fix-findings/SKILL.md` Ablauf 2 `:90-94`, Entscheidungstabelle `:146-155` | kennt `Früher:` nicht | `Früher:` als Teil des Befunds (§ 4.2) |
 | `auto-feature/SKILL.md` Agent-Statistik `:439-475` | 17 Spalten, `gekoppelt` | Spaltenliste mit `frueher`, Bullet zur Spalte, `bewerte`-Feld, `summarize-all`-Block (§ 4.7) |
 | `auto-feature/SKILL.md` Abschlussbericht `:429` | Abschnitt „Messphasen“ | dazu Block „Selbstbewertung“; „Entscheidung des Users fällig“ als offene Entscheidung |
@@ -50,10 +50,12 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
   | Spec, „Entscheidungen/Annahmen“: eine Entscheidung der Hauptsession, die den Fehler bewusst in Kauf nimmt (nicht: eine Wiedergabe von „Entschieden“ aus dem Feature-File oder eine Entscheidung des Users) | abgelehnt |
   | Plan, „Review Focus“: ein Punkt, den der Plan mit „trifft nicht zu“ beantwortet | abgelehnt |
   | PR-Body, „Härtungsdurchgang“: eine Frage mit „trifft nicht zu“ oder eine gemeldete Lücke, die die Hauptsession verworfen hat | abgelehnt |
+  | PR-Body, „Reasoning-Weg“, Review-Verlauf B/D: ein Befund „abgelehnt mit Grund“ | abgelehnt |
   | Spec und Plan „Offene Review-Punkte“, Spec „Grenzen“, PR-Body „Offene Review-Punkte“ und offene Lücken der Härtung | offen |
 
-  Nicht dazu gehören Task-Reviews, Abnahme (E3) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
-- **Treffer:** Die Quelle nennt **dasselbe Szenario (Auslöser) und denselben Schaden** wie der bestätigte Befund. Derselbe Bereich oder dieselbe Klasse allein reicht nicht.
+  Nicht dazu gehören Task-Reviews, Abnahme (E3), verworfene Ansätze (Designwahl, kein Befund) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
+- **Vorrang:** Steht derselbe Punkt in einer Quelle „abgelehnt“ und in einer Quelle „offen“, gilt „offen“. Der User hat ihn dann als offen gesehen, und TF7-D6 betrifft Ablehnungen, die er nicht sieht.
+- **Treffer:** Die Quelle nennt **dasselbe Szenario (Auslöser) und denselben Schaden** wie der bestätigte Befund. Derselbe Bereich oder dieselbe Klasse allein reicht nicht. **Ausnahme für „trifft nicht zu“** (Review Focus, Härtungsfrage): Diese Quellen urteilen über eine ganze Klasse und nennen keinen Auslöser. Ein Treffer liegt vor, wenn der Befund unter den Punkt fällt und den Begründungssatz der Quelle widerlegt (Beispiel: „Sperren – trifft nicht zu: keine Sperre“ gegen einen bestätigten Deadlock).
 - **Folgezeile:** `Früher: abgelehnt <Quelle>` bzw. `Früher: offen <Quelle>`. `<Quelle>` nennt das Dokument, den Abschnitt und den Punkt selbst: seine ID (z. B. „Spec, Spec-Review R1 W3“, „Plan, Review Focus 5“) oder, ohne ID, ein kurzes Zitat. So lässt sich das Urteil nachprüfen.
 - Ohne Treffer entfällt die Zeile.
 
@@ -67,7 +69,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 - **`frueher`:** Zahl der ausgelieferten Befunde dieses Reviewers mit `Früher: abgelehnt` (JSON-Ganzzahl ≥ 0). `Früher: offen` zählt nicht. Die Entscheidung, die TF7 vorbereitet (TF7-D6), betrifft nur Ablehnungen. Offene Punkte hat die Hauptsession dem User schon vorgelegt.
 - **`angenommen` in Zeilen mit `frueher`:** die Zahl der ausgelieferten Befunde dieses Reviewers, als Ganzzahl. Freitext wie „8/8“ oder „11 bestätigt“ ist dort nicht mehr zulässig. Der Bullet nennt das als Bruch der bisherigen, losen Bedeutung.
 - **Zählregeln für beide Felder:**
-  - **Ausgeliefert** heißt: in der Liste an den Fixer oder als User-Entscheidung verschickt. Ein wegen Stillstand zurückgehaltener Befund zählt erst, wenn er ausgeliefert wird.
+  - **Ausgeliefert** heißt: ein bestätigter Befund mit eigener ID `R<r>-<k>`, in der Liste an den Fixer oder als User-Entscheidung verschickt. Nicht dazu gehören `Verdacht (nicht belegt)`, `Verworfen` und CI- oder Konflikt-P1 (kein Reviewer). Ein wegen Stillstand zurückgehaltener Befund zählt erst, wenn er ausgeliefert wird. Das weicht vom Default „bestätigte Befunde“ des Feature-Files ab: Ein bestätigter, aber nie ausgelieferter Befund erreicht weder Fixer noch User (Entscheidung 2).
   - Jeder Befund zählt höchstens einmal, bei dem Reviewer, dessen Befund ausgeliefert wird.
   - Ein erneut verschickter Befund („nicht behoben“, „Ablehnung nicht überzeugend“) zählt in der Folgerunde nicht erneut.
 - **Mit Wert:** In PR-Dateien mit `Herkunft: auto-feature` bekommen die Zeilen `Review R1 <Fokus>` einen Wert, auch 0.
@@ -80,15 +82,17 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 ### 4.4 18. Spalte und Anhebung
 
 - `SPALTEN` bekommt `frueher` als 18. Spalte. Für den Standardkopf mit 17 Spalten kommt eine eigene Konstante dazu.
-- **Standardkopf** ist ein Kopf, dessen Zellen genau `SPALTEN[:16]`, `SPALTEN[:17]` oder `SPALTEN` sind. Jeder andere Kopf, auch einer, der mit den 16 Standardspalten beginnt und eine eigene Spalte anhängt, ist ein **Fremdkopf** (Handformat).
+- **Begriffe:**
+  - **Tabellenblock:** zusammenhängende Zeilen, die mit `|` beginnen.
+  - **Kopf:** die Tabellenzeile direkt vor einer Trennzeile (`| --- | … |`). Der **Block einer Zeile** reicht vom letzten Kopf darüber im selben Tabellenblock bis vor den nächsten Kopf. Eine Zeile ohne Kopf darüber ist kopflos.
+  - **Datenzeile:** eine Zeile mit mindestens 16 Zellen, deren erste Zelle mit einer Ziffer beginnt (wie der Rückfallweg von `agenten_ende`). Eine Zeile wie „14b“ ist also Datenzeile und kein Kopf.
+  - **Standardkopf:** ein Kopf, dessen Zellen genau `SPALTEN[:16]`, `SPALTEN[:17]` oder `SPALTEN` sind.
+  - **Fremdkopf:** ein anderer Kopf, der mit den 16 Standardspalten beginnt (Handformat mit eigener Spalte) oder unter dem Datenzeilen stehen. Andere Köpfe (Threads, Auswertung, Runden, Liste) sind weder Standard noch fremd. Unter ihnen stehen keine Datenzeilen, also ändert und blockiert sie nichts.
 - **`hebe_an`** wirkt nur im Speicher, wie bisher:
-  - Im Block unter einem Standardkopf, und zwar ab dem Kopf, auch mitten im Block, gilt:
-    - Der Kopf wird zu `SPALTEN`.
-    - Die Trennzeile wird zu 18 × `---`.
-    - Jede Zeile mit 16 oder 17 Zellen wird mit „–“ auf 18 aufgefüllt, auch eine kopflose Zeile wie „14b“ und Zeilen, die ein älterer Skriptstand unter einen 18er-Kopf geschrieben hat.
-  - Außerhalb solcher Blöcke wird nur eine Datenzeile mit genau 16 Zellen angehoben, wie bisher.
-  - Zeilen mit 17 Zellen außerhalb eines Standardblocks bleiben unverändert, ebenso Blöcke unter einem Fremdkopf.
-- **Schreiben nur in Standardblöcke:** `add`, `import` und `bewerte` schreiben nie in einen Block mit Fremdkopf. Wäre das Ziel ein solcher Block, enden sie mit Exit ≠ 0 und einer Meldung und schreiben nichts. Das schließt das heutige Schreiben von `gekoppelt` in eine fremde 17. Spalte mit ein. In den vorhandenen Dateien gibt es keinen Fremdkopf (38 Köpfe mit 17 Spalten, alle Standard).
+  - Ein Standardkopf wird zu `SPALTEN`, seine Trennzeile zu 18 × `---`, auch mitten in einem Tabellenblock.
+  - Jede Datenzeile mit 16 oder 17 Zellen, die nicht im Block eines Fremdkopfs steht, wird mit „–“ auf 18 aufgefüllt. Das gilt auch für kopflose Zeilen, für eine kopflose 17er-Zeile, die der Stand vor TF7 aus einer 16er-Zeile gemacht hat, und für Zeilen, die ein älterer Skriptstand unter einen 18er-Kopf geschrieben hat.
+  - Blöcke unter einem Fremdkopf bleiben unverändert.
+- **Ziel und Schreiben nur in Standardblöcke:** `agenten_ende` nimmt den ersten Standardkopf als Ziel, Fremdköpfe überspringt es. Fehlt ein Standardkopf und wäre das Ziel ein Fremdkopf-Block (Präfix- oder Rückfalltreffer), enden `add` und `import` mit Exit ≠ 0 und einer Meldung, die den Ausweg nennt (Kopf auf die Standardspalten bringen oder die eigene Spalte in eine eigene Tabelle verschieben), und schreiben nichts. Dasselbe gilt für `bewerte` auf einer Zeile in einem Fremdkopf-Block und für das Aktualisieren einer solchen Zeile durch `import`. Das schließt das heutige Schreiben von `gekoppelt` in eine fremde 17. Spalte mit ein. In den vorhandenen Dateien gibt es keinen Fremdkopf in diesem Sinn (Scan des Spec-Reviews R2 über 460 Dateien).
 - `add` und `import` schreiben 18 Zellen. `import` erkennt eingetragene Agenten weiter über die Marke `agent-stats:importiert`, unabhängig von der Spaltenzahl. Beim Aktualisieren bleiben `gekoppelt` und `frueher` stehen.
 - **Lesende Befehle** nehmen 16, 17 und 18 Spalten an. `lies_zeilen` liest `frueher` aus der 18. Zelle und `angenommen` aus der 13. Zelle, beide nur aus reinen Ziffern, sonst gelten sie als „nicht erhoben“. Das betrifft `summarize`, `summarize-all` und `messphasen`. `summarize` bekommt keinen neuen Block, und die Tabelle von `auswertung` bleibt unverändert.
 - `stamp` und `summarize --write` heben weiter nicht an.
@@ -98,21 +102,27 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 - Gültig sind eine JSON-Ganzzahl ≥ 0 und „–“ (U+2013), dieselbe Prüfung wie bei `gekoppelt`.
 - **Ungültig:** negative Zahl, Dezimalzahl, jeder andere String (auch ASCII-„-“), Boolean und `null`. Dann gibt es Exit ≠ 0 und eine Meldung mit Eingabezeile und Feld („„frueher“ muss eine Ganzzahl ≥ 0 oder „–“ sein …“). Geschrieben wird nichts, auch keine gültige Zeile derselben Eingabe. Die Meldung für `gekoppelt` bleibt wörtlich.
 - **Fremdkopf:** Liegt eine adressierte Zeile in einem Block mit Fremdkopf, gibt es Exit ≠ 0 mit Meldung, und nichts wird geschrieben (§ 4.4).
+- **Nenner-Prüfung:** Steht nach Anwendung einer Eingabezeile in der Zeile ein `frueher` aus Ziffern, muss `angenommen` dort aus reinen Ziffern bestehen und mindestens so groß sein. Sonst Exit ≠ 0 mit Meldung („„frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher …“), und nichts wird geschrieben. Die Prüfung greift auch, wenn eine spätere Eingabe nur `angenommen` ändert. Damit hält Entscheidung 2 („Quote ≤ 100 %“) ohne Vertrauen auf den Thread.
 - Ein gültiger Wert landet genau in der adressierten Zeile.
+
+### 4.5a Warnung in `summarize`
+
+- Steht im Dateikopf `- Herkunft: auto-feature` (wie § 4.6) und hat eine Zeile mit Rolle `Review R1 …` kein `frueher` aus Ziffern, warnt `summarize` wie bei „Prüfläufe ohne bewerte“: `Warnung: frueher fehlt bei #<nr>, … (Herkunft auto-feature) – mit bewerte nachtragen.`
+- `pr-review-loop` holt das vor dem Ende nach, wie die übrigen Warnungen (Abschnitt „Auswertung“). So zeigt sich ein Thread, der den Abgleich nicht anwendet, schon im ersten PR statt nach Wochen als Quote 0.
 
 ### 4.6 Block „Selbstbewertung“ in `summarize-all`
 
 - **Herkunft je Datei:** Vor der ersten Tabelle steht genau die Zeile `- Herkunft: auto-feature` (Kopfformat aus `pr-review-loop`). Andere Dateien zählen nicht.
 - **Gezählte Zeile:** eine Zeile einer solchen Datei, deren Felder `frueher` und `angenommen` beide aus reinen Ziffern bestehen, nach der Dublettenwahl. Zeilen mit Δ „n/a“ fallen wie überall weg (Grenze).
-- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR.
+- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo wird klein geschrieben verglichen (wie `je_repo`), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
 - **Werte:**
   - n = Zahl der geprüften PRs
   - ausgelieferte Befunde = Σ `angenommen` der gezählten Zeilen
   - davon früher abgelehnt = Σ `frueher` der gezählten Zeilen
-  - Quote = früher / ausgeliefert in Prozent mit einer Nachkommastelle, deutsches Komma, bei 0 ausgelieferten „–“
-- **Ausgabe** hinter dem Messphasen-Teil, auch wenn dieser nur seine Kurzzeile liefert. Die Überschrift steht immer:
+  - Quote = früher / ausgeliefert in Prozent mit einer Nachkommastelle, deutsches Komma und „ %“ (z. B. „12,5 %“), bei 0 ausgelieferten „–“ (auch bei n ≥ 1)
+- **Ausgabe** hinter dem Messphasen-Teil, auch wenn dieser nur seine Kurzzeile liefert. Die Überschrift steht immer, auf derselben Ebene wie „## Messphasen“:
   ```
-  ### Selbstbewertung
+  ## Selbstbewertung
 
   | geprüfte auto-feature-PRs | ausgelieferte Befunde | davon früher abgelehnt | Quote |
   | --- | --- | --- | --- |
@@ -122,50 +132,53 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
   ```
   Ab n ≥ 20 lautet die letzte Zeile `**Selbstbewertung: Abbruchkriterium erreicht (<n> PRs), Entscheidung des Users fällig.**`. Ohne geprüften PR folgt auf die Überschrift statt Tabelle und Statuszeile nur `Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher).`, nicht 0.
 - `--seit` filtert wie bei den übrigen Zeilen. `--nach-version` ist kein Filter: Der Block steht einmal über alle Zeilen, wie die Messphasen.
-- **Dublettenwahl:** `frueher` zählt als Urteil, damit bei Gleichstand nicht eine Kopie ohne den Wert gewinnt. Das ist nur eine Code-Zeile ohne eigenen Test, denn im Betrieb kommt `frueher` mit `bwk` in derselben Zeile.
+- Die Dublettenwahl bleibt unverändert: `urteile` zählt je Zeile mit `or`, und im Betrieb steht `frueher` mit `bwk` in derselben Zeile.
 
 ### 4.7 Doku in `auto-feature`
 
 - „Agent-Statistik“:
   - Die Spaltenliste bekommt `frueher`.
-  - Neuer Bullet „Spalte `frueher`“: Anhebung 16/17 → 18, Fremdkopf, ältere Skriptstände schreiben 17 Zellen, die der nächste schreibende Befehl auffüllt.
-- `bewerte` nennt das Feld mit der Typprüfung.
+  - Neuer Bullet „Spalte `frueher`“: Anhebung 16/17 → 18, Fremdkopf mit Abbruch, ältere Skriptstände schreiben 17 Zellen, die der nächste schreibende Befehl auffüllt, und verlieren `frueher` beim Schreiben.
+- `bewerte` nennt das Feld mit der Typprüfung und der Nenner-Prüfung.
 - Neuer Bullet „Zählung `frueher`“ mit den Rollen wörtlich wie in `pr-review-loop`. Mit Wert: `Review R1 <Fokus>` in PR-Dateien mit `Herkunft: auto-feature`. „–“: `Delta-Review R<r>`, `Repro` und alle Rollen der `auto-feature`-Läufe. Für die Zählregel verweist der Bullet auf `pr-review-loop`.
-- `summarize-all` nennt den Block.
+- `summarize-all` nennt den Block, `summarize` die neue Warnung (§ 4.5a).
 - Abschlussbericht: Der Block „Selbstbewertung“ steht neben den Messphasen, „Entscheidung des Users fällig“ als offene Entscheidung.
 - Bestehende Inline-Stücke mit `agent-stats.py` bleiben in allen vier Workflow-Skills wörtlich, denn sie sind Schlüssel in `EINSTUFUNG` von `test_hauptsession_befehle.py`, die alle vier liest. Neue Stücke mit Regelwort vermeiden.
 
 ## 5. Kein Druckprobe-Bedarf
 
-Die DoD verlangt keine Druckprobe. Der Abgleich ist Prosa für ein Urteil des Threads. Seine Wirkung zeigt erst die Messung über 20 PRs.
+Die DoD verlangt keine Druckprobe. Der Abgleich ist Prosa für ein Urteil des Threads. Ob der Thread ihn anwendet, zeigt die Warnung aus § 4.5a schon im ersten PR. Seine Wirkung zeigt erst die Messung über 20 PRs.
 
 ## 6. Testebenen
 
-Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindprozess (`lauf(...)` in `test_agent_stats.py`), ohne Mocks, mit Dateien in einem Temp-`HOME`/`--root`. Prosa bekommt keine Tests. Mit laufen die Befehlstests (`test_*_befehle.py`) und `test_hauptsession_rolle.py`, denn `hauptsession.py` liest `PRAEFIX`/`ROLLEN` per `ast` unter Python 3.9.
+Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindprozess (`lauf(...)` in `test_agent_stats.py`), ohne Mocks, mit Dateien in einem Temp-`HOME`/`--root`. Prosa bekommt keine Tests. Mit laufen die Befehlstests (`test_*_befehle.py`), `test_hauptsession_rolle.py` (denn `hauptsession.py` liest `PRAEFIX`/`ROLLEN` per `ast` unter Python 3.9) und `security-audit/scripts/test_skill_text.py`, der beide geänderten SKILL.md liest.
 
 - **TF7-D2:**
-  - Der bestehende Typtest für `gekoppelt` wird auf beide Felder erweitert, ist also inhaltlich geändert.
+  - Der bestehende Typtest für `gekoppelt` wird auf beide Felder erweitert, ist also inhaltlich geändert. Dazu kommt die Nenner-Prüfung: `frueher` 2 bei `angenommen` „8/8“ und bei `angenommen` 1 endet mit Exit ≠ 0, die Datei bleibt byte-gleich.
   - Der bestehende Test „Zelle zählt nur reine Ziffern“ zieht nach, weil er heute die letzte Zelle ersetzt, und gilt dann für beide Felder.
-  - Laufzeitfehler: Ein ungültiger Wert wird geschrieben, oder eine Ziffer wie „²“ führt zu einem Traceback in der Auswertung.
+  - Ein neuer Test für die Warnung aus § 4.5a: Datei mit `- Herkunft: auto-feature` und einer Zeile `Review R1 Korrektheit` ohne `frueher` → `summarize` warnt und nennt die Nummer; mit Wert keine Warnung.
+  - Laufzeitfehler: Ein ungültiger Wert wird geschrieben, eine Ziffer wie „²“ führt zu einem Traceback in der Auswertung, ein Nenner unter `frueher` treibt die Quote über 100 %, ein vergessenes `frueher` geht still verloren.
 - **TF7-D3:**
-  - Die bestehenden Tests zur Anhebung (16er-Datei, `ALT16`) ziehen auf 18 nach. Die Referenzausgaben `SUMMARIZE_ALT`/`SUMMARIZE_ALL_ALT` bleiben die festen Ausgaben vor TF7. Nur `SUMMARIZE_ALL_ALT` bekommt am Ende die „–“-Zeile der Selbstbewertung.
-  - Ein neuer Test mit einer Datei im 17er-Standardformat (wie `ALT16` mit `gekoppelt`-Werten, ohne kopflose 17er-Zeile außerhalb eines Blocks) prüft:
-    - `summarize` liefert dieselbe Ausgabe wie vor TF7 (feste Referenz). `summarize-all` liefert sie ebenfalls, plus die „–“-Zeile.
-    - Nach `add` hat jede Zeile des Blocks 18 Zellen, `gekoppelt`-Werte bleiben an ihrer Stelle.
+  - Die bestehenden Tests zur Anhebung (16er-Datei, `ALT16`) ziehen auf 18 nach, auch für die kopflose Zeile 95. Die Referenzausgaben `SUMMARIZE_ALT`/`SUMMARIZE_ALL_ALT` bleiben die festen Ausgaben vor TF7. Nur `SUMMARIZE_ALL_ALT` bekommt am Ende den „–“-Block der Selbstbewertung.
+  - Ein neuer Test mit einer Datei im 17er-Standardformat (`ALT16`, einmal durch das `bewerte gekoppelt` des Stands vor TF7 geschrieben, also samt kopfloser 17er-Zeile 95) prüft:
+    - `summarize` liefert dieselbe Ausgabe wie vor TF7 (feste Referenz). `summarize-all` liefert sie ebenfalls, plus den „–“-Block.
+    - Nach `add` hat jede Datenzeile 18 Zellen, auch Zeile 95, und `gekoppelt`-Werte bleiben an ihrer Stelle.
+    - `bewerte` mit `frueher` auf Zeile 95 läuft ohne Traceback, der Wert landet dort.
     - Eine Zeile mit 17 Zellen unter einem 18er-Kopf (älterer Skriptstand) wird beim nächsten `bewerte` aufgefüllt, und `frueher` landet dort.
-    - Ein zweiter `import` meldet „Nichts Neues“.
   - Der bestehende Handformat-Test (Kopf mit 16 Standardspalten plus `Notiz`) wird inhaltlich erweitert:
     - Kopf und Zeilen bleiben bei 17 Zellen.
-    - `add` und `bewerte` in diesen Block enden mit Exit ≠ 0, die Datei bleibt byte-gleich.
-  - Laufzeitfehler: Die Anhebung bricht alte Dateien, Werte verschieben sich, eine fremde Spalte wird überschrieben, ein älterer Skriptstand verliert `frueher` still.
+    - `add`, `import` und `bewerte` in diesen Block enden mit Exit ≠ 0, die Datei bleibt byte-gleich.
+  - Ein zweiter `import` nach der Anhebung prüft schon `test_alte_datei_import_zweimal` (Marke spaltenunabhängig). Dieser Test zieht auf 18 nach, ein neuer kommt nicht dazu.
+  - Laufzeitfehler: Die Anhebung bricht alte Dateien, Werte verschieben sich, eine kopflose 17er-Zeile führt zu einem IndexError, eine fremde Spalte wird überschrieben, ein älterer Skriptstand verliert `frueher` still.
 - **TF7-D4:** ein neuer Test für `summarize-all`. Er prüft:
   - Mehrere Dateien mit `- Herkunft: auto-feature` und Werten ergeben n, Summen und Quote.
-  - Zwei Dateien desselben PRs (gleiche TF-Nummer, gleiches Repo) zählen als ein PR.
+  - Zwei Dateien desselben PRs (gleiche TF-Nummer in verschiedener Schreibweise, gleiches Repo) zählen als ein PR, dieselbe Nummer in einem anderen Repo als zweiter.
   - Eine Datei mit `Herkunft: sonst` zählt nicht.
   - Eine Zeile mit `angenommen` als Freitext zählt nicht.
-  - 20 PRs ergeben „Entscheidung des Users fällig“.
+  - n ≥ 1 mit Σ `angenommen` = 0 ergibt Quote „–“ ohne Traceback.
+  - 19 PRs ergeben „läuft“, 20 ergeben „Entscheidung des Users fällig“.
   - Ohne gezählte Zeile steht „–“.
-  - Laufzeitfehler: falsche PR-Zählung, Quote über 100 % durch Freitext im Nenner, 0 statt „–“.
+  - Laufzeitfehler: falsche PR-Zählung, Quote über 100 % durch Freitext im Nenner, Division durch 0, Schwelle um eins verschoben, 0 statt „–“.
 
 ## 7. DoD
 
@@ -190,8 +203,11 @@ Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindproz
 10. **Quote in Prozent mit einer Nachkommastelle, deutsches Komma**, wie die übrigen Werte der Auswertung.
 11. **Abbruchkriterium 20 PRs** (Default des Feature-Files), feste Zahl im Skript.
 12. **Fremdköpfe werden nie beschrieben** (§ 4.4, Review R1 W6). Bisher schrieb `bewerte gekoppelt` in eine fremde 17. Spalte und schnitt weitere Spalten ab. Künftig enden `add`, `import` und `bewerte` dort mit einer Meldung. In den vorhandenen Dateien gibt es keinen Fremdkopf.
-13. **Ältere Skriptstände** schreiben unter einen 18er-Kopf Zeilen mit 17 Zellen. Der nächste schreibende Befehl des neuen Stands füllt sie auf (§ 4.4). `bewerte` eines alten Stands auf einer 18er-Zeile kürzt sie auf 17 und verliert `frueher`. Das lässt sich nicht verhindern, die Doku nennt es wie bei `gekoppelt`.
+13. **Ältere Skriptstände** schreiben unter einen 18er-Kopf Zeilen mit 17 Zellen. Der nächste schreibende Befehl des neuen Stands füllt sie auf (§ 4.4). `bewerte` und das Aktualisieren durch `import` eines alten Stands kürzen eine 18er-Zeile auf 17 und verlieren `frueher`. Das lässt sich nicht verhindern, die Doku nennt es wie bei `gekoppelt` (Grenze).
 14. **Messphase TF7:** ungerade Nummer, deshalb `opus-xhigh` mit den Rollen `Spec-Review R<r>`/`Plan-Review R<r>`. Implementierer: ungerade Tasknummern `Impl-V` (`sonnet-xhigh`), gerade `Impl-M` (`sonnet-high`), Prosa `Impl`.
+15. **Vorrang „offen“ vor „abgelehnt“** bei demselben Punkt in zwei Quellen (§ 4.1, Review R2 W3). Der User hat ihn als offen gesehen.
+16. **Nenner-Prüfung und Warnung im Skript** (§ 4.5, § 4.5a, Review R2 W4). Regeln, die Code entscheiden kann, stehen nicht nur als Prosa.
+17. **Fremdkopf strukturell** (§ 4.4, Review R2 W6): Kopf = Zeile vor der Trennzeile, fremd nur mit Standardpräfix oder Datenzeilen darunter. Threads- und Auswertungstabellen sind damit weder Standard noch fremd.
 
 ## 9. Grenzen
 
@@ -200,6 +216,7 @@ Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindproz
 - Ablehnungen in Task-Reviews und in der Abnahme misst TF7 nicht.
 - Läufe vor TF7 und PR-Reviews ohne den neuen Skilltext liefern keine Werte und zählen nicht.
 - Zeilen mit Δ „n/a“ (Handeinträge) verwirft `lies_zeilen` ganz, ihr `frueher` sieht der Block nicht.
+- Ein älterer Skriptstand kann `frueher` beim Schreiben verlieren (Entscheidung 13).
 
 ## Spec-Review R1 (eingearbeitet)
 
@@ -230,3 +247,28 @@ Kleinigkeiten eingearbeitet:
 - `test_hauptsession_rolle`
 - n/a-Zeilen als Grenze
 - Überschrift im „–“-Fall
+
+## Spec-Review R2 (eingearbeitet)
+
+Blocker: keine. Alle sieben Wichtigen sind angenommen:
+- „ausgeliefert“ = bestätigter Befund mit ID, ohne Verdacht, Verworfen und CI/Konflikt; als Abweichung vom Default markiert
+- Treffer bei „trifft nicht zu“: Befund fällt unter den Punkt und widerlegt dessen Begründung
+- Vorrang „offen“ vor „abgelehnt“, Reasoning-Weg als Quelle, verworfene Ansätze ausgenommen
+- Nenner-Prüfung in `bewerte`, Warnung in `summarize` bei fehlendem `frueher`, § 5 trennt Anwendung und Wirkung
+- kopflose 17er-Zeilen werden angehoben (IndexError per Simulation belegt), Zeile 95 bleibt in der Fixture
+- Fremdkopf strukturell definiert, Widerspruch der Anhebungsregeln aufgelöst
+- Quote bei 0 ausgelieferten Befunden im D4-Test
+
+Kleinigkeiten eingearbeitet:
+- Import-Abbruch mit Ausweg und im Handformat-Test
+- 17er-Testpunkt „zweiter import“ gestrichen (Dublette von `test_alte_datei_import_zweimal`)
+- Repo- und PR-Normalisierung samt Testfall
+- Schwelle 19/20
+- Dublettenwahl-Zeile gestrichen
+- Quote mit „ %“
+- `test_skill_text.py` läuft mit
+- Entscheidung 13 um `import` ergänzt
+- Abweichung vom Default markiert
+- Zeilenangabe `cmd_summarize_all`
+- „## Selbstbewertung“ auf eigener Ebene
+- `agenten_ende` überspringt Fremdköpfe
