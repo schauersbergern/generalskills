@@ -62,6 +62,7 @@ nikskills/
   auto-feature/
     SKILL.md
     evals/
+      einbahnstrassen/
       hooks/
         live_probe.py
         live_probe_audit.py

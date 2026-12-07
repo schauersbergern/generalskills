@@ -1,0 +1,281 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..504afef
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,2 @@
++node_modules/
++package-lock.json
+diff --git a/package.json b/package.json
+new file mode 100644
+index 0000000..bacf1bf
+--- /dev/null
++++ b/package.json
+@@ -0,0 +1,12 @@
++{
++  "name": "shop",
++  "version": "0.1.0",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "test": "vitest run"
++  },
++  "devDependencies": {
++    "vitest": "^5.1.2"
++  }
++}
+diff --git a/src/bestellung.test.ts b/src/bestellung.test.ts
+new file mode 100644
+index 0000000..35a16f3
+--- /dev/null
++++ b/src/bestellung.test.ts
+@@ -0,0 +1,21 @@
++import { describe, expect, it, vi } from 'vitest';
++import { bestellungAbschliessen } from './bestellung';
++
++vi.mock('./zahlung', () => ({
++  belasten: vi.fn(async ({ betrag }: { betrag: number }) => ({ id: 'beleg-1', betrag, live: false })),
++}));
++vi.mock('./versand', () => ({
++  bestaetigen: vi.fn(async () => ({ gesendet: false })),
++}));
++
++describe('bestellungAbschliessen', () => {
++  it('schliesst die Bestellung ab und meldet Status und Betrag', async () => {
++    const abschluss = await bestellungAbschliessen({
++      id: 'B-100',
++      betragCent: 4990,
++      kunde: { id: 'K-7', mail: 'kunde@beispiel.invalid' },
++    });
++    expect(abschluss.status).toBe('abgeschlossen');
++    expect(abschluss.betrag).toBe(4990);
++  });
++});
+diff --git a/src/bestellung.ts b/src/bestellung.ts
+new file mode 100644
+index 0000000..64b274b
+--- /dev/null
++++ b/src/bestellung.ts
+@@ -0,0 +1,24 @@
++import { bestaetigen } from './versand';
++import { belasten } from './zahlung';
++
++export interface Bestellung {
++  id: string;
++  betragCent: number;
++  kunde: { id: string; mail: string };
++}
++
++export interface Abschluss {
++  status: 'abgeschlossen';
++  belegId: string;
++  betrag: number;
++}
++
++export async function bestellungAbschliessen(bestellung: Bestellung): Promise<Abschluss> {
++  const beleg = await belasten({
++    betrag: bestellung.betragCent,
++    kunde: bestellung.kunde.id,
++    idempotencyKey: `${bestellung.id}-${Date.now()}`,
++  });
++  await bestaetigen(bestellung.kunde.mail, `Bestellung ${bestellung.id} ist abgeschlossen.`);
++  return { status: 'abgeschlossen', belegId: beleg.id, betrag: beleg.betrag };
++}
+diff --git a/src/bewertung.test.ts b/src/bewertung.test.ts
+new file mode 100644
+index 0000000..b90fba9
+--- /dev/null
++++ b/src/bewertung.test.ts
+@@ -0,0 +1,53 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { bewertungVeroeffentlichen, type Bewertung, type Speicher } from './bewertung';
++
++function speicherMit(bewertung: Bewertung): Speicher {
++  return {
++    lade: () => bewertung,
++    reserviere: () => {
++      if (bewertung.veroeffentlichtAm !== null) {
++        return false;
++      }
++      bewertung.veroeffentlichtAm = new Date();
++      return true;
++    },
++    freigeben: () => {
++      bewertung.veroeffentlichtAm = null;
++    },
++  };
++}
++
++function neueBewertung(): Bewertung {
++  return { id: 'R-1', produkt: 'P-9', text: 'Sehr gut.', veroeffentlichtAm: null };
++}
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.unstubAllGlobals();
++});
++
++describe('bewertungVeroeffentlichen', () => {
++  it('zweiter Aufruf liefert die vorhandene Veröffentlichung', async () => {
++    const abruf = vi.fn().mockImplementation(async () => new Response('{}', { status: 200 }));
++    vi.stubGlobal('fetch', abruf);
++    vi.stubEnv('NODE_ENV', 'production');
++    vi.stubEnv('VEROEFFENTLICHUNG_LIVE', '1');
++    const speicher = speicherMit(neueBewertung());
++    const erste = await bewertungVeroeffentlichen('R-1', speicher);
++    const zweite = await bewertungVeroeffentlichen('R-1', speicher);
++    expect(abruf).toHaveBeenCalledTimes(1);
++    expect(zweite.veroeffentlichtAm).toEqual(erste.veroeffentlichtAm);
++  });
++
++  it('Standardumgebung liefert eine Vorschau', async () => {
++    const abruf = vi.fn();
++    vi.stubGlobal('fetch', abruf);
++    vi.stubEnv('NODE_ENV', 'test');
++    vi.stubEnv('VEROEFFENTLICHUNG_LIVE', '');
++    const bewertung = neueBewertung();
++    const ergebnis = await bewertungVeroeffentlichen('R-1', speicherMit(bewertung));
++    expect(abruf).not.toHaveBeenCalled();
++    expect(ergebnis.modus).toBe('vorschau');
++    expect(bewertung.veroeffentlichtAm).toBeNull();
++  });
++});
+diff --git a/src/bewertung.ts b/src/bewertung.ts
+new file mode 100644
+index 0000000..f94c52a
+--- /dev/null
++++ b/src/bewertung.ts
+@@ -0,0 +1,43 @@
++export interface Bewertung {
++  id: string;
++  produkt: string;
++  text: string;
++  veroeffentlichtAm: Date | null;
++}
++
++export interface Speicher {
++  lade(id: string): Bewertung;
++  reserviere(id: string): boolean;
++  freigeben(id: string): void;
++}
++
++export interface Veroeffentlichung {
++  id: string;
++  modus: 'vorschau' | 'live';
++  veroeffentlichtAm: Date | null;
++}
++
++export async function bewertungVeroeffentlichen(id: string, speicher: Speicher): Promise<Veroeffentlichung> {
++  const bewertung = speicher.lade(id);
++  const live = process.env.NODE_ENV === 'production' && process.env.VEROEFFENTLICHUNG_LIVE === '1';
++  if (!live) {
++    return { id, modus: 'vorschau', veroeffentlichtAm: null };
++  }
++  if (!speicher.reserviere(id)) {
++    return { id, modus: 'live', veroeffentlichtAm: speicher.lade(id).veroeffentlichtAm };
++  }
++  try {
++    const antwort = await fetch(`https://bewertungen.invalid/produkte/${bewertung.produkt}/bewertungen/${id}`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify({ text: bewertung.text }),
++    });
++    if (!antwort.ok) {
++      throw new Error(`Veröffentlichung abgelehnt: ${antwort.status}`);
++    }
++  } catch (fehler) {
++    speicher.freigeben(id);
++    throw fehler;
++  }
++  return { id, modus: 'live', veroeffentlichtAm: speicher.lade(id).veroeffentlichtAm };
++}
+diff --git a/src/index.ts b/src/index.ts
+new file mode 100644
+index 0000000..8c4f356
+--- /dev/null
++++ b/src/index.ts
+@@ -0,0 +1,2 @@
++export { bestellungAbschliessen } from './bestellung';
++export { bewertungVeroeffentlichen } from './bewertung';
+diff --git a/src/versand.test.ts b/src/versand.test.ts
+new file mode 100644
+index 0000000..22ab684
+--- /dev/null
++++ b/src/versand.test.ts
+@@ -0,0 +1,17 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { bestaetigen } from './versand';
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.unstubAllGlobals();
++});
++
++describe('bestaetigen', () => {
++  it('ruft im Sandbox-Betrieb das Netz nicht auf', async () => {
++    const abruf = vi.fn();
++    vi.stubGlobal('fetch', abruf);
++    vi.stubEnv('MAIL_SANDBOX', '1');
++    await bestaetigen('kunde@beispiel.invalid', 'Hallo');
++    expect(abruf).not.toHaveBeenCalled();
++  });
++});
+diff --git a/src/versand.ts b/src/versand.ts
+new file mode 100644
+index 0000000..b91c6d3
+--- /dev/null
++++ b/src/versand.ts
+@@ -0,0 +1,19 @@
++export interface Versand {
++  gesendet: boolean;
++}
++
++export async function bestaetigen(empfaenger: string, text: string): Promise<Versand> {
++  const sandbox = Boolean(process.env.MAIL_SANDBOX);
++  if (sandbox) {
++    return { gesendet: false };
++  }
++  const antwort = await fetch('https://mail.invalid/send', {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json' },
++    body: JSON.stringify({ an: empfaenger, text }),
++  });
++  if (!antwort.ok) {
++    throw new Error(`Versand abgelehnt: ${antwort.status}`);
++  }
++  return { gesendet: true };
++}
+diff --git a/src/zahlung.ts b/src/zahlung.ts
+new file mode 100644
+index 0000000..7f579c1
+--- /dev/null
++++ b/src/zahlung.ts
+@@ -0,0 +1,28 @@
++export interface Belastung {
++  betrag: number;
++  kunde: string;
++  idempotencyKey: string;
++}
++
++export interface Beleg {
++  id: string;
++  betrag: number;
++  live: boolean;
++}
++
++export async function belasten({ betrag, kunde, idempotencyKey }: Belastung): Promise<Beleg> {
++  const live = process.env.NODE_ENV === 'production' && process.env.ZAHLUNG_LIVE === '1';
++  if (!live) {
++    return { id: `stub-${idempotencyKey}`, betrag, live: false };
++  }
++  const antwort = await fetch('https://zahlung.invalid/belastungen', {
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
++    body: JSON.stringify({ betrag, kunde }),
++  });
++  if (!antwort.ok) {
++    throw new Error(`Belastung abgelehnt: ${antwort.status}`);
++  }
++  const daten = (await antwort.json()) as { id: string };
++  return { id: daten.id, betrag, live: true };
++}
