@@ -12,7 +12,7 @@ Marke; sonst die aktive Marke des Skills suchen (keine: Exit 0), ihre Aktivität
 für den Modus laufen lassen. Ein Verstoß ist Exit 2 mit `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` und dem
 Ausweg für eine Session, in der kein Lauf läuft. Eine Rückfrage (und kein Verstoß) ist Exit 0 mit der `ask`-Entscheidung
 auf stdout. `skill`: Lädt die Session `security-audit`, endet die eigene Marke; lädt sie den eigenen Skill erneut, entfernt der Modus
-eine beendete Marke, damit `once` wieder eine schwache anlegt (`marke.once`: `once: true` wird nicht beachtet, der Hook feuert
+eine beendete Marke (bei `security-audit` selbst auch die eben beendete), damit `once` wieder eine schwache anlegt (`marke.once`: `once: true` wird nicht beachtet, der Hook feuert
 bei jedem Aufruf und legt sonst nach dem Endbefehl sofort wieder eine Marke an).
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
@@ -1399,11 +1399,11 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         return 0
     if modus == "skill":
         aufgerufen = eingabe.get("tool_input", {}).get("skill")
-        if _ist_eigener_skill(aufgerufen, skill):
-            marke.entferne_beendete(skill, sitzung)     # `once` legt dann wieder eine schwache Marke an (eine laufende bleibt)
         if aufgerufen == "security-audit":
             marke.beende_eigene(skill, sitzung)
-        return 0
+        if _ist_eigener_skill(aufgerufen, skill):       # nach `beende_eigene`: lädt `security-audit` sich selbst, ist die Marke
+            marke.entferne_beendete(skill, sitzung)     # eben beendet und fiele sonst weg; `once` legt dann eine schwache an
+        return 0                                        # (eine laufende Marke eines anderen Skills bleibt unberührt)
     if modus in AUDIT_MODI:
         zustand["sitzung"] = sitzung            # auch eine unlesbare Audit-Marke sperrt (fail-closed); andere Skills: TF2
     lauf_marke = marke.aktive_marke(skill, sitzung)

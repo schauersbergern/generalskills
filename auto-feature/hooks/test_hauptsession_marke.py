@@ -160,6 +160,16 @@ class WechselUndEnde(MarkeTestBasis):
         self.assertFalse(self.wirkt("auto-feature"))
         self.once("auto-feature")
         self.assertFalse(self.wirkt("auto-feature"))        # beendet und jung: keine neue Marke
+        for werkzeug in ("Read", "Agent"):                  # der Hook feuert bei jedem Werkzeug
+            self.assertEqual(self.haupt("auto-feature", "once", tool_name=werkzeug), (0, "", ""))
+        self.assertFalse(self.wirkt("auto-feature"))
+
+        # Ebenso nach einem Audit: Der nächste Aufruf (die Live-Probe führt `npm --version` aus) sperrt nicht mit `NS-MARKE`.
+        marke_setzen(self.home, "audit", "security-audit", daten=self.START_DATEN["security-audit"])
+        self.assertIn("Lauf-Marke security-audit beendet.", self.ende("security-audit", "audit"))
+        for werkzeug in ("Bash", "Read", "Agent"):
+            self.assertEqual(self.haupt("security-audit", "once", "audit", tool_name=werkzeug), (0, "", ""))
+        self.assertFalse(self.audit_sperrt("audit"))
 
         # Nach 49 h ohne Aktivität zählt eine laufende Marke nicht mehr, `once` ersetzt sie.
         marke_setzen(self.home, "alt", "auto-feature", alter_s=49 * STUNDE)
@@ -182,27 +192,11 @@ class WechselUndEnde(MarkeTestBasis):
         self.once("auto-feature", "kaputt")
         self.assertTrue(self.wirkt("auto-feature", "kaputt"))
 
-    def test_once_nach_dem_endbefehl_legt_keine_schwache_marke_an(self):
-        """Der Lauf oder Audit sperrte sonst nach seinem Ende jeden Aufruf (`NS-MARKE`, `NS-ROLLE`), bis die Sitzung endet."""
-        for skill in ("auto-feature", "security-audit"):
-            with self.subTest(skill=skill):
-                sitzung = f"ende-{skill}"
-                marke_setzen(self.home, sitzung, skill, daten=self.START_DATEN[skill])
-                self.assertIn(f"Lauf-Marke {skill} beendet.", self.ende(skill, sitzung))
-                for werkzeug in ("Bash", "Read", "Agent"):
-                    self.assertEqual(self.haupt(skill, "once", sitzung, tool_name=werkzeug), (0, "", ""))
-                self.assertFalse(self.sperrt(skill, sitzung))
-        # `npm --version` ist der Befehl der Live-Probe nach dem Endbefehl: nach einem Audit läuft er ohne Meldung.
-        self.assertEqual(self.haupt("security-audit", "audit-bash", "ende-security-audit",
-                                    tool_input={"command": "npm --version"}), (0, "", ""))
-
     def test_erneuter_skill_aufruf_nach_dem_ende_aktiviert_once_wieder(self):
         """Ohne diese Rückkehr bliebe ein zweiter Lauf in derselben Sitzung ohne Startbefehl ganz ohne Regel."""
         proben = (("auto-feature", "auto-feature"),
                   ("auto-feature", "nikskills:auto-feature"),
-                  ("auto-feature", "probe-auto-feature"),             # Projektkopie der Live-Probe (`live_probe_skill`)
-                  ("security-audit", "security-audit"),
-                  ("security-audit", "probe-security-audit"))         # Projektkopie der Live-Probe (`live_probe_audit`)
+                  ("security-audit", "security-audit"))
         for skill, aufgerufen in proben:
             with self.subTest(skill=skill, aufgerufen=aufgerufen):
                 sitzung = f"erneut-{skill}-{aufgerufen.replace(':', '_')}"
@@ -217,6 +211,16 @@ class WechselUndEnde(MarkeTestBasis):
                                          tool_input={"command": "npm --version"})
             self.assertEqual(code, 2)
             self.assertTrue(err.startswith("NS-MARKE: "), err)
+
+    def test_erneuter_audit_aufruf_bei_laufender_marke_laesst_den_audit_nicht_offen(self):
+        """Der erneute Aufruf von `security-audit` beendet die laufende Marke (`beende_eigene`). Bliebe sie beendet, legte `once`
+        wegen der jungen beendeten Marke keine schwache an, und der Audit wäre bis zum Startbefehl ohne jede Regel offen; mit der
+        Entfernung nach dem Beenden sperrt `NS-MARKE` wie vor dem Fix."""
+        marke_setzen(self.home, SITZUNG, "security-audit", daten=self.START_DATEN["security-audit"])
+        eingabe = {"tool_name": "Skill", "tool_input": {"skill": "security-audit"}}
+        self.assertEqual(self.haupt("security-audit", "skill", **eingabe), (0, "", ""))
+        self.once("security-audit")
+        self.assertTrue(self.audit_sperrt())               # Exit 2, `NS-MARKE`
 
     def test_skill_aufruf_nach_dem_ende_nur_des_eigenen_skills(self):
         """Ein Aufruf irgendeines Skills (`superpowers:brainstorming`) belebte sonst die Regeln eines längst beendeten Laufs

@@ -17,7 +17,8 @@ import unittest
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "auto-feature", "evals", "hooks"))
 import live_probe_skill as probe  # noqa: E402
-import hauptsession  # noqa: E402
+import live_probe_audit  # noqa: E402
+import test_hauptsession_marke as marke_tests  # noqa: E402
 from hooktest_hilfe import git_roh  # noqa: E402
 
 WT = "/work/hauptsession-waechter"
@@ -403,13 +404,23 @@ class SkillProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
         self.assertEqual(urteile(erfolg())["impl"], "nicht bestanden")
 
 
-class SkillProbeSkillNameUndSkillModus(unittest.TestCase):
-    """Fängt: Wird die Skill-Kopie der Probe umbenannt, erkennt der `skill`-Modus ihren erneuten Aufruf nicht mehr als den des
-    eigenen Skills, `once` legt nach dem Endbefehl keine schwache Marke mehr an, und der Schritt `schwache_marke` scheitert erst im
-    teuren echten Lauf."""
+class SkillProbeSkillNameUndSkillModus(marke_tests.MarkeTestBasis):
+    """Fängt: Wird die Skill-Kopie einer Probe umbenannt (oder der `skill`-Modus enger), erkennt der Hook ihren erneuten Aufruf nicht
+    mehr als den des eigenen Skills, `once` legt nach dem Endbefehl keine schwache Marke mehr an, und der Schritt `schwache_marke`
+    scheitert erst im teuren echten Lauf. Der Test läuft am Hook-Prozess mit den echten Namen der Proben."""
 
-    def test_probe_skill_heisst_wie_der_skill_modus_ihn_erkennt(self):
-        self.assertTrue(hauptsession._ist_eigener_skill(probe.PROBE_SKILL, probe.SKILL))
+    def test_probe_skill_aktiviert_once_nach_dem_ende_wieder(self):
+        for skill, aufgerufen in (("auto-feature", probe.PROBE_SKILL), ("security-audit", live_probe_audit.PROBE_SKILL)):
+            with self.subTest(skill=skill, aufgerufen=aufgerufen):
+                sitzung = f"probe-{skill}"
+                marke_tests.marke_setzen(self.home, sitzung, skill, daten=self.START_DATEN[skill])
+                self.ende(skill, sitzung)
+                self.once(skill, sitzung)
+                self.assertFalse(self.sperrt(skill, sitzung))            # beendet: ohne erneuten Skill-Aufruf keine schwache Marke
+                eingabe = {"tool_name": "Skill", "tool_input": {"skill": aufgerufen, "args": "probe"}}
+                self.assertEqual(self.haupt(skill, "skill", sitzung, **eingabe), (0, "", ""))
+                self.once(skill, sitzung)
+                self.assertTrue(self.sperrt(skill, sitzung))             # jetzt greift die schwache Marke
 
 
 class SkillProbePrcreateUndEnterworktree(unittest.TestCase):
