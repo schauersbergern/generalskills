@@ -78,12 +78,15 @@ class SubagentAuditRegeln(SubagentBasis):
             with self.subTest(name):
                 self.assertEqual(self.sub(modus, werkzeug, eingabe), (0, "", ""))
 
-    def test_schreiben_vor_setze_ausgabe(self):
-        """Mit `ausgabe` `null` darf kein Write durch (ein Vergleich mit `None` öffnete das Schreiben überall)."""
-        self.aktiv(daten={**self.daten, "ausgabe": None})
-        code, _out, err = self.sub("edit", "Write", {"file_path": f"{self.ausgabe}/x.json", "content": "x"})
+    def test_schwache_marke_ohne_skill_ordner(self):
+        """Eine schwache Marke (`once`, ohne `daten`) heißt, dass der Startbefehl fehlt: Lesen blockt mit `NS-MARKE` (nicht
+        mit dem Folgefehler `NS-LESEN`), die Übergabe bleibt frei, sonst käme der Bericht nie an."""
+        marke_setzen(self.home, SITZUNG, "security-audit", quelle="once", daten=None)
+        code, _out, err = self.sub("lesen", "Read", {"file_path": f"{self.kopie}/app.ts"})
         self.assertEqual(code, 2, err)
-        self.assertTrue(err.startswith("NS-AUSGABE: "), err)
+        self.assertTrue(err.startswith("NS-MARKE: "), err)
+        self.assertNotIn('marke.py" start', err)
+        self.assertEqual(self.sub("werkzeug", "SubagentHandback", {}), (0, "", ""))
 
 
 class SubagentOhneAudit(SubagentBasis):

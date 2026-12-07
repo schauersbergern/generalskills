@@ -543,5 +543,20 @@ class AuditBash(AuditBasis):
         self.gesperrt("NS-HOOK", self.bash(f"ls {self.ausgabe}", skript=skript))
 
 
+class TildePfade(AuditBasis):
+    def test_tilde_pfade_werden_aufgeloest(self):
+        """Ein Werkzeug, das `~` expandiert, läse oder schriebe nach `$HOME`; als `<cwd>/~/…` gelesen läge der Pfad in der
+        Arbeitskopie bzw. im Ausgabeordner und ginge durch."""
+        self.aktiv()
+        with self.subTest("Read ~/x mit cwd Arbeitskopie"):
+            erg = self.haupt("audit-lesen", "Read", {"file_path": "~/x"}, cwd=self.kopie)
+            self.assertEqual(erg[0], 2, erg)
+            self.assertTrue(erg[2].startswith("NS-LESEN: "), erg)
+        with self.subTest("Write ~/x mit cwd Ausgabeordner"):
+            erg = self.haupt("audit-schreiben", "Write", {"file_path": "~/x", "content": "x"}, cwd=self.ausgabe)
+            self.assertEqual(erg[0], 2, erg)
+            self.assertTrue(erg[2].startswith("NS-AUSGABE: "), erg)
+
+
 if __name__ == "__main__":
     unittest.main()

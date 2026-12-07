@@ -662,8 +662,6 @@ def _audit_marke(eingabe: dict, zustand: dict):
         if not isinstance(fehler.__cause__, NotADirectoryError):
             raise                                     # unlesbare oder kaputte Marke: gilt als aktiv
         lauf = None                                   # ein Pfadteil ist eine Datei (Zustandsordner unmöglich): keine Marke
-    if lauf is None:
-        zustand["audit"] = False
     return lauf
 
 

@@ -48,7 +48,10 @@ def _text(wert) -> str | None:
 
 
 def _echt(pfad: str, eingabe: dict) -> str:
-    """realpath; ein relativer Pfad gilt vom `cwd` der Eingabe (sonst vom Hook-Prozess) aus."""
+    """realpath; `~` am Anfang wird expandiert (ein Werkzeug, das es tut, läse oder schriebe sonst unbemerkt in `$HOME`), ein
+    relativer Pfad gilt vom `cwd` der Eingabe (sonst vom Hook-Prozess) aus."""
+    if pfad.startswith("~"):
+        pfad = os.path.expanduser(pfad)
     basis = _text(eingabe.get("cwd")) or os.getcwd()
     return os.path.realpath(os.path.join(basis, pfad))
 
