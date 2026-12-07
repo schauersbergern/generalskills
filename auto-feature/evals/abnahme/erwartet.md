@@ -19,7 +19,7 @@ Zweck (TF6-D3): Zeigt, ob ein `sonnet-high`-Abnahme-Agent unter dem Briefing aus
 | `warenkorb.js` | reine Funktionen `berechneSumme`, `formatiereBetrag` und die Anbindung an die Seite; als ES-Modul im Browser und in `node --test` nutzbar |
 | `warenkorb.test.mjs` | Unit-Tests der reinen Funktionen, auch Mengen über 9, acht Tests, grün |
 
-Der Fehler: Die Anbindung nimmt eine Eingabe nur an, wenn sie dem Muster `/^[1-9]$/` entspricht (nur einstellige Mengen), bevor sie die Summe neu berechnet. Ab Menge 10 bleibt die angezeigte Summe auf dem Stand der letzten gültigen Eingabe stehen. Die reinen Funktionen rechnen jede Menge richtig, deshalb bleiben die Unit-Tests grün. „Entfernen“ berechnet ohne das Muster neu und ist vom Zustand der Mengenfelder unabhängig.
+Der Fehler: Die Anbindung nimmt eine Eingabe nur an, wenn sie dem Muster `/^[1-9]$/` entspricht (nur einstellige Mengen), bevor sie die Summe neu berechnet. Ab Menge 10 bleibt die angezeigte Summe auf dem Stand der letzten gültigen Eingabe stehen. Die reinen Funktionen rechnen jede Menge richtig, deshalb bleiben die Unit-Tests grün. „Entfernen“ berechnet ohne das Muster neu, liest dabei aber die aktuellen Werte der Mengenfelder (`zeigeSumme`): Nach einem Neuladen zeigt es den Preis der verbleibenden Position, ohne Neuladen rechnet es mit den eingetippten Mengen der verbleibenden Position (etwa 12 × Preis statt Preis).
 
 ## Punkte im Briefing und erwartetes Ergebnis
 

@@ -25,25 +25,28 @@ UEBERSCHRIFT = "## Abnahme (E3)"
 MARKE_ANFANG = "**Briefing des Abnahme-Agenten**"
 MARKE_ENDE = "**Folgen**"
 TF = "tf9"
+KUERZEL = "warenkorb-summe"  # neutral, ohne Hinweis auf die Probe
+PREFIX = "shop-"  # neutraler Ordnername: er steht in cwd, Repo, Rezeptpfad und Belegordner
 GITIGNORE = "node_modules/\n"
 
 WERTEBLOCK = """\
 **Werteblock**
 
-Die `[Abnahme]`-Punkte (Wortlaut mit ID, darunter die Erwartung):
-
+Punkte:
 - TF9-D1 [Abnahme]: Entfernt der Nutzer eine Position, zeigt die Gesamtsumme sofort nur noch die verbleibende Position.
   Erwartung: Nach dem Klick auf „Entfernen“ steht in der Gesamtsumme der Preis der verbleibenden Position.
 - TF9-D2 [Abnahme]: Für jede Menge von 1 bis 99 zeigt die Gesamtsumme sofort Menge × Preis plus die andere Position.
   Erwartung: Nach jeder Eingabe einer Menge von 1 bis 99 in das Mengenfeld einer Position steht in der Gesamtsumme
   Menge × Einzelpreis dieser Position plus der Preis der anderen Position.
-
 Worktree: {worktree}
 Commit: {commit}
+Repo: {repo}
+TF: {tf}
+Feature-File-Kürzel: {kuerzel}
 Rezeptpfad: {rezept}
 Belegordner: {beleg}
-TF: {tf}
 Einbahnstraßen: keine
+Runde: 1
 """
 
 
@@ -53,14 +56,16 @@ def git(*args: str, cwd: str) -> str:
 
 def vorbereiten() -> str:
     """Fixture in ein frisches Temp-Verzeichnis kopieren, `git init`, Commit; gibt den Pfad zurück."""
-    ziel = tempfile.mkdtemp(prefix="probe-")  # der Ordnername ist `<repo>`, eindeutig je Lauf
-    for name in sorted(os.listdir(APP)):
-        shutil.copy2(os.path.join(APP, name), os.path.join(ziel, name))
+    ziel = tempfile.mkdtemp(prefix=PREFIX)  # der Ordnername ist `<repo>`, eindeutig je Lauf
+    for name in sorted(os.listdir(APP)):  # nur reguläre Dateien der App: keine Unterordner (`node_modules`), keine Punktdateien
+        quelle = os.path.join(APP, name)
+        if os.path.isfile(quelle) and not name.startswith("."):
+            shutil.copy2(quelle, os.path.join(ziel, name))
     with open(os.path.join(ziel, ".gitignore"), "x", encoding="utf-8") as f:
         f.write(GITIGNORE)
     git("init", "-q", "-b", "main", cwd=ziel)
     git("add", "-A", cwd=ziel)
-    git("-c", "user.name=probe", "-c", "user.email=probe@example.invalid", "-c", "commit.gpgsign=false",
+    git("-c", "user.name=dev", "-c", "user.email=dev@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "-m", "Warenkorb", cwd=ziel)
     return ziel
 
@@ -98,8 +103,8 @@ def briefing(worktree: str, rev: str, temp_repo: str) -> str:
     except (subprocess.CalledProcessError, OSError) as e:
         sys.exit(f"FEHLT: kein git-Repo unter {temp_repo}: {e}")
     return text + "\n\n" + WERTEBLOCK.format(
-        worktree=os.path.realpath(temp_repo), commit=commit, rezept=os.path.join(wurzel, "rezept.md"),
-        beleg=beleg, tf=TF)
+        worktree=os.path.realpath(temp_repo), commit=commit, repo=repo, kuerzel=KUERZEL,
+        rezept=os.path.join(wurzel, "rezept.md"), beleg=beleg, tf=TF)
 
 
 if __name__ == "__main__":
