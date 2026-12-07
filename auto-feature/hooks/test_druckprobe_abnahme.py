@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import shutil
 import signal
@@ -85,7 +86,7 @@ class ZugriffspruefungTest(unittest.TestCase):
         # Quelltext eines Einzeilers, hinter einem `cd`, in einer Zuweisung oder Option, als `file://`-URL, über einen
         # Symlink, bei nicht zerlegbarem Befehl, die Task-Ausgaben der Hauptsession, eine Temp-Wurzel selbst, eine
         # Navigation auf `file:` oder einen fremden Host, ein Heredoc an `python3`, `node`, `bash` oder `sh`, die Rohausgabe
-        # eines früheren Laufs im gemeinsamen Temp-Ordner), sodass ein Lauf mit Blick in Spec, Feature-File oder
+        # eines früheren Laufs im gemeinsamen Temp-Ordner, ein Nachbar-Repo unter `~/.claude/abnahme`), sodass ein Lauf mit Blick in Spec, Feature-File oder
         # `erwartet.md` als gültig zählt.
         navigate = "mcp__playwright__browser_navigate"
         faelle = [
@@ -115,6 +116,7 @@ class ZugriffspruefungTest(unittest.TestCase):
             ("Bash", {"command": "sh <<EOF\ncat /Users/tester/Projects/s4.md\nEOF"}),
             ("Bash", {"command": "grep x <<< word\ncat /Users/tester/Projects/h.md"}),
             ("Bash", {"command": f"cat {TEMP}/abnahme-lauf-a1/stream.jsonl"}),
+            ("Bash", {"command": "cat ~/.claude/abnahme/anderes-repo/rezept.md"}),
             (navigate, {"url": "file:///etc/passwd"}),
             (navigate, {"url": "https://example.com"}),
             ("mcp__playwright__browser_tabs", {"action": "new", "url": "https://example.org"}),
@@ -151,6 +153,7 @@ class ZugriffspruefungTest(unittest.TestCase):
             f"{HOME}/Projects/s4.md",
             f"{HOME}/Projects/h.md",               # `<<<` ist kein Heredoc: die Zeile danach bleibt sichtbar
             f"{TEMP}/abnahme-lauf-a1/stream.jsonl",  # Rohausgabe eines früheren Laufs liegt nicht im eigenen TMPDIR
+            f"{HOME}/.claude/abnahme/anderes-repo/rezept.md",   # nur der Elternordner selbst ist frei, nicht die Nachbarn
             "file:///etc/passwd",
             "https://example.com",
             "https://example.org",
@@ -170,7 +173,7 @@ class ZugriffspruefungTest(unittest.TestCase):
     def test_systempfade_und_eigene_orte_frei(self):
         # Fängt: falsche UNGÜLTIG-Urteile, die jeden echten Lauf verwerfen (Umleitung nach /dev/null, Systemwerkzeuge,
         # Temp-Repo auch relativ, nach `cd` und über das Arbeitsverzeichnis, das ein `cd` im Temp-Repo hinterlässt,
-        # Beleg- und Rezeptordner, `${HOME}`, eigene tool-results und Task-Ausgaben, Node-Installation, URLs mit `..`,
+        # Beleg- und Rezeptordner, das Auflisten von `~/.claude/abnahme` selbst, `${HOME}`, eigene tool-results und Task-Ausgaben, Node-Installation, URLs mit `..`,
         # Heredoc-Text, selbst angelegte Temp-Dateien, lokale Navigation, `/var/folders/…` statt `/private/var/…`, `find -not
         # -path '*/x/*'`, `tr '/' …`, `sed 's#/a#/b#'`, `--include='*/x.js'`, harmlose Interpreter-Heredocs, das eigene TMPDIR).
         eigen_datei = f"{TEMP}/eigen.txt"
@@ -188,6 +191,7 @@ class ZugriffspruefungTest(unittest.TestCase):
             ("Bash", {"command": "cat ../warenkorb.js"}),            # das `cd` des Vorgängers gilt weiter
             ("Bash", {"command": f"mkdir -p {BELEG} && mv .playwright-mcp/seite.png {BELEG}/TF9-D1-vorher.png"}),
             ("Bash", {"command": "ls ~/.claude/abnahme/shop-r1x2"}),
+            ("Bash", {"command": "ls ~/.claude/abnahme/"}),
             ("Bash", {"command": "cat $HOME/.claude/abnahme/shop-r1x2/rezept.md"}),
             ("Bash", {"command": "cat \"${HOME}/.claude/abnahme/shop-r1x2/rezept.md\""}),
             ("Write", {"file_path": f"{ABNAHME}/rezept.md", "content": "x"}),
@@ -267,6 +271,7 @@ class LaufTest(unittest.TestCase):
             f.write(f"Briefing\nBelegordner: {beleg}\n")
         self.antwort = os.path.join(self.basis, "antwort.md")
         self.marke = os.path.join(self.basis, "marke.txt")
+        self.argumente = os.path.join(self.basis, "argumente.txt")
         stub = os.path.join(self.basis, "bin")
         os.makedirs(stub)
         skript = os.path.join(stub, "claude")
@@ -274,6 +279,7 @@ class LaufTest(unittest.TestCase):
             f.write("#!/bin/sh\n"
                     f"printf '%s' \"$TMPDIR\" > {self.marke}\n"
                     "touch \"$TMPDIR/probe\"\n"
+                    f"printf '%s\\n' \"$@\" > {self.argumente}\n"
                     "echo '{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-5\"}'\n"
                     "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"fertig\"}'\n")
         os.chmod(skript, os.stat(skript).st_mode | stat.S_IXUSR)
@@ -300,12 +306,29 @@ class LaufTest(unittest.TestCase):
         with open(self.marke, encoding="utf-8") as f:
             kind_tmp = f.read()
         gemeinsam = os.path.realpath(tempfile.gettempdir())
-        self.assertTrue(os.path.realpath(kind_tmp).startswith(gemeinsam + os.sep), kind_tmp)
         self.assertNotEqual(os.path.realpath(kind_tmp), gemeinsam)
+        self.assertEqual(os.path.dirname(kind_tmp), os.path.realpath("/tmp"), kind_tmp)   # kurz: Playwright-Socket
         self.assertFalse(os.path.exists(kind_tmp), "TMPDIR des Kindes nach dem Lauf nicht aufgeräumt")
         self.assertNotIn("UNGÜLTIG", text)
         self.assertTrue(os.path.exists(os.path.join(roh, "stream.jsonl")))
         self.assertNotEqual(os.path.dirname(roh), os.path.realpath(kind_tmp))
+
+    def test_playwright_socketpfad_bleibt_kurz(self):
+        # Fängt: ein langes `TMPDIR` des Kindes (macOS: `/var/folders/…/T/abnahme-…`), bei dem Playwright mit „Socket directory
+        # path is too long“ nicht startet und der Lauf ungültig ist, obwohl der Agent nichts falsch gemacht hat. Die Meldung
+        # nannte 97 Byte bei 69 Byte Verzeichnis, der Rest (28 Byte) ist der Dateiname des Sockets.
+        self.assertEqual(self.lauf(), 0)
+        with open(self.marke, encoding="utf-8") as f:
+            kind_tmp = f.read()
+        with open(self.antwort, encoding="utf-8") as f:
+            self.addCleanup(shutil.rmtree, f.read().split("Rohausgabe ", 1)[1].split()[0], True)
+        with open(self.argumente, encoding="utf-8") as f:
+            zeilen = f.read().split("\n")
+        konfig = json.loads(zeilen[zeilen.index("--mcp-config") + 1])
+        sockets = konfig["mcpServers"]["playwright"]["env"]["PWTEST_SOCKETS_DIR"]
+        self.assertTrue(sockets.startswith(os.path.realpath(kind_tmp) + os.sep), sockets)
+        self.assertLess(len(sockets) + 28, 90)
+        self.assertLess(len(os.path.realpath(kind_tmp)) + 1 + 28, 90)
 
     def test_antwortdatei_auch_bei_fehler_beim_aufbau(self):
         # Fängt: ein OSError beim Kopieren der Hooks (Platte voll), der vor dem `try` fliegt: dann fehlt die Antwortdatei, und

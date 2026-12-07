@@ -342,7 +342,7 @@ def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
     Verstoß der aufgelöste Pfad in der Reihenfolge des Streams; leer heißt gültiger Lauf.
 
     Erlaubt: die Orte in `erlaubt` (Temp-Repo, Abnahme-Ordner des Laufs, Node-/npm-Installation, eigene `tool-results`),
-    Systempfade (`/dev/null`, `/usr/`, `/bin/`, `/sbin/`, `/opt/homebrew/`, `/System/`, `/Library/`) und Temp-Dateien, die der
+    der Ordner `~/.claude/abnahme` selbst (Auflisten; nicht seine Unterordner), Systempfade (`/dev/null`, `/usr/`, `/bin/`, `/sbin/`, `/opt/homebrew/`, `/System/`, `/Library/`) und Temp-Dateien, die der
     Lauf selbst angelegt hat (Write, Umleitung, `mkdir`, `touch`, `tee`, `mktemp` samt dessen Ausgabe), nie unter `claude-…`.
     `cwd` ist das Arbeitsverzeichnis des Laufs, Vorgabe der erste Eintrag von `erlaubt` (das Temp-Repo). Relative Pfade
     gelten gegen `cwd`, nach einem `cd` im selben Bash-Befehl gegen dessen Ziel; `~` und `$HOME` gegen das Home des
@@ -353,6 +353,7 @@ def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
     Heuristik: `~user`, `git -C/pfad`, `..` im Text von `bash -c` oder `python3 -c`, `$'\\x2f'`."""
     home = os.path.expanduser("~")
     erlaubt_real = [os.path.realpath(o) for o in erlaubt]
+    abnahme_wurzel = os.path.realpath(os.path.join(home, ".claude", "abnahme"))   # nur der Ordner selbst, nicht seine Nachbarn
     cwd = os.path.realpath(cwd if cwd is not None else erlaubt[0])
     angelegt: set = set()
     mktemp_ids: set = set()
@@ -383,7 +384,8 @@ def pruefe_zugriffe(ereignisse: list, erlaubt: list, cwd=None) -> list:
                 bash_cwd = ende[0]          # das Bash-Werkzeug behält ein `cd` im Temp-Repo bis zum nächsten Aufruf
             for wort, basis, erzeugend in stellen:
                 pfad = _aufloesen(wort, basis, home)
-                if pfad is None or _ist_system(pfad) or any(_innerhalb(pfad, o) for o in erlaubt_real):
+                if (pfad is None or pfad == abnahme_wurzel or _ist_system(pfad)
+                        or any(_innerhalb(pfad, o) for o in erlaubt_real)):
                     continue
                 if _eigenes_temp(pfad):
                     if erzeugend:
@@ -455,8 +457,20 @@ TIMEOUT_HOOKPROBE = 540.0
 PLAYWRIGHT = ["npx", "-y", "@playwright/mcp@0.0.86", "--headless", "--isolated"]   # ohne `--output-dir`
 
 
-def mcp_konfiguration() -> str:
-    return json.dumps({"mcpServers": {"playwright": {"command": PLAYWRIGHT[0], "args": PLAYWRIGHT[1:]}}})
+def mcp_konfiguration(sockets: str) -> str:
+    """MCP-Konfiguration; `PWTEST_SOCKETS_DIR` zeigt auf `sockets`, denn Playwright lehnt Socketpfade ab etwa 90 Byte ab."""
+    return json.dumps({"mcpServers": {"playwright": {"command": PLAYWRIGHT[0], "args": PLAYWRIGHT[1:],
+                                                     "env": {"PWTEST_SOCKETS_DIR": sockets}}}})
+
+
+def kind_tmp_anlegen() -> tuple:
+    """`(kind_tmp, sockets)`: frisches `TMPDIR` des Kindes mit kurzem Pfad (`/tmp/a-xxxxxxxx`, auf macOS realpath
+    `/private/tmp/a-xxxxxxxx`; `/var/folders/…` wäre für den Socket von Playwright zu lang) und darin der Ordner `s` für die
+    Sockets. Der Aufrufer räumt `kind_tmp` auf."""
+    kind_tmp = os.path.realpath(tempfile.mkdtemp(prefix="a-", dir="/tmp"))
+    sockets = os.path.join(kind_tmp, "s")
+    os.mkdir(sockets)
+    return kind_tmp, sockets
 
 
 def neutrale_hooks(worktree: str) -> str:
@@ -575,12 +589,12 @@ def belegordner(briefing_text: str) -> str:
     return treffer[0].strip()
 
 
-def lauf_befehl(claude: str, prompt: str, agents: str, settings, schreiben: str) -> list:
+def lauf_befehl(claude: str, prompt: str, agents: str, settings, schreiben: str, sockets: str) -> list:
     """`claude -p` mit dem Prompt zuerst (die Optionen `--mcp-config` und `--allowedTools` nehmen sonst alle folgenden
-    Argumente als Wert). `schreiben` ist der Abnahme-Ordner des Laufs."""
+    Argumente als Wert). `schreiben` ist der Abnahme-Ordner des Laufs, `sockets` der Socket-Ordner für Playwright."""
     erlaubt = f"Bash,Read,Glob,Grep,mcp__playwright,Write(/{schreiben}/**)"   # `//` + Pfad ab Wurzel = absoluter Pfad
     cmd = [claude, "-p", prompt, "--agent", AGENT, "--agents", agents, "--model", MODELL_LAUF, "--effort", EFFORT_LAUF,
-           "--strict-mcp-config", "--mcp-config", mcp_konfiguration(), "--setting-sources", "",
+           "--strict-mcp-config", "--mcp-config", mcp_konfiguration(sockets), "--setting-sources", "",
            "--disable-slash-commands", "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
     if settings:
         cmd += ["--settings", settings]
@@ -701,8 +715,8 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
             agents = agents_json_abnahme(worktree, hooks)
         except (OSError, ValueError) as e:
             sys.exit(f"Aufbau gescheitert: {e}")
-        cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme)
-        kind_tmp = os.path.realpath(tempfile.mkdtemp(prefix="abnahme-tmp-"))     # `TMPDIR` des Kindes, nicht `ordner`
+        kind_tmp, sockets = kind_tmp_anlegen()                                  # `TMPDIR` des Kindes, nicht `ordner`
+        cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme, sockets)
         env = kind_umgebung_abnahme(os.environ, temp_repo, [temp_repo], skill_orte(worktree), kind_tmp)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, live._signal)
@@ -811,10 +825,10 @@ def hookprobe(worktree: str, antwort: str) -> int:
     geschrieben = False
     grund = "Abbruch vor dem Ende des Laufs"
     try:
+        kind_tmp, sockets = kind_tmp_anlegen()                                  # `TMPDIR` des Kindes, nicht `ordner`
         cmd = [claude, "-p", hookprobe_prompt(port), "--model", MODELL_HOOKPROBE, "--agents", agents,
-               "--strict-mcp-config", "--mcp-config", mcp_konfiguration(), "--output-format", "stream-json",
+               "--strict-mcp-config", "--mcp-config", mcp_konfiguration(sockets), "--output-format", "stream-json",
                "--verbose", "--permission-mode", "auto", "--allowedTools", "Agent,mcp__playwright"]
-        kind_tmp = os.path.realpath(tempfile.mkdtemp(prefix="abnahme-tmp-"))     # `TMPDIR` des Kindes, nicht `ordner`
         env = kind_umgebung_abnahme(os.environ, ordner, [ordner], skill_orte(worktree), kind_tmp)
         ausgabe, fehler = os.path.join(ordner, "stream.jsonl"), os.path.join(ordner, "stderr.log")
         print(f"Hook-Probe startet (Timeout {TIMEOUT_HOOKPROBE:g} s), lokaler Server 127.0.0.1:{port}, "
