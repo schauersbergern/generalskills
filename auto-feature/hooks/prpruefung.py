@@ -148,11 +148,6 @@ def _abschnitt(body: str, name: str) -> Optional[str]:
     return rest[:naechste.start()] if naechste else rest
 
 
-def _dod_abschnitt(body: str) -> Optional[str]:
-    """Der Text unter `## DoD` bis zur nächsten `## `-Überschrift; None ohne den Abschnitt."""
-    return _abschnitt(body, "DoD")
-
-
 def _feature_ids(text: str, tf: str) -> list:
     """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge als `(id, art)`, ohne gestrichene (Zeile
     enthält `~~` vor der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4). `art` ist die erste Marke aus
@@ -181,7 +176,7 @@ def _hat_marken(text: str, tf: Optional[str] = None) -> bool:
 
 
 def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hinweise: list) -> None:
-    abschnitt = _dod_abschnitt(body)
+    abschnitt = _abschnitt(body, "DoD")
     if abschnitt is None:
         abweichungen.append(_abw("Abschnitt `## DoD` fehlt im PR-Body", "Body",
                                  "den Abschnitt `## DoD` mit den Checkboxen aller DoD-Punkte anlegen"))
