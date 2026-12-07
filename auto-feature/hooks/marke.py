@@ -318,15 +318,21 @@ def beende(skill: str, sitzung: str) -> str:
 
 
 def once(skill: str, sitzung: str) -> None:
-    """Rückfall des `once`-Hooks: Besteht keine aktive Marke des Skills (fehlend, beendet, älter als 48 h oder unlesbar;
-    eine schwache Marke, die nur wegen einer fremden Startmarke ruht, zählt als vorhanden), schreibt er eine neue mit
-    `quelle` `once` und `daten` `null`. Er beendet keine anderen Marken."""
+    """Rückfall des `once`-Hooks: Besteht keine Marke des Skills, schreibt er eine neue mit `quelle` `once` und `daten` `null`.
+    Als vorhanden zählen eine aktive Marke (auch eine schwache, die nur wegen einer fremden Startmarke ruht) und eine
+    beendete, die höchstens 48 h alt ist; fehlend, unlesbar oder älter als 48 h bleibt es beim Anlegen. Er beendet keine
+    anderen Marken.
+
+    Der `once`-Hook feuert bei jedem Werkzeugaufruf: `once: true` im Skill-Frontmatter wird nicht beachtet (gemessen,
+    claude 2.1.337). Ohne die Ausnahme für beendete Marken legte jeder Aufruf nach dem Endbefehl sofort wieder eine schwache
+    Marke an, und die Regeln des Skills griffen nach seinem Ende weiter. Ein erneuter Aufruf des Skills entfernt die beendete
+    Marke (`entferne_beendete`), dann gilt der Rückfall wieder."""
     _pruefe(skill, sitzung)
     try:
         marke, mtime = _lies(skill, sitzung)
     except ValueError:
         marke, mtime = None, 0.0
-    if marke is not None and _laeuft(marke, mtime):
+    if marke is not None and (_laeuft(marke, mtime) or (marke["ende"] is not None and time.time() - mtime <= MAX_ALTER_S)):
         return
     temp = _temp_datei(sitzung, _neue_marke(skill, sitzung, "once", None))
     try:
@@ -347,6 +353,24 @@ def beende_eigene(skill: str, sitzung: str) -> None:
     """`skill`-Modus: setzt `ende` der eigenen Marke, falls sie läuft."""
     _pruefe(skill, sitzung)
     _beende_datei(skill, sitzung)
+
+
+def entferne_beendete(skill: str, sitzung: str) -> bool:
+    """`skill`-Modus bei erneutem Aufruf desselben Skills: entfernt eine beendete Marke (`ende` gesetzt), damit der nächste
+    `once` wieder eine schwache Marke anlegt; `True`, wenn sie entfernt wurde. Eine laufende, fehlende oder unlesbare Marke
+    bleibt unberührt (`once` ersetzt eine unlesbare selbst)."""
+    _pruefe(skill, sitzung)
+    try:
+        marke, _mtime = _lies(skill, sitzung)
+    except ValueError:
+        return False
+    if marke is None or marke["ende"] is None:
+        return False
+    try:
+        os.remove(_pfad(skill, sitzung))
+    except OSError:
+        return False
+    return True
 
 
 def auffrischen(skill: str, sitzung: str) -> None:

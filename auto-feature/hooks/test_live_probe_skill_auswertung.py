@@ -17,6 +17,7 @@ import unittest
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HOOKS)), "auto-feature", "evals", "hooks"))
 import live_probe_skill as probe  # noqa: E402
+import hauptsession  # noqa: E402
 from hooktest_hilfe import git_roh  # noqa: E402
 
 WT = "/work/hauptsession-waechter"
@@ -400,6 +401,15 @@ class SkillProbeBewertetNurBeweisendeAblaeufe(unittest.TestCase):
         os.rename(ziel, ziel + ".weg")
         self.addCleanup(os.rename, ziel + ".weg", ziel)
         self.assertEqual(urteile(erfolg())["impl"], "nicht bestanden")
+
+
+class SkillProbeSkillNameUndSkillModus(unittest.TestCase):
+    """Fängt: Wird die Skill-Kopie der Probe umbenannt, erkennt der `skill`-Modus ihren erneuten Aufruf nicht mehr als den des
+    eigenen Skills, `once` legt nach dem Endbefehl keine schwache Marke mehr an, und der Schritt `schwache_marke` scheitert erst im
+    teuren echten Lauf."""
+
+    def test_probe_skill_heisst_wie_der_skill_modus_ihn_erkennt(self):
+        self.assertTrue(hauptsession._ist_eigener_skill(probe.PROBE_SKILL, probe.SKILL))
 
 
 class SkillProbePrcreateUndEnterworktree(unittest.TestCase):

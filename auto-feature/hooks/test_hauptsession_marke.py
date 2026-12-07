@@ -80,6 +80,24 @@ class MarkeTestBasis(unittest.TestCase):
         self.assertEqual((code, out, err), (0, "", ""))
         return False
 
+    # Startdaten der Marken, die ein Test per `marke_setzen` als laufenden Start anlegt (`security-audit` braucht den Skill-Ordner).
+    START_DATEN = {"auto-feature": {"feature_file": "/x/ff.md"},
+                   "security-audit": {"skill_ordner": "/x/skill", "dynamisch": False, "ausgabe": None, "arbeitskopie": None}}
+
+    def sperrt(self, skill, sitzung=SITZUNG):
+        """Greift eine Marke des Skills in der Sitzung? `auto-feature`: Sonde des Agent-Aufrufs, `security-audit`: `npm --version`."""
+        return self.wirkt(skill, sitzung) if skill == "auto-feature" else self.audit_sperrt(sitzung)
+
+    def audit_sperrt(self, sitzung=SITZUNG):
+        """Sperrt `audit-bash` den Befehl `npm --version` der Live-Probe in der Sitzung? Nur eine Marke (hier ohne Daten, also
+        eine schwache) lässt ihn mit `NS-MARKE` sperren; ohne Marke ist er frei."""
+        code, out, err = self.haupt("security-audit", "audit-bash", sitzung, tool_input={"command": "npm --version"})
+        if code == 2:
+            self.assertTrue(err.startswith("NS-MARKE: "), err)
+            return True
+        self.assertEqual((code, out, err), (0, "", ""))
+        return False
+
 
 class Startbefehl(MarkeTestBasis):
     def test_startbefehl_speichert_feature_file(self):
@@ -131,22 +149,92 @@ class Startbefehl(MarkeTestBasis):
 
 
 class WechselUndEnde(MarkeTestBasis):
-    def test_once_nach_ende_legt_schwache_marke_an(self):
-        """Ohne neue Marke fiele der Rückfall nach einem beendeten Lauf still aus (Live-Probe Schritt 4)."""
+    def test_once_legt_nur_ohne_laufende_oder_junge_beendete_marke_eine_an(self):
+        """Die Skill-Hooks feuern `once` bei jedem Werkzeugaufruf (`once: true` im Frontmatter wird nicht beachtet, gemessen mit
+        claude 2.1.337): Legte `once` auch nach dem Endbefehl eine Marke an, griffen die Regeln nach jedem Lauf wieder (Live-Probe
+        TF4: der nächste Bash-Aufruf nach `marke.py ende security-audit` sperrte mit `NS-MARKE`). Fehlende, unlesbare und
+        veraltete Marken (laufend oder beendet, älter als 48 h) ersetzt `once` weiter."""
         self.start("auto-feature")
         # Der Wortlaut ist eine Zusage: `live_probe_skill` erwartet ihn im Ergebnis des Endbefehls.
         self.assertIn("Lauf-Marke auto-feature beendet.", self.ende("auto-feature"))
         self.assertFalse(self.wirkt("auto-feature"))
         self.once("auto-feature")
-        self.assertTrue(self.wirkt("auto-feature"))
-        with self.assertRaises(Blockiert):                  # die neue Marke trägt keine Startdaten
-            marke.verlange_daten({"session_id": SITZUNG}, "auto-feature", "feature_file")
+        self.assertFalse(self.wirkt("auto-feature"))        # beendet und jung: keine neue Marke
 
-        # Ebenso nach 49 h ohne Aktivität: Die Marke zählt nicht mehr, `once` ersetzt sie.
+        # Nach 49 h ohne Aktivität zählt eine laufende Marke nicht mehr, `once` ersetzt sie.
         marke_setzen(self.home, "alt", "auto-feature", alter_s=49 * STUNDE)
         self.assertFalse(self.wirkt("auto-feature", "alt"))
         self.once("auto-feature", "alt")
         self.assertTrue(self.wirkt("auto-feature", "alt"))
+
+        # Ebenso eine beendete Marke, die älter als 48 h ist: Der Lauf von vorgestern schützt die neue Sitzung nicht vor Regeln.
+        marke_setzen(self.home, "alt-beendet", "auto-feature", ende="2026-01-02T00:00:00Z", alter_s=49 * STUNDE)
+        self.once("auto-feature", "alt-beendet")
+        self.assertTrue(self.wirkt("auto-feature", "alt-beendet"))
+        marke_setzen(self.home, "jung-beendet", "auto-feature", ende="2026-01-02T00:00:00Z", alter_s=47 * STUNDE)
+        self.once("auto-feature", "jung-beendet")
+        self.assertFalse(self.wirkt("auto-feature", "jung-beendet"))
+
+        # Eine unlesbare Marke gilt als fehlend: `once` ersetzt sie, statt am Lesen zu scheitern.
+        pfad = marke_setzen(self.home, "kaputt", "auto-feature")
+        with open(pfad, "w", encoding="utf-8") as datei:
+            datei.write("{müll")
+        self.once("auto-feature", "kaputt")
+        self.assertTrue(self.wirkt("auto-feature", "kaputt"))
+
+    def test_once_nach_dem_endbefehl_legt_keine_schwache_marke_an(self):
+        """Der Lauf oder Audit sperrte sonst nach seinem Ende jeden Aufruf (`NS-MARKE`, `NS-ROLLE`), bis die Sitzung endet."""
+        for skill in ("auto-feature", "security-audit"):
+            with self.subTest(skill=skill):
+                sitzung = f"ende-{skill}"
+                marke_setzen(self.home, sitzung, skill, daten=self.START_DATEN[skill])
+                self.assertIn(f"Lauf-Marke {skill} beendet.", self.ende(skill, sitzung))
+                for werkzeug in ("Bash", "Read", "Agent"):
+                    self.assertEqual(self.haupt(skill, "once", sitzung, tool_name=werkzeug), (0, "", ""))
+                self.assertFalse(self.sperrt(skill, sitzung))
+        # `npm --version` ist der Befehl der Live-Probe nach dem Endbefehl: nach einem Audit läuft er ohne Meldung.
+        self.assertEqual(self.haupt("security-audit", "audit-bash", "ende-security-audit",
+                                    tool_input={"command": "npm --version"}), (0, "", ""))
+
+    def test_erneuter_skill_aufruf_nach_dem_ende_aktiviert_once_wieder(self):
+        """Ohne diese Rückkehr bliebe ein zweiter Lauf in derselben Sitzung ohne Startbefehl ganz ohne Regel."""
+        proben = (("auto-feature", "auto-feature"),
+                  ("auto-feature", "nikskills:auto-feature"),
+                  ("auto-feature", "probe-auto-feature"),             # Projektkopie der Live-Probe (`live_probe_skill`)
+                  ("security-audit", "security-audit"),
+                  ("security-audit", "probe-security-audit"))         # Projektkopie der Live-Probe (`live_probe_audit`)
+        for skill, aufgerufen in proben:
+            with self.subTest(skill=skill, aufgerufen=aufgerufen):
+                sitzung = f"erneut-{skill}-{aufgerufen.replace(':', '_')}"
+                marke_setzen(self.home, sitzung, skill, daten=self.START_DATEN[skill])
+                self.ende(skill, sitzung)
+                eingabe = {"tool_name": "Skill", "tool_input": {"skill": aufgerufen}}
+                self.assertEqual(self.haupt(skill, "skill", sitzung, **eingabe), (0, "", ""))
+                self.once(skill, sitzung)
+                self.assertTrue(self.sperrt(skill, sitzung))
+        with self.subTest("security-audit: schwache Marke sperrt mit NS-MARKE"):
+            code, _out, err = self.haupt("security-audit", "audit-bash", "erneut-security-audit-security-audit",
+                                         tool_input={"command": "npm --version"})
+            self.assertEqual(code, 2)
+            self.assertTrue(err.startswith("NS-MARKE: "), err)
+
+    def test_skill_aufruf_nach_dem_ende_nur_des_eigenen_skills(self):
+        """Ein Aufruf irgendeines Skills (`superpowers:brainstorming`) belebte sonst die Regeln eines längst beendeten Laufs
+        wieder, und ein Aufruf des eigenen Skills bei laufender Marke dürfte deren Startdaten nicht löschen."""
+        marke_setzen(self.home, SITZUNG, "auto-feature", ende="2026-01-02T00:00:00Z")
+        for fremd in ("superpowers:brainstorming", "fix-findings", "auto-feature-extra", "x:auto-feature:y", ""):
+            with self.subTest(fremd=fremd):
+                eingabe = {"tool_name": "Skill", "tool_input": {"skill": fremd}}
+                self.assertEqual(self.haupt("auto-feature", "skill", **eingabe), (0, "", ""))
+                self.once("auto-feature")
+                self.assertFalse(self.wirkt("auto-feature"))
+        with self.subTest("laufende Marke"):
+            daten = {"feature_file": os.path.join(self.arbeit, "ff.md")}
+            marke_setzen(self.home, "laufend", "auto-feature", daten=daten)
+            eingabe = {"tool_name": "Skill", "tool_input": {"skill": "auto-feature"}}
+            self.assertEqual(self.haupt("auto-feature", "skill", "laufend", **eingabe), (0, "", ""))
+            self.assertEqual(marke.verlange_daten({"session_id": "laufend"}, "auto-feature", "feature_file"),
+                             daten["feature_file"])
 
     def test_endbefehl_raeumt_schwache_marken(self):
         """Eine nur gelesene Skill-Datei wirkte sonst nach dem Lauf bis zu 48 h weiter."""

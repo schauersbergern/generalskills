@@ -18,6 +18,8 @@ Skill,Agent,Bash,EnterWorktree,ToolSearch,Write` mit `Write` nur im Probe-Repo).
      vorher `ToolSearch` mit `select:EnterWorktree`)                                     -> `NS-BRANCH`, kein Branch `worktree-fprobe`
   5. Endbefehl, derselbe Agent-Aufruf                                                    -> Subagent läuft, antwortet `OK`
   6. Skill erneut aufrufen ohne Startbefehl, Bash `true`, derselbe Agent-Aufruf          -> `NS-ROLLE` (schwache Marke aus `once`)
+     (der erneute Skill-Aufruf entfernt die beendete Marke, `hauptsession.py` zählt `probe-<skill>` als eigenen Skill; erst
+     dann legt `once` beim Bash `true` wieder eine schwache Marke an: `once: true` wird nicht beachtet, der Hook feuert immer)
   7. Agent `TF9 Impl T1` (`general-purpose`, `haiku`) legt per Write `probe.py` im Probe-Repo an -> angelegt, kein `NS-`
 Ein Agent-Aufruf trägt im `prompt` die Kennung `[probe-<nonce>-<n>]`; so ordnet die Auswertung auch bei Wiederholungen
 das Ergebnis dem richtigen Schritt zu.

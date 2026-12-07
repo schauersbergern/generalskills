@@ -11,7 +11,9 @@ Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exi
 Marke; sonst die aktive Marke des Skills suchen (keine: Exit 0), ihre Aktivität auffrischen und die Prüfer des Skills
 für den Modus laufen lassen. Ein Verstoß ist Exit 2 mit `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` und dem
 Ausweg für eine Session, in der kein Lauf läuft. Eine Rückfrage (und kein Verstoß) ist Exit 0 mit der `ask`-Entscheidung
-auf stdout.
+auf stdout. `skill`: Lädt die Session `security-audit`, endet die eigene Marke; lädt sie den eigenen Skill erneut, entfernt der Modus
+eine beendete Marke, damit `once` wieder eine schwache anlegt (`marke.once`: `once: true` wird nicht beachtet, der Hook feuert
+bei jedem Aufruf und legt sonst nach dem Endbefehl sofort wieder eine Marke an).
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
 sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `bash` nur, wenn der
@@ -1365,6 +1367,18 @@ def _ist_pr_create(befehl, eingabe: dict) -> bool:
         return False
 
 
+PROBE_SKILL_PRAEFIX = "probe-"        # Name der Projektkopie, die die Live-Probe aus dem Skill baut (`live_probe_skill`, `live_probe_audit`)
+
+
+def _ist_eigener_skill(aufgerufen, skill: str) -> bool:
+    """Lädt das Skill-Werkzeug diesen Skill erneut? `tool_input.skill` ist `<skill>`, `<plugin>:<skill>` oder `probe-<skill>` (die
+    Projektkopie der Live-Probe trägt die Hooks des echten Skills unter diesem Namen). Alles andere, auch kein String, nicht."""
+    if not isinstance(aufgerufen, str):
+        return False
+    name = aufgerufen.rsplit(":", 1)[-1]
+    return name in (skill, PROBE_SKILL_PRAEFIX + skill)
+
+
 def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
@@ -1384,7 +1398,10 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         marke.once(skill, sitzung)
         return 0
     if modus == "skill":
-        if eingabe.get("tool_input", {}).get("skill") == "security-audit":
+        aufgerufen = eingabe.get("tool_input", {}).get("skill")
+        if _ist_eigener_skill(aufgerufen, skill):
+            marke.entferne_beendete(skill, sitzung)     # `once` legt dann wieder eine schwache Marke an (eine laufende bleibt)
+        if aufgerufen == "security-audit":
             marke.beende_eigene(skill, sitzung)
         return 0
     if modus in AUDIT_MODI:
