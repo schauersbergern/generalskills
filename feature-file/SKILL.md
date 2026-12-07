@@ -51,6 +51,7 @@ Eingang: `$ARGUMENTS`
    - **`Default` des Workflows:** alles, was nur Code und Betrieb betrifft (Bibliothek, Speicherort, Erzeugung bei Abruf oder im Job).
    - Ebenfalls Fragen an den User: eine Antwort, die zwei Lesarten zulässt („pro Org“ als ein Schalter oder als einer je Helfer?), und Fakten, die nicht im Repo stehen (welche Kunden oder Bestandsdaten betroffen sind).
    - Ebenfalls eine Frage an den User, auch mit Empfehlung: welche Einbahnstraßen (Versand an Dritte, Geld, endgültiges Löschen, Veröffentlichen) ein TF auslösen darf und wer sie freigibt; „keine“ ist eine gültige Antwort. Was der heutige Code schon auslöst, klärt der Agent selbst. Die Antwort kommt in die Zeile „Einbahnstraßen“ in Abschnitt 0, die DoD bekommt die beiden Fehlerpfade.
+   - Jeden Punkt, den bisher der User prüfen würde, ordnet der Agent selbst zu: `[Abnahme]`, wenn ein Agent ihn an der laufenden App auslösen und ablesen kann (Standard), sonst `[Durchklick]` (Urteil wie Optik oder Wortwahl, echtes Gerät). Das ist keine Frage an den User.
    - Je Frage ein Vorschlag mit einem Satz Begründung. Fragen gebündelt stellen (`AskUserQuestion`, bis zu vier je Aufruf), nicht einzeln nacheinander.
    - Antworten des Users oder Kunden werden `Entschieden` mit Herkunft.
    - Bleibt eine Frage unbeantwortet: `Default` mit `offen: <Frage>`.
@@ -79,6 +80,7 @@ Eingang: `$ARGUMENTS`
   - Stellen, an denen der Lauf raten müsste, jeweils mit der Frage, die er stellen würde
   - Widersprüche zwischen TFs, zu `CLAUDE.md` oder zum Rahmen
   - DoD-Punkte ohne beobachtbares Verhalten oder ohne Nachweis
+  - ein `[Durchklick]`, das ein Agent an der laufenden App auslösen und ablesen kann (Befund „DoD“)
   - Verstöße gegen die Regeln der Vorlage
   - Zeile „Einbahnstraßen“: fehlt sie („Vorlage“), löst ein TF laut Problem, Ist oder DoD eine aus, die sie nicht nennt („Frage“), oder fehlt zu einer genannten ein Fehlerpfad in der DoD („DoD“)
 - Ausgabe: Liste mit Fundstelle, je Befund „Faktenfehler“, „Frage“, „Widerspruch“, „DoD“ oder „Vorlage“, dazu die Einschätzung, ob er im Betrieb sichtbar würde.
@@ -91,7 +93,7 @@ Eingang: `$ARGUMENTS`
 |---|---|
 | Fragen stellen, die ein Blick in den Code beantwortet | Ist-Stand zuerst (Schritt 2) |
 | Recherche-Ergebnisse als `Entschieden` | Recherche ist immer `Default` mit Quelle |
-| DoD „funktioniert zuverlässig“, „ist sicher“ | beobachtbares Verhalten mit ID und `[Test]`/`[Code]`/`[Durchklick]`/`[Ops]` |
+| DoD „funktioniert zuverlässig“, „ist sicher“ | beobachtbares Verhalten mit ID und `[Test]`/`[Code]`/`[Abnahme]`/`[Durchklick]`/`[Ops]` |
 | `[Test]` für alles, was die DoD nennt | `[Test]` nur mit benennbarem Laufzeitfehler, sonst `[Code]` (Vorlage, Regel 4) |
 | Offene Frage im File stehen lassen | `Default` mit `offen: …`, der Lauf berichtet sie |
 | Andockpunkte, Härtungsschwerpunkte, Review Focus, Effort, Prüfbefehle, Tasks im File | genau die Abschnitte der Vorlage, der Rest entsteht in Spec und Plan des Laufs, Prüfbefehle liest der Lauf aus `CLAUDE.md` |
