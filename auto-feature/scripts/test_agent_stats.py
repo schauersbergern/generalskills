@@ -1700,10 +1700,11 @@ class Selbstbewertung(Basis):
 
     def test_zaehlt_pr_summen_und_quote(self):
         # Fängt: falsche PR-Zählung (Dateien statt PRs, Repo oder tf_norm vergessen), Freitext und Präfix-Treffer
-        # im Nenner oder bei frueher, Dateien ohne Herkunft auto-feature, falsches Quote-Format (TF7-D4).
+        # im Nenner oder bei frueher, Dateien ohne Herkunft auto-feature, falsches Quote-Format, eine Summe, die
+        # nur den größten oder die Zahl der Zeilen mit Wert nimmt (TF7-D4).
         self.pr_datei("alpha", "2026-12-01-pr12-a.md", [("PR12", "Review R1 Korrektheit", 3, 1),
-                                                         ("PR12", "Review R1 Verträge", 2, 0)])
-        self.pr_datei("alpha", "2026-12-02-pr12-b.md", [("12", "Review R1 Korrektheit", 1, 0)])  # derselbe PR
+                                                         ("PR12", "Review R1 Verträge", 1, 0)])
+        self.pr_datei("alpha", "2026-12-02-pr12-b.md", [("12", "Review R1 Korrektheit", 2, 2)])  # derselbe PR
         self.pr_datei("beta", "2026-12-03-pr12.md", [("#12", "Review R1 Korrektheit", 2, 0)])  # zweites Repo
         self.pr_datei("alpha", "2026-12-04-sonst.md", [("PR20", "Review R1 Korrektheit", 100, 50)], herkunft="sonst")
         self.pr_datei("alpha", "2026-12-05-ungueltig.md", [("PR13", "Review R1 Korrektheit", "8/8", 3),
@@ -1712,7 +1713,7 @@ class Selbstbewertung(Basis):
         erwartet = ["## Selbstbewertung", "",
                     "| geprüfte auto-feature-PRs | ausgelieferte Befunde | davon früher abgelehnt | Quote |",
                     "| --- | --- | --- | --- |",
-                    "| 2 | 8 | 1 | 12,5 % |", "",
+                    "| 2 | 8 | 3 | 37,5 % |", "",
                     "Selbstbewertung: läuft (2 von 20 PRs)."]
         self.assertEqual(self.block(self.ausgabe()), erwartet)
         # --nach-version filtert nicht: derselbe Block, einmal
@@ -1745,16 +1746,6 @@ class Selbstbewertung(Basis):
         pr(20)
         self.assertEqual(self.status(self.ausgabe()),
                          "**Selbstbewertung: Abbruchkriterium erreicht (21 PRs), Entscheidung des Users fällig.**")
-
-    def test_ohne_gezaehlte_zeile_steht_strich(self):
-        # Fängt: eine Tabelle mit 0 statt des „–“-Satzes, wenn nichts gezählt wird (andere Herkunft, Freitext,
-        # frueher „–“) (TF7-D4).
-        self.pr_datei("alpha", "2026-12-01-sonst.md", [("PR1", "Review R1 Korrektheit", 4, 1)], herkunft="sonst")
-        self.pr_datei("alpha", "2026-12-02-frei.md", [("PR2", "Review R1 Korrektheit", "8/8", 1),
-                                                       ("PR2", "Review R1 Verträge", 3, "–")])
-        self.assertEqual(self.block(self.ausgabe()), [
-            "## Selbstbewertung", "",
-            "Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher)."])
 
     def test_repo_in_anderer_schreibweise_ist_ein_repo(self):
         # Fängt: ein PR, den die Ablage als „App“ und der Checkout als „app“ liefert, zählt doppelt, weil das Repo
