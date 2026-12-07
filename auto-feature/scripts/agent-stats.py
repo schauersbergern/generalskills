@@ -559,8 +559,9 @@ def herkunft_auto_feature(pfad):
 
 
 def ist_review_r1(r):
-    """Rolle „Review R1 …“ (nicht „Delta-Review“, nicht „Review R10“): gruppe() hängt den Fokus an „Review R1“."""
-    return r["gruppe"] == "Review R1" or r["gruppe"].startswith("Review R1 ")
+    """Rolle „Review R1 …“ (nicht „Delta-Review“, nicht „Review R10“); geprüft an der vollen Rolle, denn gruppe()
+    macht aus „Review R10 Tests“ „Review R1 0“."""
+    return re.match(r"Review R1(?![0-9])", r["rolle"]) is not None
 
 
 def cmd_summarize(a):
