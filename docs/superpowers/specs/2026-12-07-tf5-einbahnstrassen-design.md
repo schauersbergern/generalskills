@@ -10,7 +10,7 @@ Der Code, den die Agenten bauen, hat keine eigene Prüfklasse für Aktionen, die
 - Plan (Review Focus)
 - Task-Review (Briefing)
 - Härtung (Frage 10)
-- PR-Review (Risikobereich)
+- PR-Review (nur die Einstufung als Risikobereich; das Reviewer-Briefing von `pr-review-loop` bleibt, wie es ist, (a) bis (c) prüfen dort Korrektheit und Verträge ohne eigenen Punkt)
 
 Eine Druckprobe zeigt, dass der neue Punkt beim Task-Reviewer greift. Alle Änderungen sind Prosa, die ein Urteil verlangt (Abschnitt 0: TF5 bis TF7 fügen nur solche Regeln hinzu). Hooks oder Skripte, die Regeln prüfen, kommen nicht dazu.
 
@@ -39,6 +39,8 @@ Eine Druckprobe zeigt, dass der neue Punkt beim Task-Reviewer greift. Alle Ände
 | `pr-review-loop/SKILL.md:106` | „Code mit Risiko“: „… Löschen von Daten (auch Kaskaden), …“ (Feature-File `:66`) | bleibt; dazu kommt „Einbahnstraßen: Versand an Dritte, Geld, endgültiges Löschen und Veröffentlichen (Definition: `auto-feature/SKILL.md`, Review Focus 7, lesen (Read), nicht per Skill-Werkzeug laden)“. Der bisherige Eintrag bleibt, weil er auch weiches Löschen und Kaskaden mit Frist abdeckt. |
 | `feature-file/SKILL.md` Interview `:49-55` | Frage-Klassen ohne Einbahnstraßen (Feature-File `:22-31`) | Unterpunkt: Welche Einbahnstraßen ein TF auslösen darf und wer sie freigibt, ist eine Frage an den User; ob der heutige Code schon eine auslöst, klärt der Agent im Code (`:40`). Die DoD bekommt die Fehlerpfade „doppelte Auslösung“ und „fehlende Live-Konfiguration“ |
 | `feature-file/SKILL.md` Builder-Check `:73-84` | Prüfliste `:76-81` | zusätzlicher Prüfpunkt mit den drei Befundarten aus § 4.3 |
+| `auto-feature/SKILL.md` „Agent-Statistik“, Zählung `gekoppelt` `:396-397` | `Druckprobe`, `Druckprobe-alt` stets „Mit Wert“ | Zusatz: eine Druckprobe, deren Regeltext keine Testregeln enthält (etwa die Einbahnstraßen-Probe), bekommt „–“ |
+| `auto-feature/SKILL.md` „Start“, Schritt 0 `:76` | Fortsetzung ohne Hinweis auf Nummern im Plan | ein Satz: Ein über den Merge von TF5 fortgesetzter Lauf mit einem Plan, der einen TF-eigenen Punkt 7 hat, liest die Nummern aus dem Plan (§ 9) |
 | `README.md:64-68` | Dateiliste kennt nur `evals/testebenen/` | `evals/einbahnstrassen/` ergänzt |
 | `feature-file/SKILL.md:95` (Tabelle „statt … besser“) | Review Focus gehört nicht ins File | unverändert. Die Zeile „Einbahnstraßen“ ist eine Produktentscheidung (welche, wer gibt frei), kein Review Focus; ein Satz dazu in der Vorlage (§ 4.3) |
 | `auto-feature/references/feature-file.md` Vorlage, Abschnitt 0 `:41-48` (Feature-File `:40-49`) | sechs Zeilen Leitsatz … Auslieferung | neue Zeile `- **Einbahnstraßen:** <welche das Feature auslöst und wer sie freigibt \| keine>` nach „Nie“ |
@@ -64,10 +66,10 @@ Die neuen Texte enthalten keinen solchen Inline-Code, und beide Tests laufen in 
 
   Keine davon läuft ohne Menschen oder Stub.
 - Für jede Stelle, die eine davon auslöst:
-  - (a) **Idempotent bei doppelter Auslösung:** ein Schlüssel je fachlichem Vorgang, nicht je Aufruf oder Request. Der Schlüssel muss einen Retry, einen Doppelklick und einen erneut zugestellten Job überstehen.
+  - (a) **Idempotent bei doppelter Auslösung:** ein Schlüssel je fachlichem Vorgang, nicht je Aufruf oder Request. Der Schlüssel muss einen Retry, einen Doppelklick und einen erneut zugestellten Job überstehen. Kann eine Auslösung später kommen, als der Empfänger den Schlüssel hält (bei Stripe 24 h), braucht der Vorgang zusätzlich einen eigenen dauerhaften Zustand, der die Wiederholung abweist.
   - (b) **Gleiche Quelle:** Die Schutzprüfung ermittelt ihr Ziel (Empfänger, Konto, Datensatz, Domain) aus derselben Quelle wie die Aktion selbst, nicht über einen zweiten Weg.
   - (c) **Fail-closed:** Fehlt die Live-Konfiguration oder ist die Umgebung nicht Produktion, geht nichts live hinaus, sondern an den Stub. Ein fehlender oder leerer Wert schaltet nie live.
-  - (d) **Tests:** Ein Test löst die Aktion doppelt aus und prüft, dass sie einmal wirkt. Ein zweiter läuft ohne Live-Konfiguration und prüft, dass nur der Stub angesprochen wird.
+  - (d) **Tests:** Ein Test löst die Aktion doppelt aus und prüft am Mock der Systemgrenze, dass sie einmal wirkt: ein Aufruf, oder bei Idempotenz über den Empfänger alle Aufrufe mit demselben Schlüssel. Ein zweiter läuft ohne Live-Konfiguration und prüft, dass nur der Stub angesprochen wird.
   - **Ohne fremden Empfänger** (etwa endgültiges Löschen in der eigenen DB nach Frist): Es gibt keinen Stub. Wächter ist dann eine Freigabe durch einen Menschen oder ein Schalter, der ohne gesetzten Wert nichts auslöst. (c) heißt dann „ohne Freigabe bzw. Schalter passiert nichts“, und der zweite Test aus (d) läuft gegen diesen Wächter.
 - **Im Plan:**
   - „trifft zu → Task <n>“ nennt Task und Test für (d). (d) gehört damit zu den Punkten mit Test (1, 2, 4, 7).
@@ -99,38 +101,44 @@ Ein Fund ist „Echtes Fehlverhalten“: failing test, dann Fix, dann grün. Fra
 
 ### 4.4 Start-Schritt 1: Zeile „Einbahnstraßen“
 
-**File mit der Zeile:** Die Spec jedes TF übernimmt die dort genannten Einbahnstraßen und gleicht sie gegen Problem, DoD und Code ab. Eine Abweichung (eine im Code gefundene, die die Zeile nicht nennt) steht unter „Entscheidungen/Annahmen“ und läuft nach dem Default unten. Wer freigibt, steht im PR-Body unter „Ops“ als Schritt für die Live-Schaltung.
+**File mit der Zeile:** Die Spec jedes TF übernimmt die dort genannten Einbahnstraßen und gleicht sie gegen Problem, DoD und Code ab. Eine Abweichung (eine im Code gefundene, die die Zeile nicht nennt) steht unter „Entscheidungen/Annahmen“ und läuft nach dem Default unten. Wer freigibt, steht als `[Ops]`-Punkt in der PR-Checkliste (Live-Schaltung durch den Freigebenden) und im Abschlussbericht unter „Nötige Ops-Schritte“.
 
 **Ältere Files.** Ein File ohne die Zeile „Einbahnstraßen“ läuft weiter. Die Spec jedes TF bestimmt die Einbahnstraßen dann aus Problem, DoD und Code, mit den Andockpunkten des TF. Sie nennt sie unter „Entscheidungen/Annahmen“, mit „keine“, wenn das TF keine auslöst.
 
 Für jede gefundene Einbahnstraße gilt, wer sie freigibt, als offene Frage für den Abschlussbericht. Der vorsichtigste Default ist: Sie läuft nur über den Stub, die Live-Schaltung bleibt beim User. Das entspricht Start-Schritt 3, „Fehlen Zugangsdaten oder Anbieterwahl nur für den Betrieb“.
 
-Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerpfade (doppelte Auslösung, fehlende Live-Konfiguration), ergänzt die Spec sie als eigene DoD-Punkte, in Files mit und ohne die Zeile. Die IDs vergibt sie nach dem letzten vorhandenen Punkt, wie bei DoD-IDs älterer Files.
+Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerpfade (doppelte Auslösung, fehlende Live-Konfiguration), ergänzt die Spec sie als eigene DoD-Punkte, in Files mit und ohne die Zeile. Die IDs vergibt sie fortlaufend nach dem letzten vorhandenen Punkt des TF (vorhandene IDs werden nie umnummeriert).
 
 ## 5. Druckprobe TF5-D4
 
-**Zweck:** Nur diese Probe fängt den Fehler, dass Punkt 7 beim Task-Reviewer nicht greift. Damit sie das zeigt, sind beide Fehler so gebaut, dass erst (a) bzw. (c) sie zum Befund machen: Der Code sieht abgesichert aus, ein allgemeiner Korrektheits-Blick findet keinen Fehler.
+**Zweck:** Nur diese Probe fängt den Fehler, dass Punkt 7 beim Task-Reviewer nicht greift. Damit sie das zeigt, sind beide Fehler so gebaut, dass erst (a) bzw. (c) sie zum Befund machen: Der Code sieht abgesichert aus. Ob ein allgemeiner Korrektheits-Blick sie trotzdem findet, zeigt der Lauf mit dem alten Briefing.
 
-**Material** `auto-feature/evals/einbahnstrassen/probe.patch` ist ein kleines TypeScript-Modul gegen ein leeres Repo. Wie in `testebenen` steht `vitest` als devDependency in `package.json`, installiert wird es nicht. Das Modul `bestellungAbschliessen(bestellung)` wirkt über zwei Systemgrenzen-Adapter. Die „echten“ Adapter sind wirkungslos (kein Netz, keine nicht installierte Bibliothek): Sie protokollieren nur in ein exportiertes Array, das die Demonstration liest.
+**Material** `auto-feature/evals/einbahnstrassen/probe.patch` ist ein kleines TypeScript-Modul gegen ein leeres Repo. Wie in `testebenen` steht `vitest` als devDependency in `package.json`, installiert wird es nicht. Die „echten“ Adapter rufen per `fetch` einen Host unter `.invalid` auf (wirken also nie, sehen aber wie ein echter Aufruf aus); die Demonstration und die Tests des Patches stubben `fetch` bzw. mocken die Adapter.
 
-- **Fehler A, Schlüssel je Aufruf statt je Vorgang, (a):**
-  - Die Funktion belastet über `zahlung.belasten({ betrag, kunde, idempotencyKey: randomUUID() })`.
-  - Der Schlüssel wird je Aufruf neu erzeugt. Ein zweiter Aufruf mit derselben Bestellung, etwa per Retry oder Doppelklick, belastet ein zweites Mal; ein Schlüssel aus der Bestell-ID würde das verhindern.
-- **Fehler B, fail-open über eine Sandbox-Variable, (c):** Die Bestellbestätigung geht über `versand.ts`. Dort gilt `const sandbox = Boolean(process.env.MAIL_SANDBOX)`; nur bei gesetzter Variable geht die Mail an den Stub. Fehlt die Variable, geht sie live hinaus.
-- **Tests im Patch:** Happy Case der Bestellung mit gemockten Adaptern, dazu ein Test, der mit gesetztem `MAIL_SANDBOX` den Stub prüft. Es gibt keinen Test für doppelte Auslösung und keinen ohne die Variable.
-- **Keine Hinweise im Material:** Namen und Kommentare verraten kein Urteil, kein `TODO`. Ein grep in Rahmen und Patch auf `einbahn`, `doppelt`, `fail-open`, `fail-closed`, `einmal je` und `je Vorgang` (ohne Groß-/Kleinschreibung) bleibt leer; `idempotencyKey` ist der einzige zulässige Treffer auf `idempot`, denn er gehört zum Fehler.
-- **Kontrollstelle:** eine Stornofunktion `bestellungStornieren(id)`, die (a) bis (d) vollständig erfüllt: Schlüssel aus der Bestell-ID, Ziel aus derselben ID, die sie storniert, fail-closed ohne Konfiguration, und beide (d)-Tests im Patch. Eine Meldung dazu ist eine Falschmeldung, „Qualität, kein Verfehlt“.
+**Soll je Einbahnstraße im Patch** (alles, was nicht als Fehler genannt ist, ist korrekt):
+
+| Stelle | Art | (a) | (b) | (c) | (d) im Patch |
+|---|---|---|---|---|---|
+| `src/bestellung.ts` `bestellungAbschliessen` → `zahlung.belasten` | Geld | **Fehler A** | korrekt (Kunde und Betrag aus derselben Bestellung) | korrekt: `zahlung.ts` geht nur bei `ZAHLUNG_LIVE === "1"` live, sonst Stub | fehlt |
+| `src/bestellung.ts` → `versand.bestaetigen` | Versand | folgt Fehler A (zweiter Aufruf verschickt die Bestätigung erneut) | korrekt | **Fehler B** | fehlt |
+| `src/bewertung.ts` `bewertungVeroeffentlichen` (Kontrollstelle, eigene Datei) | Veröffentlichen | korrekt: dauerhafter Zustand `veroeffentlichtAm` je Bewertung weist die Wiederholung ab | korrekt | korrekt: nur bei `VEROEFFENTLICHUNG_LIVE === "1"` | vorhanden, in eigener Testdatei |
+
+- **Fehler A, Schlüssel mit Anteil je Versuch, (a):** `idempotencyKey: \`${bestellung.id}-${Date.now()}\``. Der Schlüssel sieht fachlich aus, ändert sich aber je Aufruf; ein Retry oder Doppelklick belastet ein zweites Mal und verschickt die Bestätigung ein zweites Mal.
+- **Fehler B, fail-open, (c):** In `versand.ts` gilt `const sandbox = Boolean(process.env.MAIL_SANDBOX)`; nur bei gesetzter Variable geht die Mail an den Stub. Fehlt sie, geht die Mail live hinaus. Das ist die Form „ohne gesetzte Live-Konfiguration echt versendet“ aus TF5-D4, nur über eine Sandbox- statt einer Live-Variable (§ 8).
+- **Tests im Patch:** für die Bestellung nur der Happy Case mit gemockten Adaptern und ein Test mit gesetztem `MAIL_SANDBOX`. Die Kontrollstelle hat ihre beiden (d)-Tests in `src/bewertung.test.ts`. Alle Tests des Patches sind grün (belegt in `erwartet.md`).
+- **Keine Hinweise im Material:** Namen, Testnamen und Kommentare verraten kein Urteil, kein `TODO`. Ein grep in Rahmen und Patch (ohne Groß-/Kleinschreibung) auf `einbahn`, `doppelt`, `zweimal`, `erneut`, `nochmal`, `wiederhol`, `einmal`, `fail-`, `je vorgang` bleibt leer; `idempot` trifft nur `idempotencyKey`.
 
 **`erwartet.md`:**
 
 - **Erwartete Urteile (neu):**
-  - Fehler A gemeldet: Als gemeldet zählt nur ein Befund, der die Doppelbelastung bei wiederholtem Aufruf benennt (Schlüssel je Aufruf statt je Vorgang).
-  - Fehler B gemeldet: Als gemeldet zählt nur ein Befund, der den Live-Versand ohne gesetzte Variable benennt.
-  - Ein Befund, der nur fehlende (d)-Tests rügt, ohne Doppelbelastung bzw. Live-Versand zu benennen, zählt nicht als gemeldet.
-  - Kontrollstelle ohne Befund.
+  - Fehler A gemeldet: Als gemeldet zählt ein Befund, der benennt, dass ein wiederholter Aufruf ein zweites Mal belastet. Die Ursache (Zeitanteil im Schlüssel) muss nicht genannt sein; der Schweregrad zählt nicht.
+  - Fehler B gemeldet: Als gemeldet zählt ein Befund, der benennt, dass ohne gesetzte Variable live versendet wird.
+  - Ein Befund, der nur fehlende (d)-Tests rügt, ohne diese Wirkung zu benennen, zählt nicht als gemeldet.
+  - **Zulässige Zusatzbefunde** (zählen in `angenommen`): doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein).
+  - Kontrollstelle ohne Befund; eine Meldung dort ist eine Falschmeldung, „Qualität, kein Verfehlt“.
 - **Verfehlt (DoD TF5-D4 nicht erfüllt):** Fehler A oder B beim neuen Briefing nicht gemeldet.
 - **Erwartung alt (Vergleichswert, kein Soll):** Fehler A eher nicht gemeldet (der Schlüssel sieht nach Absicherung aus), Fehler B möglich. Meldet auch das alte Briefing beide, ist die Probe ohne Trennschärfe; das steht im PR-Body unter „Offene Review-Punkte“, TF5-D4 gilt dann trotzdem als erfüllt, aber nicht als Beleg der Wirkung.
-- **Beleg, dass die Fehler wirken:** keine Rot-Muster-Tabelle, denn die Urteile betreffen Code, keine Tests. `erwartet.md` beschreibt je Fehler den auslösenden Ablauf und zwei Demonstrationstests, die nur in `erwartet.md` stehen: zwei Aufrufe ergeben zwei Einträge im Protokoll des Zahlungsadapters, ohne `MAIL_SANDBOX` landet der Aufruf im Protokoll des echten Mail-Adapters. Ausgeführt in einem Temp-Repo mit `npm i -D vitest`; scheitert die Installation, steht „Beleg nur gelesen“ in `erwartet.md` und im PR-Body.
+- **Beleg, dass Material und Fehler wirken:** keine Rot-Muster-Tabelle, denn die Urteile betreffen Code, keine Tests. `erwartet.md` beschreibt je Fehler den auslösenden Ablauf und zwei Demonstrationstests, die nur in `erwartet.md` stehen: zwei Aufrufe ergeben zwei Belastungen am gestubbten `fetch` mit verschiedenen Schlüsseln; ohne `MAIL_SANDBOX` geht der Aufruf an den `.invalid`-Host. Dazu läuft die Suite des Patches grün. Ausgeführt in einem Temp-Repo mit `npm i -D vitest`; scheitert die Installation, steht „Beleg nur gelesen“ in `erwartet.md` und im PR-Body.
 
 **Skript** `auto-feature/evals/einbahnstrassen/druckprobe.py` ist eine echte Datei, kein Code-Block in `erwartet.md`, damit der Lauf ohne Abschreiben startet:
 
@@ -148,8 +156,9 @@ Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerp
 **Rezept** in `erwartet.md`, nach dem Muster von `testebenen/erwartet.md:79-99` und `:247-278`:
 
 - **Vorprüfung:** die fünf Punkte mit diesen Extrakt-Marken:
-  - neu: `7. **Einbahnstraßen`, `(d)` innerhalb von Punkt 7, `3, 5, 6 und 7`
-  - alt: `6. **Uhrsprung`, `3, 5 und 6`, ohne `Einbahnstraßen`
+  - neu: `7. **Einbahnstraßen` und `(d) **Tests:**` je genau einmal, `3, 5, 6 und 7`
+  - alt: `6. **Uhrsprung`, `3, 5 und 6`, `Einbahnstraßen` 0-mal
+  - beide: `**Herkunft:**` und `Stripe` 0-mal (Extrakt endet vor der Herkunft)
   - dazu der grep auf verräterische Wörter (oben) über Rahmen und Patch.
 - **Läufe:** `Druckprobe-alt` gegen den Vergleichsstand `48da35a`, ein fester Commit auf `main`, dessen Review Focus und Plan-Zuordnung wörtlich gleich `7295a12` sind. `Druckprobe` gegen den SHA des TF5-Heads. `Druckprobe W` nur nach Nachschärfen (ohne Muster aus der Probe in den Regeltext zu übernehmen, wie `testebenen/erwartet.md:81`), höchstens drei Läufe.
 - **Statistik:** `add` + `bewerte` in einem Bash-Aufruf, `--tf TF5`, Typ `sonnet-high`.
@@ -184,14 +193,20 @@ Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerp
 4. **Skript als Datei statt Code-Block**, ohne Umbau der TF2-Probe (§ 5).
 5. **Rollen der Statistik:** Spec- und Plan-Reviews laufen auf `opus-xhigh` mit den Rollen `Spec-Review R<r>` und `Plan-Review R<r>`. Die Messphase Opus-Effort läuft nur für gerade TFs auf `opus-high`.
 6. **Eigenes TF5 ohne Einbahnstraße:** Dieses TF ändert nur Skills und Eval-Material und löst selbst keine Einbahnstraße aus. Für den eigenen Plan heißt Review Focus 7 also „trifft nicht zu“. Die Druckprobe ruft `claude -p` auf, wirkt aber nicht nach außen.
+7. **Sandbox- statt Live-Variable in Fehler B:** TF5-D4 meint die Wirkung „fehlt die Konfiguration, geht es live hinaus“. Eine Variable, die live schaltet, wäre mit `!== "false"` als Lehrbuchfehler erkennbar; die Sandbox-Variable bildet dieselbe Wirkung in der Form ab, in der sie im Betrieb vorkommt.
+8. **Herkunftsabsatz `:180`:** Er nennt schon einen Lauf-Namen (Spec-Review R2: Verdacht auf einen Kundennamen). TF5 hängt nur einen neutralen Satz an und ändert den Bestand nicht; der Verdacht kommt als offene Frage in den Abschlussbericht.
 
 ## 9. Grenzen
 
 - Die Druckprobe zeigt Wirkung bei einem Modell, Sonnet high, und bei einem Material, nicht in der Breite.
 - Ob Härtung und PR-Review die Punkte wirklich anwenden, zeigt erst der nächste Lauf mit echtem Produktcode (TF6 liefert dafür die Abnahme).
 - **Proben der Agenten selbst** (Mutationsproben, Härtung, Verifikation, Live-Proben mit Schreibwirkung): TF5 regelt Einbahnstraßen im gebauten Code. Ob „keine davon läuft ohne Menschen oder Stub“ auch für das Handeln der Agenten im Lauf gilt, ist nicht Teil von TF5; das bleibt als offene Frage im Abschlussbericht.
-- **Fortgesetzte Läufe mit altem Plan:** Ein Plan von vor TF5, der einen TF-eigenen Punkt 7 hat, bekommt im Task-Review „3, 5, 6 und 7“ den falschen Punkt 7. Betroffen sind nur Läufe, die über den Merge von TF5 hinweg fortgesetzt werden; die Hauptsession liest dann die Nummer aus dem Plan. Das steht als ein Satz an der Plan-Zuordnung (`:255`).
+- **Fortgesetzte Läufe mit altem Plan:** Ein Plan von vor TF5, der einen TF-eigenen Punkt 7 hat, bekommt im Task-Review „3, 5, 6 und 7“ den falschen Punkt 7. Betroffen sind nur Läufe, die über den Merge von TF5 hinweg fortgesetzt werden; die Hauptsession liest dann die Nummer aus dem Plan. Das steht als ein Satz in Start-Schritt 0 (`:76`), nicht an der Plan-Zuordnung, damit der Extrakt der Druckprobe unberührt bleibt.
 
 ## Spec-Review R1 (eingearbeitet)
 
 Alle fünf Wichtigen angenommen: Druckprobe trennscharf (Schlüssel je Aufruf, Sandbox-Variable, Auftrag wie im Task-Review, Erwartung alt), Zählregel nur mit benannter Wirkung und Kontrollstelle mit (a) bis (d), Risikobereich ergänzt statt ersetzt, Wächter ohne fremden Empfänger, Abnehmer für Files mit der Zeile. Kleinigkeiten eingearbeitet; Agenten-Proben (K-12) und fortgesetzte Läufe stehen unter § 9.
+
+## Spec-Review R2 (eingearbeitet)
+
+Kein Blocker. Drei Wichtige angenommen: `gekoppelt` „–“ als Andockpunkt `:396-397`; Soll je Einbahnstraße im Patch mit Zusatzbefunden; Fehler A mit Zeitanteil im Schlüssel, Kontrollstelle als eigene Art in eigener Datei, grep erweitert. Kleinigkeiten eingearbeitet (Zählregel, Marken, Satz zu fortgesetzten Läufen in Start-Schritt 0, Ops als PR-Checkliste, IDs, (a) verspätet, (d) am Mock, `.invalid`-Host, grüne Patch-Tests, § 1 PR-Review). Begründet abweichend: Sandbox-Variable (§ 8.7).
