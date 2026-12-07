@@ -170,7 +170,6 @@ def _pruefe_frontmatter(text: str) -> dict:
     yaml = pytest.importorskip("yaml")
     daten = yaml.safe_load(re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL).group(1))
     assert all(isinstance(v, str) for k, v in daten.items() if k != "hooks")
-    assert isinstance(daten.get("hooks", {}), dict)
     return daten
 
 

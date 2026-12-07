@@ -298,7 +298,7 @@ def setze(skill: str, sitzung: str, feld: str, wert: str) -> str:
     except ValueError as fehler:
         raise Abgelehnt(f"Lauf-Marke security-audit nicht lesbar: {fehler}") from fehler
     if aktiv is None or aktiv["quelle"] != "start":
-        raise Abgelehnt("keine aktive Startmarke security-audit: erst den Startbefehl aus Schritt 1 des Skills ausführen.")
+        raise Abgelehnt("keine aktive Startmarke security-audit: erst den Startbefehl aus Schritt 0 des Skills ausführen.")
     echt = _pruefe_ausgabe(wert) if feld == "ausgabe" else _pruefe_arbeitskopie(wert)
     aktiv["daten"] = {**(aktiv.get("daten") or {}), feld: echt}
     _schreibe(skill, sitzung, aktiv)
@@ -372,8 +372,8 @@ def startbefehl(skill: str, sitzung: str) -> str:
         return f"{BEFEHL} start auto-feature {sitzung} <<'NS_ARGUMENTE'\n<Pfad des Feature-Files>\nNS_ARGUMENTE"
     if skill == "security-audit":
         return (f"{BEFEHL} start security-audit {sitzung} <<'NS_ARGUMENTE'\n"
-                "<Skill-Ordner: aus Schritt 1 von security-audit übernehmen>\n"
-                "<Argumente: aus Schritt 1 von security-audit übernehmen>\nNS_ARGUMENTE")
+                "<Skill-Ordner: aus Schritt 0 von security-audit übernehmen>\n"
+                "<Argumente: aus Schritt 0 von security-audit übernehmen>\nNS_ARGUMENTE")
     return f"{BEFEHL} start {skill} {sitzung} </dev/null"
 
 

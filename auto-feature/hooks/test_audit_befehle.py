@@ -178,14 +178,19 @@ UEBERSCHRIFT = re.compile(r"^## (.+?)\s*$")
 OPTIONAL = re.compile(r" ?\[([^\[\]]*)\]")
 PLATZHALTER = re.compile(r"<([A-Za-zÄÖÜäöüß][^<>\n]*)>")
 HEREDOC = re.compile(r"<<'(\w+)'")
+TILDEN_ZAUN = re.compile(r"^[ \t]*~{3,}")
+# Sprachen der Codeblöcke in SKILL.md und references/: Befehle (leer, bash, sh), Briefing-Vorlage (text) und Daten ohne Befehle (json).
+# Jede andere Sprache scheitert laut: Ein Block, dessen Befehle der Sammler nicht läse, bliebe sonst unbemerkt ungeprüft.
+BEFEHL_SPRACHEN, VORLAGE_SPRACHE, DATEN_SPRACHEN = ("", "bash", "sh"), "text", ("json",)
 
 
 def _zerlege(zeilen: list) -> list:
     """Zeilen und Codeblöcke (Zaun aus mindestens drei Backticks, ein längerer Zaun schließt nur mit mindestens so vielen) als
-    `("zeile", text)` und `("block", sprache, inhaltszeilen)`; ein nicht geschlossener Block scheitert laut."""
+    `("zeile", text)` und `("block", sprache, inhaltszeilen)`; ein nicht geschlossener Block und ein `~~~`-Zaun scheitern laut."""
     teile, i = [], 0
     while i < len(zeilen):
         zaun = ZAUN.match(zeilen[i])
+        assert not TILDEN_ZAUN.match(zeilen[i]), f"~~~-Zaun: der Sammler erkennt nur Zäune aus Backticks ({zeilen[i]!r})"
         if not zaun:
             teile.append(("zeile", zeilen[i]))
             i += 1
@@ -226,12 +231,15 @@ def stuecke(text: str) -> list:
     gefunden, abschnitt = [], ""
 
     def block(sprache: str, inhalt: list):
-        if sprache in ("", "bash", "sh"):
+        if sprache in BEFEHL_SPRACHEN:
             gefunden.extend((s, abschnitt) for s in _einheiten(inhalt))
-        elif sprache == "text":                       # Briefing-Vorlage: nur die inneren Codeblöcke sind Befehle
+        elif sprache == VORLAGE_SPRACHE:              # Briefing-Vorlage: nur die inneren Codeblöcke sind Befehle
             for teil in _zerlege(inhalt):
                 if teil[0] == "block":
                     block(teil[1], teil[2])
+        else:
+            assert sprache in DATEN_SPRACHEN, (f"Codeblock mit unbekannter Sprache {sprache!r} im Abschnitt {abschnitt!r}: "
+                                               "der Sammler läse seine Befehle nicht; die Sprache einstufen (BEFEHL_SPRACHEN/DATEN_SPRACHEN)")
 
     for teil in _zerlege(text.split("\n")):
         if teil[0] == "block":
