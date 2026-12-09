@@ -67,7 +67,10 @@ TYPEN = {"opus-xhigh": ("opus", "xhigh"), "opus-high": ("opus", "high"),
 # Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes Wort) und
 # Agent-Typ, gezählt ab „seit“ (Zeitpunkt der Zeile) und, bei einer abgeschlossenen Messphase, bis „ende“
 # (Tag der Entscheidung, einschließlich). Ziel = bewertete Zeilen je Gruppe bzw. bei art „impl“ Tasks mit
-# bewertetem Task-Review. Danach entscheidet der User über die Regel und trägt „ende“ ein.
+# bewertetem Task-Review. Danach entscheidet der User über die Regel und trägt „ende“ ein. Auch dann wird die Phase
+# bei jedem Aufruf neu gerechnet (kein Schnappschuss): „Zeitpunkt“ ist das Ende des Transkripts, und `import` schreibt
+# es bei einer Fix-Runde per SendMessage fort. Ein Implementierer, der nach „ende“ weiterläuft, verlässt die Phase,
+# n sinkt unter den im Skill festgehaltenen Stand.
 MESSPHASEN = [
     {"name": "Opus-Effort Spec-Review", "seit": "2026-12-01", "ende": "2026-12-09", "ziel": 20, "art": "review",
      "a": ("Spec-Review-H", "opus-high"), "b": ("Spec-Review", "opus-xhigh")},
