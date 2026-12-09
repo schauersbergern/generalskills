@@ -128,7 +128,7 @@ Die teuersten Fixer-Threads von Haas Runde 2 (#174, #176) kamen auf 150 bzw. 192
      /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende fix-findings ${CLAUDE_SESSION_ID}
      ```
 
-     Ohne Zeile „Antwort an:“ im Kopf (Liste vom User eingefügt): ohne „mergen“ nach der Tabelle, mit „mergen“ nach dem Merge (nie davor: `NS-MERGE` und `NS-BASIS` wirken nur bei aktiver Marke). Kam die Liste aus einem Reviewer-Thread (Zeile „Antwort an:“), nur nach dem Merge; sonst bleibt die Marke für Folgelisten stehen, bis 48 Stunden ohne Aktivität vergehen, ein anderer Workflow-Skill startet oder der User den Lauf beendet.
+     Ohne Zeile „Antwort an:“ im Kopf (Liste vom User eingefügt): ohne „mergen“ nach der Tabelle, mit „mergen“ nach dem Merge (nie davor: `NS-MERGE` und `NS-BASIS` wirken nur bei aktiver Marke); wird nicht gemergt (Audit-Liste ohne PR, Rückfrage zum Auto-Deploy bleibt unbeantwortet), nach der Tabelle. Kam die Liste aus einem Reviewer-Thread (Zeile „Antwort an:“), nur nach dem Merge; sonst bleibt die Marke für Folgelisten stehen, bis 48 Stunden ohne Aktivität vergehen, ein anderer Workflow-Skill startet oder der User den Lauf beendet.
    - **Audit-Liste:** Wurde gepusht, steht unter der Tabelle `<url>/compare/<basis>...<branch>?expand=1` mit `<url>` aus `gh repo view "$(git remote get-url --push origin)" --json url`. Ein PR wird nicht geöffnet. Die Antwortregel oben (`SendMessage`, `from` bzw. „Antwort an:“, neuer Head-SHA) gilt unverändert auch für Audit-Listen.
 
 ## Agent-Statistik
