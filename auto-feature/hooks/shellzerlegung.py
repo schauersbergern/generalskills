@@ -713,13 +713,11 @@ class _Lauf:
         befehle = [e for e in ereignisse if e[0] == "cmd"]
         mehrere = sum(1 for e in befehle if e[1] or e[2]) >= 2     # Umleitungen allein zählen nicht (nur `Befehl` ohne Namen)
         erster = next((nr for nr, e in enumerate(befehle) if e[8]), None)
-        zu_shell = []                               # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
-        for nr, e in enumerate(befehle):
-            j, flag = nr + 1, False
-            while j < len(befehle) and befehle[j][4] in ("|", "|&") and not flag:
-                flag = bool(befehle[j][7]) and befehle[j][7][0] in SHELLS
-                j += 1
-            zu_shell.append(flag)
+        zu_shell = [False] * len(befehle)           # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
+        for nr in range(len(befehle) - 2, -1, -1):  # von hinten: linear statt je Befehl die Kette erneut abzulaufen
+            folge = befehle[nr + 1]
+            if folge[4] in ("|", "|&"):
+                zu_shell[nr] = (bool(folge[7]) and folge[7][0] in SHELLS) or zu_shell[nr + 1]
         stapel = []
         nr = -1
         for e in ereignisse:

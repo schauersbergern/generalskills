@@ -9,9 +9,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 
 import marke
+import shellzerlegung
 from hooktest_hilfe import HOOKS, MARKE, marke_setzen, starte_haupt, starte_marke
 
 SITZUNG = "11111111-2222-3333-4444-555555555555"
@@ -530,21 +532,42 @@ class AuditBash(AuditBasis):
                 self.skript(regel, self.bash(befehl))
 
     def test_zu_langer_befehl_wird_gesperrt(self):
-        """Die Zerlegung wächst über `shlex` quadratisch (ein Wort von 1 MB braucht über 30 s); läuft der Hook in sein Zeitbudget
-        (`timeout: 10`, `onFailure: continue`), geht der Befehl ungeprüft durch. Ein gültiger Befehl knapp unter der Grenze bleibt
-        frei, einer darüber sperrt vor jeder Zerlegung."""
+        """Die Zerlegung wächst über `shlex` und `$((` überlinear (ein Wort von 1 MB braucht über 30 s); läuft der Hook in sein
+        Zeitbudget (`timeout: 10`, `onFailure: continue`), geht der Befehl ungeprüft durch. Ein gültiger Befehl knapp unter der
+        Grenze bleibt frei, einer darüber sperrt vor jeder Zerlegung."""
         a = self.ausgabe
-        for name, anzahl, regel in (("knapp unter der Grenze", 60_000 // (len(a) + 1), None),
-                                    ("über der Grenze", 70_000 // (len(a) + 1), "NS-SKRIPT")):
+        for name, anzahl, regel in (("knapp unter der Grenze", 15_000 // (len(a) + 1), None),
+                                    ("über der Grenze", 18_000 // (len(a) + 1), "NS-SKRIPT")):
             with self.subTest(name):
                 befehl = "ls" + f" {a}" * anzahl
                 erg = self.bash(befehl)
                 if regel is None:
-                    self.assertLess(len(befehl), 64 * 1024)
+                    self.assertLess(len(befehl), 16 * 1024)
                     self.frei(erg)
                 else:
-                    self.assertGreater(len(befehl), 64 * 1024)
+                    self.assertGreater(len(befehl), 16 * 1024)
                     self.skript(regel, erg, "länger als")
+
+    def test_pathologische_kette_knapp_unter_der_grenze_bleibt_im_zeitbudget(self):
+        """Das Zeitbudget des Hooks (`timeout: 10`, `onFailure: continue`) lässt einen Befehl ungeprüft durch, der es überschreitet
+        (`npm` liefe ohne NS-HOST). Die Treiber: Pipe-Ketten (`zu_shell` lief je Befehl die Kette erneut ab), ungeschlossene `$((`
+        (`arithmetik_ende` scannt je Start bis zum Ende) und `${a:-`. Jede Kette knapp unter der Grenze braucht samt Hook-Prozess
+        unter 5 s, und `npm` davor wird trotzdem gesperrt (die Ketten sind zerlegbar oder sperren mit NS-SKRIPT)."""
+        for name, einheit in (("Pipe-Kette", "|ls a"), ("ungeschlossene Arithmetik", "$((1+"), ("ungeschlossene Expansion", "${a:-")):
+            with self.subTest(name):
+                befehl = "npm --version" + einheit * (15_500 // len(einheit))
+                self.assertLess(len(befehl), 16 * 1024)
+                start = time.monotonic()
+                erg = self.bash(befehl)
+                self.assertLess(time.monotonic() - start, 5, name)
+                self.assertEqual(erg[0], 2, erg)
+
+    def test_pipe_kette_wird_linear_zerlegt(self):
+        """`zu_shell` lief je Befehl die ganze Pipe-Kette erneut ab: 13 000 Glieder brauchten über 15 s (quadratisch)."""
+        start = time.monotonic()
+        befehle = shellzerlegung.zerlege("npm --version" + "|ls a" * 13_000, "/", dict(os.environ))
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(len(befehle), 13_001)
 
 
 class TildePfade(AuditBasis):

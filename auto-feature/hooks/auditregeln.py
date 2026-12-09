@@ -38,10 +38,11 @@ MODELL_APIS = ("api.openai.com", "api.anthropic.com")
 # Zeichenregel von `netzregel.ist_poc_aufruf` für einen einfachen Befehl: außerhalb von `'…'` kein Operator, keine Substitution.
 _UNSICHER = frozenset(";&|<>$`(){}#\\\"!*")
 _BASH_ERSATZ = "Bash nur für die Skripte des Skills, `agent-stats.py add` und `ls`"
-# Obergrenze der Befehlslänge: Die Zerlegung wächst über `shlex` quadratisch (1 MB in einem Wort: über 30 s), und ein Hook, der in
-# sein Zeitbudget läuft (`timeout: 10`, `onFailure: continue`), lässt den Aufruf ungeprüft durch. Kein vorgeschriebener Befehl
-# kommt auch nur in die Nähe (`poc.py anfrage` bekommt Request-Dateien statt langer Argumente).
-MAX_BEFEHL = 64 * 1024
+# Obergrenze der Befehlslänge: Die Zerlegung wächst über `shlex` und ungeschlossene `$((` überlinear (1 MB in einem Wort: über 30 s,
+# 64 KiB `$((1+…`: 10 s), und ein Hook, der in sein Zeitbudget läuft (`timeout: 10`, `onFailure: continue`), lässt den Aufruf
+# ungeprüft durch. Bei 16 KiB braucht der schlimmste gemessene Fall unter 1 s. Kein vorgeschriebener Befehl kommt auch nur in die
+# Nähe (`poc.py anfrage` bekommt Request-Dateien statt langer Argumente).
+MAX_BEFEHL = 16 * 1024
 # Pfadteil `.env…` (außer `.env.example`) am Anfang, nach `/` oder in einer Klammer-Alternative (`{a,.env}`, `[…]`).
 _ENV_MUSTER = re.compile(r"(?:^|[/{,\[(|])\.env(?!\.example(?:$|[/,}\])|]))")
 
