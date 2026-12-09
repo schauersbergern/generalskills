@@ -644,7 +644,7 @@ def _positionale(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ())
 
 # ---- NS-PROBE, NS-PUSH, NS-BASIS, NS-MERGE: fix-findings (Spec § 4.8) -------------------------------------------------
 
-ERSATZ_PROBE = "Probe von Hand zurücknehmen (Edit) oder erst den Fix committen"
+ERSATZ_PROBE = "Probe von Hand zurücknehmen (Edit)"
 ERSATZ_FORCE = ("normaler `git push` ohne force und ohne Lease; wird er abgelehnt, den Remote-Stand mit `git pull --ff-only` "
                 "hereinholen und erneut pushen")
 ERSATZ_BASIS = "auf den PR-Branch wechseln bzw. den Worktree des Audit-Wegs nutzen"
