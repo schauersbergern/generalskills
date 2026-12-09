@@ -273,7 +273,8 @@ class ProbeAufbau(ProbeBasis):
                 befehle[(m.group(1), None if m.group(2) == "-" else m.group(2))] = m.group(3)
         modus = {("PreToolUse", "Bash|Monitor"): "bash", ("PreToolUse", "Agent|Task"): "agent",
                  ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): "edit",
-                 ("PreToolUse", "SubagentHandback"): "handback", ("Stop", None): "stop"}
+                 ("PreToolUse", "SubagentHandback"): "handback", ("Stop", None): "stop",
+                 ("PreToolUse", "Read|Grep|Glob"): "lesen", ("PreToolUse", "*"): "werkzeug"}
         self.assertEqual(set(befehle), set(modus))
         for schluessel, befehl in befehle.items():
             self.assertEqual(befehl, f'/usr/bin/python3 "{self.wt}/auto-feature/hooks/subagent.py" {modus[schluessel]}')

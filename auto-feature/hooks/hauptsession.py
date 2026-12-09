@@ -1,6 +1,7 @@
 """Einstieg der Skill-Hooks der Hauptsession (TF2 Spec § 4.3): `hauptsession.py <skill> <modus>`, Hook-JSON auf stdin.
 
-Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` (und `security-audit` ab TF4). Modi: `bash`,
+Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` und `security-audit` (TF4: Modi `audit-*`, Regeln in
+`auditregeln.py`, erst nach dem Fund der aktiven Marke importiert). Modi: `bash`,
 `agent`, `edit` (Prüfer des Skills), `pr` (`gh pr create`) und `worktree` (`EnterWorktree`), beide nur für `auto-feature`
 (TF3), sowie `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine
 Entscheidung, Exit 0 + `{"systemMessage": "…"}` ist ein Hinweis ohne Sperre: ein Fehler (`NS-HOOK: …`) oder ein Hinweis der
@@ -12,7 +13,9 @@ Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exi
 Marke; sonst die aktive Marke des Skills suchen (keine: Exit 0), ihre Aktivität auffrischen und die Prüfer des Skills
 für den Modus laufen lassen. Ein Verstoß ist Exit 2 mit `NS-<REGEL>: <was> (<Ort>). Stattdessen: <Ersatz>.` und dem
 Ausweg für eine Session, in der kein Lauf läuft. Eine Rückfrage (und kein Verstoß) ist Exit 0 mit der `ask`-Entscheidung
-auf stdout.
+auf stdout. `skill`: Lädt die Session `security-audit`, endet die eigene Marke; lädt sie den eigenen Skill erneut, entfernt der Modus
+eine beendete Marke (bei `security-audit` selbst auch die eben beendete), damit `once` wieder eine schwache anlegt (`marke.once`: `once: true` wird nicht beachtet, der Hook feuert
+bei jedem Aufruf und legt sonst nach dem Endbefehl sofort wieder eine Marke an).
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
 sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `bash` nur, wenn der
@@ -41,7 +44,8 @@ Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree")
+AUDIT_MODI = ("audit-bash", "audit-lesen", "audit-netz", "audit-agent", "audit-schreiben", "audit-werkzeug")   # nur `security-audit` (TF4)
+MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree") + AUDIT_MODI
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
     "auto-feature": ("bash", "agent", "edit", "pr", "worktree"),
@@ -49,7 +53,7 @@ PRUEFMODI = {
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
 }
-FAIL_CLOSED = ("agent",)        # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
+FAIL_CLOSED = ("agent",) + AUDIT_MODI   # Modi, die mit aktiver Marke bei jedem eigenen Fehler sperren; `bash` nur mit Regelwort:
 # Ein Befehl ohne eines dieser Wörter (`git`, `gh`, `tee`, `sed`, ein Umleitungsoperator) berührt keine Regel eines Skills.
 REGELWORT_BASH = re.compile(r"\b(?:git|gh|tee|sed)\b|>", re.I)
 MARKE_PFAD = ".claude/skills/auto-feature/hooks/marke.py"
@@ -57,21 +61,69 @@ MARKE_PFAD = ".claude/skills/auto-feature/hooks/marke.py"
 
 # ---- Start und Ende der Lauf-Marke sind immer frei (Spec § 4.3 Punkt 2) ------------------------------------------------
 
-def ist_start_oder_ende(befehl: str) -> bool:
-    """Genau ein Start- oder Endbefehl aus Spec § 4.2: `<python> <marke.py> start|ende <skill> <session_id>`, mit dem Pfad als
-    `"$HOME/…"`, `~/…` oder ausgeschrieben; Startbefehle mit angehängtem ` </dev/null`; `auto-feature` im Heredoc (genau drei
-    Zeilen, die zweite ist der Argumenttext, die dritte `NS_ARGUMENTE`). Alles andere, auch jede Folgezeile, ist keiner."""
+def _marke_pfade() -> list:
+    """Schreibweisen des Pfads von `marke.py` in Start-, Setze- und Endbefehl: `"$HOME/…"`, `~/…`, `<home>/…` (auch in
+    Anführungszeichen) und das `marke.py` neben diesem Hook-Skript (ausgeschrieben, auch als realpath): Eval und Live-Probe
+    schreiben die Hookpfade auf den Worktree um (TF4 Spec § 4.3)."""
     home = os.path.expanduser("~")
-    pfade = "|".join(re.escape(p) for p in (f'"$HOME/{MARKE_PFAD}"', f"~/{MARKE_PFAD}", f"{home}/{MARKE_PFAD}",
-                                              f'"{home}/{MARKE_PFAD}"'))
+    neben = os.path.join(os.path.dirname(os.path.abspath(__file__)), "marke.py")
+    pfade = [f'"$HOME/{MARKE_PFAD}"', f"~/{MARKE_PFAD}", f"{home}/{MARKE_PFAD}", f'"{home}/{MARKE_PFAD}"']
+    for ort in dict.fromkeys((neben, os.path.realpath(neben))):
+        pfade += [ort, f'"{ort}"']
+    return pfade
+
+
+def ist_start_oder_ende(befehl: str) -> bool:
+    """Genau ein Start-, Setze- oder Endbefehl aus Spec § 4.2: `<python> <marke.py> start|ende <skill> <session_id>`, mit dem
+    Pfad als `"$HOME/…"`, `~/…`, ausgeschrieben oder als `marke.py` neben dem Hook-Skript; Startbefehle mit angehängtem
+    ` </dev/null`; `auto-feature` im Heredoc (genau drei Zeilen, die zweite ist der Argumenttext, die dritte `NS_ARGUMENTE`);
+    `security-audit` im Heredoc mit genau vier Zeilen (zwei Datenzeilen, keine davon der Begrenzer: sonst liefe, was danach
+    steht, als Befehl) und `setze security-audit <sid> ausgabe|arbeitskopie '<wert>'` (genau ein Wert in einfachen
+    Anführungszeichen). Alles andere, auch jede Folgezeile und jeder angehängte Befehl, ist keiner (`fullmatch`)."""
+    pfade = "|".join(re.escape(p) for p in _marke_pfade())
     kopf = f"/usr/bin/python3 (?:{pfade})"
     ident = "(?:" + "|".join(marke.WORKFLOW_SKILLS) + ") [A-Za-z0-9_-]+"
+    sitzung = "[A-Za-z0-9_-]+"
+    daten = "(?!NS_ARGUMENTE\n)[^\n]*"
     return (re.fullmatch(f"{kopf} (?:start|ende) {ident}(?: </dev/null)?", befehl) is not None
-            or re.fullmatch(f"{kopf} start auto-feature [A-Za-z0-9_-]+ <<'NS_ARGUMENTE'\n[^\n]*\nNS_ARGUMENTE", befehl) is not None)
+            or re.fullmatch(f"{kopf} start auto-feature {sitzung} <<'NS_ARGUMENTE'\n[^\n]*\nNS_ARGUMENTE", befehl) is not None
+            or re.fullmatch(f"{kopf} start security-audit {sitzung} <<'NS_ARGUMENTE'\n{daten}\n{daten}\nNS_ARGUMENTE", befehl)
+            is not None
+            or re.fullmatch(f"{kopf} setze security-audit {sitzung} (?:ausgabe|arbeitskopie) '[^'\n]*'", befehl) is not None)
 
 
 def _kein_pruefer(eingabe: dict, kontext: Kontext) -> list:
     return []
+
+
+# ---- Audit-Modi von `security-audit` (TF4 Spec § 4.3): die Regeln stehen in `auditregeln.py` --------------------------
+
+AUDIT_ABBRUCH = "Audit abgebrochen? Nur auf Anweisung des Users: Endbefehl aus Schritt 8 von `security-audit`."
+
+
+def pruefe_audit(eingabe: dict, kontext: Kontext) -> list:
+    """Prüfer der Modi `audit-*`. `auditregeln` wird erst hier importiert (nach dem Fund der aktiven Marke): ein Importfehler
+    sperrt dann über das fail-closed `NS-HOOK` nur den Audit, nicht jede Session (`onFailure: continue`, Spec § 4.4)."""
+    import auditregeln
+    name = eingabe.get("tool_name")
+    werkzeug = eingabe.get("tool_input", {})
+    modus = kontext.modus
+    if modus in ("audit-bash", "audit-lesen", "audit-schreiben"):
+        marke.verlange_daten(eingabe, "security-audit", "skill_ordner")      # schwache Marke: `NS-MARKE` mit Startbefehl
+    daten = kontext.marke.get("daten") or {}
+    if modus == "audit-bash":
+        treffer = auditregeln.pruefe_audit_bash(werkzeug.get("command"), eingabe.get("cwd"), daten, eingabe)
+    elif modus == "audit-lesen":
+        treffer = auditregeln.pruefe_lesen(eingabe, daten)
+    elif modus == "audit-schreiben":
+        treffer = auditregeln.pruefe_schreiben(werkzeug.get("file_path") or werkzeug.get("notebook_path"), daten, eingabe)
+    elif modus == "audit-agent":
+        treffer = auditregeln.pruefe_agent(werkzeug)
+    elif modus == "audit-netz":
+        treffer = auditregeln.pruefe_netz(name)
+    else:
+        treffer = auditregeln.pruefe_werkzeug(name, werkzeug, "haupt")
+    return [Ergebnis("block", *treffer)] if treffer else []
 
 
 # ---- NS-ROLLE: Agent-Aufrufe (Spec § 4.5) ----------------------------------------------------------------------
@@ -1308,10 +1360,15 @@ PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
 PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 PRUEFER[("fix-findings", "bash")] = pruefe_fixer_bash
 PRUEFER[("feature-file", "bash")] = pruefe_ansage_bash
+for _modus in AUDIT_MODI:
+    PRUEFER[("security-audit", _modus)] = pruefe_audit
 
 
 def ausweg(skill: str, sitzung: str) -> str:
-    """Ende jeder Meldung: der Weg heraus, wenn gar kein Lauf läuft (Skill nur gelesen, Lauf beendet)."""
+    """Ende jeder Meldung: der Weg heraus, wenn gar kein Lauf läuft (Skill nur gelesen, Lauf beendet). Bei `security-audit` statt
+    des Endbefehls die Abbruch-Zeile: er nennte einer gesteuerten Hauptsession den Weg aus dem Audit (Spec § 4.3)."""
+    if skill == "security-audit":
+        return AUDIT_ABBRUCH
     return (f"Läuft kein {skill}-Lauf (Skill nur gelesen oder Lauf beendet): "
             f"`{marke.endbefehl(skill, sitzung)}`.")
 
@@ -1345,11 +1402,24 @@ def _ist_pr_create(befehl, eingabe: dict) -> bool:
         return False
 
 
+PROBE_SKILL_PRAEFIX = "probe-"        # Name der Projektkopie, die die Live-Probe aus dem Skill baut (`live_probe_skill`, `live_probe_audit`)
+
+
+def _ist_eigener_skill(aufgerufen, skill: str) -> bool:
+    """Lädt das Skill-Werkzeug diesen Skill erneut? `tool_input.skill` ist `<skill>`, `<plugin>:<skill>` oder `probe-<skill>` (die
+    Projektkopie der Live-Probe trägt die Hooks des echten Skills unter diesem Namen). Alles andere, auch kein String, nicht."""
+    if not isinstance(aufgerufen, str):
+        return False
+    name = aufgerufen.rsplit(":", 1)[-1]
+    return name in (skill, PROBE_SKILL_PRAEFIX + skill)
+
+
 def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
         return 0
-    befehl = eingabe.get("tool_input", {}).get("command") if modus in ("bash", "pr") else None
+    befehl = eingabe.get("tool_input", {}).get("command") if (
+        modus in ("bash", "pr") or (modus in ("audit-werkzeug", "audit-bash") and eingabe.get("tool_name") == "Bash")) else None
     if isinstance(befehl, str):
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0
@@ -1363,9 +1433,14 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         marke.once(skill, sitzung)
         return 0
     if modus == "skill":
-        if eingabe.get("tool_input", {}).get("skill") == "security-audit":
+        aufgerufen = eingabe.get("tool_input", {}).get("skill")
+        if aufgerufen == "security-audit":
             marke.beende_eigene(skill, sitzung)
-        return 0
+        if _ist_eigener_skill(aufgerufen, skill):       # nach `beende_eigene`: lädt `security-audit` sich selbst, ist die Marke
+            marke.entferne_beendete(skill, sitzung)     # eben beendet und fiele sonst weg; `once` legt dann eine schwache an
+        return 0                                        # (eine laufende Marke eines anderen Skills bleibt unberührt)
+    if modus in AUDIT_MODI:
+        zustand["sitzung"] = sitzung            # auch eine unlesbare Audit-Marke sperrt (fail-closed); andere Skills: TF2
     lauf_marke = marke.aktive_marke(skill, sitzung)
     if lauf_marke is None:
         return 0

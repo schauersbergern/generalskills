@@ -13,6 +13,8 @@ Subshell-Kontext. Weggelassen sind die SQL-, DB-, `rm`-Ziel- und git-Teile. Geä
 - Je Befehl `umleitungen`: die Ausgabe-Umleitungen `(operator, ziel, roh)` (TF2 Spec § 4.4). Eine Umleitung ohne Kommando
   (`> x.py`) oder nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) ergibt
   einen `Befehl` mit leerem Namen. Er zählt weder für `kette_erster` noch für `kette_mehrere` (TF1 unverändert).
+- Operator ist nur ein unquotiertes Operatorzeichen (`Operator` aus `tokens`): `'<'`, `"|"` und `\\;` sind Wörter und
+  verschlucken keine echte Umleitung dahinter.
 - `gesetzte_variablen` liefert die Namen, die irgendwo im Aufruf gesetzt werden (Spec § 4.5); `NAME=$(mktemp …)` ohne
   Pfadvorlage setzt `NAME` auf einen Platzhalter unter `$TMPDIR` oder `/tmp` (Spec § 9 W6, § 10).
 
@@ -82,8 +84,11 @@ class Befehl:
     env_zuw: dict                   # `NAME=wert` vor dem Kommando
     exportiert: dict = field(default_factory=dict)   # vorher exportierte Variablen; None = Wert unbestimmbar
     # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
-    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
+    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `n<>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
     umleitungen: list = field(default_factory=list)
+    # Erstes Kommando- oder Wrapper-Wort unverändert (nach der Quote-Entfernung, mit Pfad, vor der Wrapper-Auflösung; `name` ist
+    # der Basisname danach): `./bin/python3` und `env python3` sind hier nicht `python3` (TF4 Spec § 4.3). Leer ohne Kommando.
+    roh_name: str = ""
     # `exit [n]` unmittelbar hinter `cd … ||`: der Fehlerzweig des `cd`; das Skript endet dort, später folgende Befehle
     # laufen nur nach einem gelungenen `cd`.
     cd_fehlerzweig: bool = False
@@ -479,13 +484,59 @@ def zerlege_roh(text, store, anfang="T"):
     return "".join(aus)
 
 
-OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
+OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", "<>", ";", "&", "|", "(",
               ")", "<", ">", "\n"]
 TRENNER = {"&&", "||", ";;", "|&", ";", "&", "|", "\n"}
 FORTSETZUNG = {"&&", "||", "|", "|&"}      # nach diesen Operatoren setzt ein Zeilenumbruch den Befehl fort
-UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
-AUSGABE = {"&>>", ">>", ">&", "&>", ">|", ">"}      # Umleitungen, die in eine Datei schreiben
+UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<>", "<", ">"}
+AUSGABE = {"&>>", ">>", ">&", "&>", ">|", "<>", ">"}      # Umleitungen, die in eine Datei schreiben (`<>` legt sie an)
 DESKRIPTOR = re.compile(r"^(?:\d+-?|-)$")           # `>&2`, `>&1-`, `>&-`: Dateideskriptor, kein Ziel
+
+
+OPERATORZEICHEN = ";&|()<>\n"
+# Quotierte und escapte Operatorzeichen stehen für shlex als private Zeichen im Text (wie `MARKE`, in keinem Befehl): Sie
+# gelten dort als Wortzeichen und kommen nach dem Zerlegen als die echten Zeichen in ein Wort zurück.
+MASKE = {c: chr(0xE100 + i) for i, c in enumerate(OPERATORZEICHEN)}
+ENTMASKE = {ord(v): k for k, v in MASKE.items()}
+
+
+class Operator(str):
+    """Ein unquotierter Operator aus `tokens`. Ein Wort mit demselben Text (`'<'`, `"|"`, `\\;`) ist ein einfaches `str`: Wer
+    ein Token als Operator liest, prüft vorher `ist_op`, sonst gälte das quotierte Zeichen als Umleitung oder Trenner."""
+    __slots__ = ()
+
+
+def ist_op(tok, *ops):
+    """True, wenn `tok` ein unquotierter Operator aus `ops` ist."""
+    return isinstance(tok, Operator) and tok in ops
+
+
+def maskiere(text):
+    """Ersetzt Operatorzeichen in einfachen und doppelten Quotes und hinter einem Backslash (außerhalb einfacher Quotes)
+    durch private Zeichen, wie die Shell sie als Wortzeichen liest. Die Quotes bleiben stehen, `shlex` entfernt sie."""
+    aus = []
+    quote = ""                                 # "" außerhalb, sonst das offene Quote-Zeichen
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+            aus.append(MASKE.get(c, c))
+        elif c == "\\" and i + 1 < n:           # escaptes Zeichen, auch in "…": nicht als Operator, nicht als Quote
+            aus.append(c + MASKE.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            aus.append(MASKE.get(c, c))
+        else:
+            if c in "'\"":
+                quote = c
+            aus.append(c)
+        i += 1
+    return "".join(aus)
 
 
 def operatoren_teilen(tok):
@@ -517,17 +568,18 @@ class Zitat(str):
 
 
 def tokens(text):
-    text = text.replace("\\\n", " ")
-    lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
+    """Wörter (`str`) und unquotierte Operatoren (`Operator`) des Texts."""
+    text = maskiere(text.replace("\\\n", " "))
+    lex = shlex.shlex(text, posix=True, punctuation_chars=OPERATORZEICHEN)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
     aus = []
     for t in lex:
-        if t and all(c in ";&|()<>\n" for c in t):
-            aus.extend(operatoren_teilen(t))
+        if t and all(c in OPERATORZEICHEN for c in t):
+            aus.extend(Operator(o) for o in operatoren_teilen(t))
         else:
-            echt = t.translate(ENTSCHUETZT)
+            echt = t.translate(ENTMASKE).translate(ENTSCHUETZT)     # TF4 (`maskiere`) und #28 (`zerlege_roh`) schützen beide
             aus.append(Zitat(echt) if echt != t and all(c in ";&|()<>\n" for c in echt) else echt)
     return aus
 
@@ -550,7 +602,8 @@ def einfache_befehle(toks):
     `} > x`, `done > x`) ist ebenfalls ein Ereignis, mit leeren Wörtern.
 
     Die Muster eines `case` (`a|b)`) sind weder Befehle noch Subshell-Klammern; eine Array-Zuweisung
-    `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell.
+    `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell. Operator ist nur ein `Operator` aus `tokens`: ein
+    quotiertes oder escaptes Zeichen (`'<'`, `\\;`) ist ein Wort, auch wenn es wie ein Operator aussieht.
     """
     ereignisse = []
     woerter, here, ziele, ausgaben = [], [], [], []
@@ -566,46 +619,47 @@ def einfache_befehle(toks):
 
     while i < len(toks):
         t = toks[i]
+        op = t if isinstance(t, Operator) else ""
         if cases and cases[-1] == "muster":
-            if t == ")":
+            if op == ")":
                 cases[-1] = "rumpf"
             elif t == "esac":
                 cases.pop()
-        elif cases and t == ";;":
+        elif cases and op == ";;":
             abschliessen()
-            letzter = t
+            letzter = str(t)
             cases[-1] = "muster"
         elif cases and t == "esac" and not woerter:
             cases.pop()
         elif t == "in" and case_kopf(woerter):
             abschliessen()
             cases.append("muster")
-        elif t == "(" and woerter and ARRAY_ZUWEISUNG.match(woerter[-1]):
+        elif op == "(" and woerter and ARRAY_ZUWEISUNG.match(woerter[-1]):
             j = i + 1                              # Array-Zuweisung: bis zur schließenden Klammer ein Wort
-            while j < len(toks) and toks[j] != ")":
+            while j < len(toks) and not ist_op(toks[j], ")"):
                 j += 1
             innen = "".join(toks[i + 1:j])
             woerter[-1] += MARKE_AUF + MARKE_ZU + "".join(m.group(0) for m in MARKE.finditer(innen))
             i = j
-        elif t in ("(", ")"):
+        elif op in ("(", ")"):
             abschliessen()
-            ereignisse.append((t,))
-        elif t in TRENNER:
+            ereignisse.append((str(op),))
+        elif op in TRENNER:
             hatte_befehl = bool(woerter or here)
             abschliessen()
-            if not (t == "\n" and not hatte_befehl and letzter in FORTSETZUNG):
-                letzter = t
-        elif t in UMLEITUNG:
+            if not (op == "\n" and not hatte_befehl and letzter in FORTSETZUNG):
+                letzter = str(op)
+        elif op in UMLEITUNG:
             if woerter and woerter[-1].isdigit():
                 woerter.pop()                      # 2>&1: Dateideskriptor gehört zur Umleitung
-            if i + 1 < len(toks) and toks[i + 1] != "(":    # `<(cmd)`: Subshell, kein Umleitungsziel
-                if t == "<<<":
+            if i + 1 < len(toks) and not ist_op(toks[i + 1], "("):    # `<(cmd)`: Subshell, kein Umleitungsziel
+                if op == "<<<":
                     here.append(toks[i + 1])
                 else:
                     ziele.append(toks[i + 1])
-                    if t in AUSGABE and not (t == ">&" and DESKRIPTOR.match(toks[i + 1])) \
-                            and (isinstance(toks[i + 1], Zitat) or not all(c in ";&|()<>\n" for c in toks[i + 1])):
-                        ausgaben.append((t, toks[i + 1]))
+                    if op in AUSGABE and not (op == ">&" and DESKRIPTOR.match(toks[i + 1])) \
+                            and not isinstance(toks[i + 1], Operator):      # ein Zitat (`'>'`) ist ein Ziel, kein Operator
+                        ausgaben.append((str(op), toks[i + 1]))
                 i += 1                             # Ziel der Umleitung überspringen
         else:
             woerter.append(t)
@@ -707,6 +761,21 @@ def kommando_kern(woerter):
     return zuw, [os.path.basename(kern[0]).casefold()] + kern[1:], True
 
 
+def roh_kommando(woerter):
+    """Das erste Wort, das ein Kommando oder Wrapper ist: nach Zuweisungen, Schlüsselwörtern und `function <name>` (wie die
+    Schleife von `kommando_kern`), unverändert, mit Pfad, vor der Wrapper-Auflösung. Leer, wenn kein Kommando folgt."""
+    i = 0
+    while i < len(woerter):
+        w = woerter[i]
+        if ZUWEISUNG.match(w) or w in RESERVIERT:
+            i += 1
+        elif w == "function":
+            i += 2
+        else:
+            return w
+    return ""
+
+
 def shell_skript(args):
     """bash -c 'skript' / bash -lc 'skript' / bash -euo pipefail -c 'skript' → skript; sonst None."""
     i = 0
@@ -787,6 +856,7 @@ class _Lauf:
         self.erledigt = set()       # bereits analysierte Marken
         self.befehle = []
         self.gesetzt = set(BASH_EIGENE)     # Variablen, die irgendwo im Aufruf gesetzt werden
+        self.reine = set()                  # Namen, die eine reine Zuweisung (ohne Kommando) setzt: sie gelten für den Rest
 
     def analysiere(self, text, ctx, tiefe, vor=""):
         """`vor`: Trenner vor dem Befehl, in dem dieses Skript steht (für `alt_verz` im ersten Befehl)."""
@@ -802,13 +872,11 @@ class _Lauf:
         befehle = [e for e in ereignisse if e[0] == "cmd"]
         mehrere = sum(1 for e in befehle if e[1] or e[2]) >= 2     # Umleitungen allein zählen nicht (nur `Befehl` ohne Namen)
         erster = next((nr for nr, e in enumerate(befehle) if e[8]), None)
-        zu_shell = []                               # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
-        for nr, e in enumerate(befehle):
-            j, flag = nr + 1, False
-            while j < len(befehle) and befehle[j][4] in ("|", "|&") and not flag:
-                flag = bool(befehle[j][7]) and befehle[j][7][0] in SHELLS
-                j += 1
-            zu_shell.append(flag)
+        zu_shell = [False] * len(befehle)           # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
+        for nr in range(len(befehle) - 2, -1, -1):  # von hinten: linear statt je Befehl die Kette erneut abzulaufen
+            folge = befehle[nr + 1]
+            if folge[4] in ("|", "|&"):
+                zu_shell[nr] = (bool(folge[7]) and folge[7][0] in SHELLS) or zu_shell[nr + 1]
         stapel = []
         liste = None                                # Stand am Anfang der aktuellen Und-Oder-Liste
         gruppen = []                                # (Stand am Anfang, Glied einer Pipeline?) je offener Gruppe `{`
@@ -943,6 +1011,7 @@ class _Lauf:
                     kette_erster=False, kette_mehrere=mehrere, env_zuw={}, exportiert=dict(ctx.exportiert),
                     umleitungen=umleitungen))
             if not echt:                            # reine Zuweisung gilt für den Rest
+                self.reine.update(zuw)
                 for k, v in zuw.items():
                     self.setze(ctx, k, v)
             return
@@ -960,7 +1029,8 @@ class _Lauf:
             name=name, args=[expandiere(a, ctx) for a in args_schutz], args_roh=args_roh,
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
-            umleitungen=umleitungen, cd_fehlerzweig=name == "exit" and trenner == "||" and cd_davor))
+            umleitungen=umleitungen, roh_name=roh_kommando(woerter),
+            cd_fehlerzweig=name == "exit" and trenner == "||" and cd_davor))
         ctx.cd_davor = name == "cd"
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
@@ -1081,3 +1151,10 @@ def gesetzte_variablen(befehl):
     Bash-eigenen Variablen. Die Umgebung des Hooks und abgesicherte Expansionen (`${N:-…}`) prüft der Aufrufer.
     Wirft wie `zerlege`."""
     return set(_analysiere(befehl, None, {}).gesetzt)
+
+
+def reine_zuweisungen(befehl):
+    """Namen, die der Aufruf mit einer reinen Zuweisung (`NAME=wert` ohne Kommando, auch in Unterschalen) setzt. Sie bleiben
+    ohne `Befehl` in der Zerlegung und gelten für alle folgenden Befehle (`HOME=/x; python3 …`: `HOME` ist immer exportiert).
+    Wirft wie `zerlege`."""
+    return set(_analysiere(befehl, None, {}).reine)

@@ -111,17 +111,17 @@ def tmp_von(home):
     return tmp
 
 
-def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None):
+def starte_haupt(skill, modus, eingabe, home, env=None, cwd=None, skript=HAUPTSESSION):
     """Startet `hauptsession.py <skill> <modus>` mit festem `home`; liefert (Exit-Code, stdout, stderr).
 
-    `eingabe`, `env` und `cwd` wie bei `starte`."""
-    return _lauf(HAUPTSESSION, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
+    `eingabe`, `env` und `cwd` wie bei `starte`; `skript`: eine Kopie des Hooks (z. B. mit kaputtem Modul) statt des echten."""
+    return _lauf(skript, [skill, modus], _roh(eingabe), _umgebung(home, tmp_von(home), env), cwd)
 
 
-def starte_marke(*argumente, home, stdin="", cwd=None):
-    """Startet `marke.py <argumente>` (`start <skill> <sitzung>`, `ende <skill> <sitzung>`) mit festem `home` und
-    `stdin` als Argumenttext; liefert (Exit-Code, stdout, stderr)."""
-    return _lauf(MARKE, list(argumente), _roh(stdin), _umgebung(home, tmp_von(home), None), cwd)
+def starte_marke(*argumente, home, stdin="", cwd=None, env=None):
+    """Startet `marke.py <argumente>` (`start <skill> <sitzung>`, `ende <skill> <sitzung>`, `setze <skill> <sitzung> <feld>
+    <wert>`) mit festem `home` und `stdin` als Argumenttext; liefert (Exit-Code, stdout, stderr). `env` wie bei `starte`."""
+    return _lauf(MARKE, list(argumente), _roh(stdin), _umgebung(home, tmp_von(home), env), cwd)
 
 
 def marken_pfad(home, sitzung, skill):

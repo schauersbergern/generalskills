@@ -1152,6 +1152,100 @@ def test_agents_json():
         run_eval.agents_json("kein Frontmatter")
 
 
+HOOK_ALT = "$HOME/.claude/skills/auto-feature/"
+
+
+def _repo_wurzel():
+    return os.path.realpath(os.path.dirname(SKILL))
+
+
+def _temp_skill_md(tmp_path, monkeypatch):
+    """Text der `SKILL.md`, die `temp_repo_anlegen` ins Temp-Repo legt (der Weg, den das Eval nimmt)."""
+    monkeypatch.setattr(tempfile, "tempdir", os.path.realpath(tmp_path))
+    wurzel, repo = run_eval.temp_repo_anlegen("fixture-web", SKILL, False)
+    try:
+        with open(os.path.join(repo, ".claude", "skills", run_eval.SKILL_NAME, "SKILL.md"), encoding="utf-8") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(wurzel, ignore_errors=True)
+
+
+def test_agents_json_mit_hooks():
+    """TF4-D6: Ohne `hooks` im `--agents`-Wert liefe das Eval ohne die Hooks des echten Audits (Subagenten ohne NS-Regeln)."""
+    pfad = os.path.join(os.path.dirname(SKILL), "agents", "opus-xhigh.md")
+    with open(pfad, encoding="utf-8") as f:
+        md = f.read()
+    kopf = md.split("\n---\n")[0]
+    matcher_datei = re.findall(r'^    - matcher: "([^"]+)"$', kopf, re.M)
+    befehle_datei = re.findall(r"^          command: '(.+)'$", kopf, re.M)
+    ausfall_datei = re.findall(r"^          onFailure: (\w+)$", kopf, re.M)
+    zeit_datei = [int(x) for x in re.findall(r"^          timeout: (\d+)$", kopf, re.M)]
+    assert matcher_datei and len(befehle_datei) == len(matcher_datei) + 1            # alle PreToolUse-Matcher plus Stop
+    assert len(ausfall_datei) == len(befehle_datei) - 1 and len(zeit_datei) == len(befehle_datei)        # Stop hat kein onFailure
+    for repo in ("/w/repo", None):
+        a = json.loads(run_eval.agents_json(md, repo) if repo else run_eval.agents_json(md))["opus-xhigh"]
+        wurzel = repo or _repo_wurzel()
+        hooks = a["hooks"]
+        assert set(hooks) == {"PreToolUse", "Stop"}
+        assert [e["matcher"] for e in hooks["PreToolUse"]] == matcher_datei
+        assert "matcher" not in hooks["Stop"][0]
+        alle = [h for e in hooks["PreToolUse"] + hooks["Stop"] for h in e["hooks"]]
+        assert [h["command"] for h in alle] == [b.replace(HOOK_ALT, wurzel + "/auto-feature/") for b in befehle_datei]
+        assert all(h["command"].startswith(f'/usr/bin/python3 "{wurzel}/auto-feature/hooks/subagent.py" ') and "$HOME" not in h["command"] for h in alle)
+        assert [h["onFailure"] for h in alle if "onFailure" in h] == ausfall_datei and [h["timeout"] for h in alle] == zeit_datei
+    # Ein Hook-Befehl ohne den alten Pfad zeigte woandershin: kein stilles Durchreichen
+    schlecht = md.replace(HOOK_ALT + "hooks/subagent.py", "/anderswo/hooks/subagent.py", 1)
+    with pytest.raises(ValueError):
+        run_eval.agents_json(schlecht)
+
+
+def test_skill_kopie_mit_worktree_hooks(tmp_path, monkeypatch):
+    """TF4-D6: Die Skill-Kopie im Temp-Repo (`temp_repo_anlegen`) zeigt mit Frontmatter, Start-, Setze- und Endbefehlen auf
+    `<repo>/auto-feature/`; sonst liefe das Eval vor dem Merge gegen `main` (ohne Audit-Modi, Exit 2 bei jedem Werkzeug)."""
+    text = _temp_skill_md(tmp_path, monkeypatch)
+    with open(os.path.join(SKILL, "SKILL.md"), encoding="utf-8") as f:
+        quelle = f.read()
+    wurzel = _repo_wurzel()
+    marke = f'/usr/bin/python3 "{wurzel}/auto-feature/hooks/marke.py"'
+    assert HOOK_ALT not in text and "$HOME/.claude/skills/auto-feature" not in text
+    assert text.startswith("---\nname: security-audit-eval\n")
+    # Zählung am Quelltext, nicht an Wunschzahlen: jeder Befehl der Quelle ist umgeschrieben
+    enden = quelle.count('"$HOME/.claude/skills/auto-feature/hooks/marke.py" ende security-audit')
+    assert enden > 0 and text.count(f'{marke} ende security-audit ${{CLAUDE_SESSION_ID}}') == enden
+    assert text.count(f'{marke} start security-audit ${{CLAUDE_SESSION_ID}} <<\'NS_ARGUMENTE\'\n${{CLAUDE_SKILL_DIR}}\n$ARGUMENTS\nNS_ARGUMENTE\n') == 1
+    assert text.count(f"{marke} setze security-audit ${{CLAUDE_SESSION_ID}} ausgabe '<ausgabe_ordner>'") == 1
+    assert text.count(f"{marke} setze security-audit ${{CLAUDE_SESSION_ID}} arbeitskopie '<arbeitskopie>'") == 1
+    befehle = re.findall(r"^          command: '(.+)'$", text.split("\n---\n")[0], re.M)
+    quell_befehle = re.findall(r"^          command: '(.+)'$", quelle.split("\n---\n")[0], re.M)
+    assert befehle and befehle == [b.replace(HOOK_ALT, wurzel + "/auto-feature/") for b in quell_befehle]
+    assert all(b.startswith(f'/usr/bin/python3 "{wurzel}/auto-feature/hooks/hauptsession.py" security-audit ') for b in befehle)
+    assert os.path.isfile(os.path.join(wurzel, "auto-feature", "hooks", "marke.py"))
+
+
+def test_erlaubte_regeln_mit_marke_py(tmp_path, monkeypatch):
+    """TF4-D6: Start, Setze und Ende von `marke.py` sind in der umgeschriebenen Form freigegeben, nur für `security-audit`.
+    Ein verweigerter Start legte eine schwache Marke an (`NS-MARKE` sperrte jedes Read)."""
+    skill, home, aus = "/tmp/x/.claude/skills/security-audit-eval", "/Users/test", "/tmp/x/ausgabe"
+    wurzel = _repo_wurzel()
+    marke = f'/usr/bin/python3 "{wurzel}/auto-feature/hooks/marke.py"'
+    erwartet = [f"Bash({marke} {u} security-audit:*)" for u in ("start", "setze", "ende")]
+    regeln = run_eval.erlaubte_regeln(skill, aus, home)
+    assert [r for r in regeln if "marke.py" in r] == erwartet
+    assert [r for r in run_eval.erlaubte_regeln(skill, aus, home, hook_repo="/w/r") if "marke.py" in r] == [
+        f'Bash(/usr/bin/python3 "/w/r/auto-feature/hooks/marke.py" {u} security-audit:*)' for u in ("start", "setze", "ende")]
+    # Gegenprobe an der Skill-Kopie des Temp-Repos: jede Befehlszeile mit marke.py fällt unter genau eine dieser Präfixregeln
+    text = _temp_skill_md(tmp_path, monkeypatch)
+    zeilen = [z.strip() for z in text.splitlines() if z.strip().startswith("/usr/bin/python3 ") and "marke.py" in z]
+    assert {z.split()[2] for z in zeilen} == {"start", "setze", "ende"}
+    praefixe = [r[len("Bash("):-len(":*)")] for r in regeln if "marke.py" in r]
+    for z in zeilen:
+        assert len([p for p in praefixe if z.startswith(p + " ")]) == 1, z
+    # kein anderer Skill, kein anderer Unterbefehl, kein anderer Pfad
+    for fremd in (f"{marke} start auto-feature x", f"{marke} setze other x ausgabe '/x'", f"{marke} ende x",
+                  f'/usr/bin/python3 "/etc/auto-feature/hooks/marke.py" start security-audit x'):
+        assert not any(fremd.startswith(p + " ") for p in praefixe), fremd
+
+
 def test_agents_json_blockskalar():
     md = ("---\nname: x\ndescription: >\n  Erste Zeile\n  zweite Zeile.\n\n  Absatz.\nmodel: opus\n"
           "effort: xhigh\n---\n\nPrompt-Text.\n")

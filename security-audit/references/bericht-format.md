@@ -198,8 +198,8 @@ Je Eintrag eine Zeile. Immer enthalten:
 - Nur mit `dynamisch ziel=<host>`: die festen Hinweise des Staging-Laufs (Schritt 4b, Punkt 6), unverändert und alle mit dem Präfix „Pentest-Agent (Staging)“: bei Exit 3 von `starten --ziel` der Text hinter `hinweis:`, bei `warten --staging` und `kandidaten --staging` die Liste `hinweise` (darunter der Zählhinweis „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“; Tabelle der festen Texte in `references/dynamisch.md`). Dazu der feste Text der Hauptsession „ziel= ignoriert (ohne dynamisch)“, wenn `ziel=` ohne den Schalter `dynamisch` im Aufruf stand. Kein Hinweis nennt den Host (`rendern` lehnt einen Bericht mit dem Host ab).
 - Nur mit `dynamisch`: die festen Hinweise von `replay.py` (Schritt 6b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` die Liste `hinweise` des Ergebnis-JSON (Tabelle der festen Texte in `references/dynamisch.md`). Schlägt `replay.py` sonst fehl, steht „replay.py <unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr); gab es keinen bestätigten K1-, K2- oder K4-Befund, steht „Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt“ (Text der Hauptsession). Sie schränken die Prüfung im Kundenbericht nicht ein.
 - „BuildKit-Cache kann Code-Layer des geprüften Repos enthalten (`docker builder prune`).“
-- **Grenzen:** „Grenzen: Die Netzregel erkennt Verstöße im Nachhinein, sie ist keine Sandbox; die echte Sperre ist die Rechtekonfiguration der Session. Ob `disallowed-tools` auf Subagenten durchschlägt, ist offen; das Frontmatter-Feld gilt womöglich nur bis zur nächsten User-Nachricht (Verdacht, nicht gemessen).“
-- Ausweichtyp `general-purpose`: „Effort nicht garantiert.“ Übernahme eines Subagenten-Auftrags durch die Hauptsession. Mit Schalter: „Repo-Konfiguration vom User geprüft: <Liste>.“ Anweisungsversuche im Repo (Regel 1), mit `datei:zeile`.
+- **Grenzen:** „Grenzen: Hooks setzen die Grundregeln technisch durch (Befehle, Pfade, Agent-Typen, Netzwerkzeuge), solange die Lauf-Marke läuft; Netzverkehr über Werkzeuge, die die Netzregel nicht kennt, sehen sie nicht, und die Netzregel erkennt Verstöße nur im Nachhinein, sie ist keine Sandbox.“
+- Übernahme eines Subagenten-Auftrags durch die Hauptsession (einen Ersatztyp für `opus-xhigh` gibt es nicht: Fehlt er, bricht der Audit ab). Mit Schalter: „Repo-Konfiguration vom User geprüft: <Liste>.“ Anweisungsversuche im Repo (Regel 1), mit `datei:zeile`.
 
 ## Beispiel
 
@@ -221,7 +221,7 @@ Neutrale Pfade, keine echte Anwendung.
   ],
   "hinweise": [
     "BuildKit-Cache kann Code-Layer des geprüften Repos enthalten (`docker builder prune`).",
-    "Grenzen: Die Netzregel erkennt Verstöße im Nachhinein, sie ist keine Sandbox; die echte Sperre ist die Rechtekonfiguration der Session.",
+    "Grenzen: Hooks setzen die Grundregeln technisch durch (Befehle, Pfade, Agent-Typen, Netzwerkzeuge), solange die Lauf-Marke läuft; Netzverkehr über Werkzeuge, die die Netzregel nicht kennt, sehen sie nicht, und die Netzregel erkennt Verstöße nur im Nachhinein, sie ist keine Sandbox.",
     "2 Secret-Fundstellen in der Arbeitskopie geschwärzt",
     "KI-Prüfpunkte: angewendet (openai)"
   ],

@@ -1,12 +1,18 @@
 """Einstieg der PreToolUse-/Stop-Hooks der Workflow-Subagenten: `subagent.py <modus>`, Hook-JSON auf stdin.
 
-Modi: `bash`, `agent`, `edit`, `handback`, `stop`. Exit 2 + stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft
-keine Entscheidung. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
+Modi: `bash`, `agent`, `edit`, `handback`, `stop`, dazu `lesen` und `werkzeug` (nur Audit-Regeln, TF4 Spec § 4.4). Exit 2 +
+stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine Entscheidung. Nur Standardbibliothek, läuft unter
+`/usr/bin/python3` 3.9.
+
+Audit-Regeln von `security-audit` (TF4): Sie greifen nur mit `agent_id` und aktiver Marke `security-audit` der `session_id`
+(eine unlesbare Marke gilt wie in TF2 als aktiv); sonst wirkt jeder Modus wie vor TF4. `auditregeln` wird erst nach dem Fund der
+aktiven Marke importiert. Mit aktiver Marke sperrt jeder eigene Fehler (`NS-HOOK`, fail-closed), auch in `edit` und den neuen Modi
+`lesen` und `werkzeug`; der Audit-Block in `edit` läuft vor der schonenden Behandlung, die jede andere Ausnahme verschluckt.
 
 `bash` und `agent` sperren auch bei jedem eigenen Fehler (`NS-HOOK`, TF1-D6): Ein kaputter Hook ließe sonst
 still alles durch, denn jeder andere Exit-Code ist für Claude Code kein Block. `edit`, `handback` und `stop`
-(NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4): Edit und Übergabe sind vorgeschriebene
-Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
+(NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4; einzige Ausnahme der Audit-Block von `edit`, siehe oben): Edit und
+Übergabe sind vorgeschriebene Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
 selbst ab (`onFailure: block` machte aus Exit 1 einen Block) und melden sie über `hookbasis.fehler_melden`.
 """
 from __future__ import annotations
@@ -363,7 +369,9 @@ def _modus_bash(eingabe: dict) -> int:
         if eingabe.get("tool_name") == "Monitor" and befehl is None:
             return 0                  # eine Monitor-Variante ohne Shell-Befehl (etwa ein WebSocket-Monitor)
         raise EingabeFehler("command ist kein String")
-    return _pruefe_bash(befehl, eingabe)
+    _pruefe_bash(befehl, eingabe)
+    _audit_pruefung("bash", eingabe, {})              # nach den TF1-Regeln; ein Fehler sperrt hier ohnehin (`main`)
+    return 0
 
 
 def _modus_agent(eingabe: dict) -> int:
@@ -743,6 +751,101 @@ def _modus_stop(eingabe: dict) -> int:
     return 0
 
 
+# ---- Audit-Regeln von `security-audit` (TF4 Spec § 4.4) ---------------------------------------------------------
+
+AUDIT = "security-audit"
+AUDIT_ABBRUCH = "Audit abgebrochen? Nur auf Anweisung des Users: Endbefehl aus Schritt 8 von `security-audit`."
+
+
+def _audit_marke(eingabe: dict, zustand: dict):
+    """Die aktive Audit-Marke, wenn ein Subagent (`agent_id`) in einer Sitzung mit aktiver Marke läuft, sonst `None`. Eine
+    unlesbare Marke wirft `ValueError`; `zustand["audit"]` ist dann schon gesetzt (der Fehler sperrt, fail-closed)."""
+    if eingabe.get("agent_id") is None:
+        return None
+    import marke
+    try:
+        sitzung = marke.sitzung_aus(eingabe)
+    except ValueError:
+        return None
+    zustand["audit"] = True
+    try:
+        lauf = marke.aktive_marke(AUDIT, sitzung)
+    except ValueError as fehler:
+        if not isinstance(fehler.__cause__, NotADirectoryError):
+            raise                                     # unlesbare oder kaputte Marke: gilt als aktiv
+        lauf = None                                   # ein Pfadteil ist eine Datei (Zustandsordner unmöglich): keine Marke
+    return lauf
+
+
+def _audit_bash(befehl: str, eingabe: dict, daten: dict):
+    """Bash im Audit: nur ein einzelner einfacher `poc.py`-Aufruf (ohne Wrapper, Zuweisung, Umleitung, Verkettung); NS-HOST und
+    NS-NETZ zuerst, damit die Meldung die Grundregel nennt, sonst `NS-SKRIPT`. Das schließt auch `marke.py ende` aus."""
+    import auditregeln
+    verz = hookbasis.start_verzeichnis(eingabe)
+    try:
+        befehle = shellzerlegung.zerlege(befehl, verz, dict(os.environ))
+    except shellzerlegung.NichtZerlegbar:
+        befehle = None
+    treffer = auditregeln.pruefe_host(befehle) if befehle is not None else None
+    skript = auditregeln.einfacher_skriptaufruf(befehl, daten["skill_ordner"], ("poc",))
+    treffer = treffer or auditregeln.pruefe_netz_bash(befehl, skript)
+    if treffer or skript == "poc":
+        return treffer
+    return "NS-SKRIPT", ("Bash im Audit nur als einzelner einfacher `poc.py`-Aufruf (command). Stattdessen: "
+                         "`python3 -I <Skill-Ordner>/scripts/poc.py …` ohne Wrapper, Zuweisung, Umleitung und Verkettung; "
+                         "Lesen mit Read, Grep und Glob.")
+
+
+def _audit_pruefung(modus: str, eingabe: dict, zustand: dict) -> None:
+    """Wendet die Audit-Regeln des Modus (`bash`, `edit`, `lesen`, `werkzeug`) an; eine Sperre wirft `Blockiert`."""
+    lauf = _audit_marke(eingabe, zustand)
+    if lauf is None:
+        return
+    import auditregeln
+    daten = lauf.get("daten") or {}
+    werkzeug = eingabe.get("tool_input") or {}
+    if modus != "werkzeug" and not daten.get("skill_ordner"):         # schwache Marke (`once`): der Start im Skill fehlt
+        raise Blockiert("NS-MARKE", ("Lauf-Marke von security-audit ohne skill_ordner (Marke). Stattdessen: den Audit "
+                                     f"abbrechen und der Hauptsession melden, dass sein Startbefehl fehlt. {AUDIT_ABBRUCH}"))
+    if modus == "bash":
+        treffer = _audit_bash(werkzeug.get("command"), eingabe, daten)
+    elif modus == "edit":
+        treffer = auditregeln.pruefe_schreiben(werkzeug.get("file_path") or werkzeug.get("notebook_path"), daten, eingabe)
+    elif modus == "lesen":
+        treffer = auditregeln.pruefe_lesen(eingabe, daten)
+    else:
+        treffer = auditregeln.pruefe_werkzeug(eingabe.get("tool_name"), werkzeug, "sub")
+    if treffer:
+        raise Blockiert(treffer[0], f"{treffer[1]} {AUDIT_ABBRUCH}")
+
+
+def _audit_tor(modus: str, eingabe: dict) -> int:
+    """Audit-Regeln für `edit`, `lesen`, `werkzeug`: 0 frei, 2 gesperrt. Ein eigener Fehler sperrt mit aktiver Marke
+    (`NS-HOOK`), ohne Marke wird er nur gemeldet (der Aufruf läuft weiter)."""
+    zustand: dict = {}
+    try:
+        _audit_pruefung(modus, eingabe, zustand)
+    except Blockiert as block:
+        _melde(str(block))
+        return 2
+    except Exception as fehler:
+        if zustand.get("audit"):
+            _melde(f"{hookbasis.hook_fehler(hookbasis.fehler_art(fehler))} {AUDIT_ABBRUCH}")
+            return 2
+        _melde_fehler(modus, [hookbasis.fehler_art(fehler)])
+    return 0
+
+
+def _modus_audit(modus: str) -> int:
+    """`lesen` und `werkzeug`: nur Audit-Regeln; ohne Audit-Marke Exit 0, auch bei unlesbarer Eingabe."""
+    try:
+        eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
+    except Exception as fehler:
+        _melde_fehler(modus, [hookbasis.fehler_art(fehler)])
+        return 0
+    return _audit_tor(modus, eingabe)
+
+
 SPERRENDE_MODI = {"bash": _modus_bash, "agent": _modus_agent}
 SCHONENDE_MODI = {"edit": _modus_edit, "handback": _modus_handback, "stop": _modus_stop}
 
@@ -760,7 +863,12 @@ def _melde_fehler(modus: str, arten: list) -> None:
 def _schonender_modus(modus: str) -> int:
     """`edit`, `handback`, `stop`: nur `NS-ENDSTAND` sperrt (Exit 2); jeder eigene Fehler wird gemeldet, Exit 0."""
     try:
-        return SCHONENDE_MODI[modus](hookbasis.lies_eingabe(hookbasis.stdin_text()))
+        eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
+        if modus == "edit":                               # Audit-Block vor der schonenden Behandlung, die Fehler verschluckt
+            sperre = _audit_tor("edit", eingabe)
+            if sperre:
+                return sperre
+        return SCHONENDE_MODI[modus](eingabe)
     except Exception as fehler:
         if isinstance(fehler, Blockiert) and fehler.regel == "NS-ENDSTAND":
             _melde(str(fehler))
@@ -773,6 +881,8 @@ def main(argv: list[str]) -> int:
     modus = argv[0] if argv else ""
     if modus in SCHONENDE_MODI:
         return _schonender_modus(modus)
+    if modus in ("lesen", "werkzeug"):
+        return _modus_audit(modus)
     if modus not in SPERRENDE_MODI:
         _melde(str(hookbasis.hook_fehler(f"unbekannter Modus {modus!r}")))
         return 2

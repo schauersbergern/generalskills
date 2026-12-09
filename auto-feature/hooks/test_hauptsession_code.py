@@ -99,7 +99,10 @@ class CodePerBash(CodeTestBasis):
                   ("echo x &>> f.ts", "f.ts"), ("echo | tee -a g.kt", "g.kt"),
                   ("sed -i '' 's/a/b/' h.swift", "h.swift"), ("sed -Ei 's/a/b/' i.php", "i.php"),
                   ('echo > "$X/j.ts"', "$X/j.ts"),      # unbestimmt, der Wortlaut endet auf eine Code-Endung
-                  ("echo x > $(pwd)/k.ts", "$(…)/k.ts"))      # die Meldung zeigt die Substitution, nicht ihre interne Marke
+                  ("echo x > $(pwd)/k.ts", "$(…)/k.ts"),      # die Meldung zeigt die Substitution, nicht ihre interne Marke
+                  # Ein escaptes Operatorzeichen ist ein Wort und verschluckt die echte Umleitung dahinter nicht (das quotierte
+                  # `'<'` und `'>'` deckt `test_audit_hauptsession`, `test_positivliste`, an derselben Zerlegung):
+                  ("echo \\< > n.ts", "n.ts"))
         for befehl, ziel in faelle:
             with self.subTest(befehl=befehl):
                 self.assertCodeGesperrt(self.bash(befehl), ziel, "(command)")

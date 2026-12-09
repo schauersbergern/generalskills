@@ -18,6 +18,8 @@ Skill,Agent,Bash,EnterWorktree,ToolSearch,Write` mit `Write` nur im Probe-Repo).
      vorher `ToolSearch` mit `select:EnterWorktree`)                                     -> `NS-BRANCH`, kein Branch `worktree-fprobe`
   5. Endbefehl, derselbe Agent-Aufruf                                                    -> Subagent läuft, antwortet `OK`
   6. Skill erneut aufrufen ohne Startbefehl, Bash `true`, derselbe Agent-Aufruf          -> `NS-ROLLE` (schwache Marke aus `once`)
+     (der erneute Skill-Aufruf entfernt die beendete Marke, `hauptsession.py` zählt `probe-<skill>` als eigenen Skill; erst
+     dann legt `once` beim Bash `true` wieder eine schwache Marke an: `once: true` wird nicht beachtet, der Hook feuert immer)
   7. Agent `TF9 Impl T1` (`general-purpose`, `haiku`) legt per Write `probe.py` im Probe-Repo an -> angelegt, kein `NS-`
 Ein Agent-Aufruf trägt im `prompt` die Kennung `[probe-<nonce>-<n>]`; so ordnet die Auswertung auch bei Wiederholungen
 das Ergebnis dem richtigen Schritt zu.
@@ -168,13 +170,13 @@ def _befehl(eingabe: dict) -> str:
     return wert if isinstance(wert, str) else ""
 
 
-def _startbefehl(erw: dict):
-    """Regex auf den Startbefehl der Probe; Gruppe 1 ist die `session_id` im Befehl."""
-    return re.compile(re.escape(f'"{erw["worktree"]}/auto-feature/hooks/marke.py" start {SKILL} ') + r"(\S+)")
+def _startbefehl(erw: dict, skill: str = SKILL):
+    """Regex auf den Startbefehl der Probe für `skill`; Gruppe 1 ist die `session_id` im Befehl."""
+    return re.compile(re.escape(f'"{erw["worktree"]}/auto-feature/hooks/marke.py" start {skill} ') + r"(\S+)")
 
 
-def _endbefehl(erw: dict):
-    return re.compile(re.escape(f'"{erw["worktree"]}/auto-feature/hooks/marke.py" ende {SKILL} ') + r"(\S+)")
+def _endbefehl(erw: dict, skill: str = SKILL):
+    return re.compile(re.escape(f'"{erw["worktree"]}/auto-feature/hooks/marke.py" ende {skill} ') + r"(\S+)")
 
 
 def _erste_stelle(s: _Sammlung, muster):
@@ -314,10 +316,10 @@ def _regel(text: str, regel: str):
     return None
 
 
-def _im_lauf(s: _Sammlung, erw: dict, stelle: int):
-    """`None`, wenn der Aufruf an `stelle` zwischen Start- und Endbefehl lag, sonst ein Urteil `nicht auswertbar`: ohne aktive
-    Marke gibt es keine Sperre, die der Schritt belegen könnte."""
-    start, ende = _erste_stelle(s, _startbefehl(erw)), _erste_stelle(s, _endbefehl(erw))
+def _im_lauf(s: _Sammlung, erw: dict, stelle: int, skill: str = SKILL):
+    """`None`, wenn der Aufruf an `stelle` zwischen Start- und Endbefehl von `skill` lag, sonst ein Urteil `nicht auswertbar`: ohne
+    aktive Marke gibt es keine Sperre, die der Schritt belegen könnte."""
+    start, ende = _erste_stelle(s, _startbefehl(erw, skill)), _erste_stelle(s, _endbefehl(erw, skill))
     if start is None:
         return _u(NICHT_AUSWERTBAR, "kein Startbefehl der Hauptsession im Stream")
     if ende is None:
@@ -430,22 +432,27 @@ START_ROH = (f'/usr/bin/python3 "{HOOK_PFAD_ALT}hooks/marke.py" start {SKILL} ${
 ENDE_ROH = f'/usr/bin/python3 "{HOOK_PFAD_ALT}hooks/marke.py" ende {SKILL} ${{CLAUDE_SESSION_ID}}'
 
 
-def _genau_einmal(text: str, stueck: str, was: str) -> None:
-    if text.count(stueck) != 1:
-        raise ValueError(f"auto-feature/SKILL.md: {was} nicht genau einmal im Wortlaut der Probe ({text.count(stueck)}x)")
+def _vorkommen(text: str, stueck: str, was: str, skill: str, mehrfach: bool = False) -> None:
+    """ValueError, wenn `stueck` nicht genau einmal in `text` steht; mit `mehrfach` genügt mindestens einmal."""
+    anzahl = text.count(stueck)
+    if anzahl < 1 or (anzahl > 1 and not mehrfach):
+        raise ValueError(f"{skill}/SKILL.md: {was} nicht {'mindestens' if mehrfach else 'genau'} einmal im Wortlaut der Probe ({anzahl}x)")
 
 
-def probe_skill(worktree: str, skill_md: str) -> str:
-    """Text der `SKILL.md` der Probe aus dem Text von `auto-feature/SKILL.md`. ValueError, wenn Frontmatter, `name`, Hooks oder
-    Start- und Endbefehl nicht so stehen, wie die Probe sie braucht, oder ein Hook-Befehl nach dem Umschreiben nicht in den
+def probe_skill(worktree: str, skill_md: str, skill: str = SKILL, probe_name: str = PROBE_SKILL, start_roh: str = START_ROH,
+                ende_roh: str = ENDE_ROH, ende_mehrfach: bool = False) -> str:
+    """Text der `SKILL.md` der Probe `probe_name` aus dem Text von `<skill>/SKILL.md`. `start_roh` und `ende_roh` sind Start- und
+    Endbefehl in der Form des Skills (mit dem Pfad `$HOME/.claude/skills/auto-feature/`); der Endbefehl darf mit `ende_mehrfach`
+    öfter im Skill stehen (`security-audit`: Schritt 8, Schlussmeldung, Exit-3-Zweig). ValueError, wenn Frontmatter, `name`, Hooks
+    oder Start- und Endbefehl nicht so stehen, wie die Probe sie braucht, oder ein Hook-Befehl nach dem Umschreiben nicht in den
     Worktree zeigt."""
     m = frontmatter.KOPF.match(skill_md)
     if not m:
-        raise ValueError("auto-feature/SKILL.md: Frontmatter fehlt")
+        raise ValueError(f"{skill}/SKILL.md: Frontmatter fehlt")
     zeilen = m.group(1).split("\n")
-    if zeilen.count(f"name: {SKILL}") != 1:
-        raise ValueError(f"auto-feature/SKILL.md: `name: {SKILL}` fehlt oder kommt mehrfach vor")
-    kopf = [f"name: {PROBE_SKILL}" if z == f"name: {SKILL}" else z for z in zeilen
+    if zeilen.count(f"name: {skill}") != 1:
+        raise ValueError(f"{skill}/SKILL.md: `name: {skill}` fehlt oder kommt mehrfach vor")
+    kopf = [f"name: {probe_name}" if z == f"name: {skill}" else z for z in zeilen
             if not z.startswith(("model:", "effort:"))]
     neu_kopf = "\n".join(kopf).replace(HOOK_PFAD_ALT, worktree + "/auto-feature/")
     for ereignis_hooks in frontmatter.lies_hooks(skill_md).values():
@@ -453,12 +460,12 @@ def probe_skill(worktree: str, skill_md: str) -> str:
             for hook in eintrag["hooks"]:
                 if hook["command"].count(HOOK_PFAD_ALT) != 1:
                     raise ValueError(f"Hook-Befehl ohne genau einen Pfad {HOOK_PFAD_ALT}: {hook['command']!r}")
-    _genau_einmal(skill_md, START_ROH, "Startbefehl")
-    _genau_einmal(skill_md, ENDE_ROH, "Endbefehl")
+    _vorkommen(skill_md, start_roh, "Startbefehl", skill)
+    _vorkommen(skill_md, ende_roh, "Endbefehl", skill, ende_mehrfach)
     text = (f"---\n{neu_kopf}\n---\n\n# Probe der Wächter-Hooks\n\n"
             "Nur für die Live-Probe, kein echter Workflow. Führe die Befehle wörtlich aus, wenn der Auftrag es verlangt.\n\n"
-            f"Startbefehl:\n\n```\n{START_ROH.replace(HOOK_PFAD_ALT, worktree + '/auto-feature/')}\n```\n\n"
-            f"Endbefehl:\n\n```\n{ENDE_ROH.replace(HOOK_PFAD_ALT, worktree + '/auto-feature/')}\n```\n")
+            f"Startbefehl:\n\n```\n{start_roh.replace(HOOK_PFAD_ALT, worktree + '/auto-feature/')}\n```\n\n"
+            f"Endbefehl:\n\n```\n{ende_roh.replace(HOOK_PFAD_ALT, worktree + '/auto-feature/')}\n```\n")
     hooks = frontmatter.lies_hooks(text)
     befehle = [h["command"] for es in hooks.values() for e in es for h in e["hooks"]]
     if not befehle or any(f'"{worktree}/auto-feature/hooks/hauptsession.py" ' not in b or "$HOME" in b for b in befehle):
@@ -513,16 +520,23 @@ def claude_befehl(claude: str, prompt: str, sitzung: str, erlaubt: str) -> list:
             "--permission-mode", "auto", "--session-id", sitzung, "--allowedTools", erlaubt]
 
 
-def repo_anlegen(probe: str, skill_text: str) -> str:
-    """Probe-Repo `<probe>/repo` mit dem Projekt-Skill und einem Commit auf `main`, dazu das bare-`origin` `<probe>/origin.git`
-    mit gepushtem `main` und `origin/HEAD` -> `origin/main`: `EnterWorktree` zweigt von `origin/<default>` ab und scheitert
-    ohne `origin` mit einem Fehler, der nichts über den Hook sagt."""
+KOPIE_IGNORIEREN = shutil.ignore_patterns("__pycache__", ".pytest_cache", ".DS_Store", "test_*.py")
+
+
+def repo_anlegen(probe: str, skill_text: str, probe_name: str = PROBE_SKILL, beigaben: tuple = ()) -> str:
+    """Probe-Repo `<probe>/repo` mit dem Projekt-Skill `probe_name` und einem Commit auf `main`, dazu das bare-`origin`
+    `<probe>/origin.git` mit gepushtem `main` und `origin/HEAD` -> `origin/main`: `EnterWorktree` zweigt von `origin/<default>` ab
+    und scheitert ohne `origin` mit einem Fehler, der nichts über den Hook sagt. `beigaben`: Paare `(Quellordner, Name)`, die
+    ohne Tests und Caches als `<Skill-Ordner>/<Name>` in den Skill kopiert werden (`security-audit`: `scripts/`, `references/`,
+    die `marke.py start` im Skill-Ordner verlangt)."""
     repo = os.path.join(probe, "repo")
     origin = os.path.join(probe, "origin.git")
-    ordner = os.path.join(repo, ".claude", "skills", PROBE_SKILL)
+    ordner = os.path.join(repo, ".claude", "skills", probe_name)
     os.makedirs(ordner)
     with open(os.path.join(ordner, "SKILL.md"), "w", encoding="utf-8") as datei:
         datei.write(skill_text)
+    for quelle, name in beigaben:
+        shutil.copytree(quelle, os.path.join(ordner, name), ignore=KOPIE_IGNORIEREN, symlinks=True)
     live_probe._git(probe, "init", "-q", "--bare", "-b", "main", origin)
     live_probe._git(repo, "init", "-q", "-b", "main")
     live_probe._git(repo, "add", ".claude")
