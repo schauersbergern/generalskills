@@ -57,9 +57,11 @@ import time
 
 SPALTEN = ["#", "Zeitpunkt", "TF", "Rolle", "Agent-Typ", "Modell", "Effort", "tokens",
            "Δ tokens", "duration_ms", "tool_uses", "B/W/K", "angenommen", "betriebsrelevant",
-           "Fix-Runden", "Status", "gekoppelt"]
-# Dateien aus der Zeit vor „gekoppelt“ haben 16 Spalten; add, import und bewerte heben sie beim Schreiben an.
+           "Fix-Runden", "Status", "gekoppelt", "frueher"]
+# Frühere Stände des Standardkopfs: 16 Spalten (vor „gekoppelt“) und 17 (vor „frueher“, die Fassung seit TF1).
+# add, import und bewerte heben Dateien mit diesen Köpfen beim Schreiben auf SPALTEN an (hebe_an).
 SPALTEN_ALT = SPALTEN[:16]
+SPALTEN_17 = SPALTEN[:17]
 TYPEN = {"opus-xhigh": ("opus", "xhigh"), "opus-high": ("opus", "high"),
          "sonnet-xhigh": ("sonnet", "xhigh"), "sonnet-high": ("sonnet", "high")}
 # Laufende Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes
@@ -104,6 +106,9 @@ def ist_datenzeile(zeile):
         return False
     z = zellen(zeile)
     return len(z) >= len(SPALTEN_ALT) and z[0].isdigit()
+
+
+ZIFFERN = re.compile(r"[0-9]+")  # nur die Ziffern 0–9: str.isdigit() ließe „²“ durch, und int("²") wirft
 
 
 def zahl(text):
@@ -155,17 +160,23 @@ def schreibe(pfad, zeilen, vorher):
 
 
 def agenten_ende(zeilen):
-    """Index hinter der Agenten-Tabelle: Kopf im Standardformat (16 oder 17 Spalten), sonst Block der ersten
-    Datenzeile."""
-    start = next((i for i, z in enumerate(zeilen)
-                  if z.lstrip().startswith("|") and zellen(z)[:len(SPALTEN_ALT)] == SPALTEN_ALT), None)
-    if start is None:
-        start = next((i for i, z in enumerate(zeilen) if ist_datenzeile(z)), None)
-    if start is None:
-        return None
-    while start + 1 < len(zeilen) and zeilen[start + 1].lstrip().startswith("|"):
-        start += 1
-    return start + 1
+    """Index hinter dem Standardblock der Agenten-Tabelle (vor einem folgenden Kopf im selben Tabellenblock): Ziel ist
+    der erste Standardkopf, Fremdköpfe überspringt die Suche. Ohne Standardkopf gilt der Block der ersten Datenzeile
+    (auch ein kopfloser). Wäre das Ziel dann ein Fremdkopf-Block (Kopf mit den 16 Standardspalten und eigener Spalte
+    oder anderer Kopf mit Datenzeilen), endet der Befehl mit Exit ≠ 0 und die Datei bleibt, wie sie ist. Ohne Tabelle
+    und ohne Datenzeile None."""
+    bl = bloecke(zeilen)
+    ziel = next((b for b in bl if b[2] == STANDARD), None)
+    if ziel is None:
+        ziel = next((b for b in bl if b[3] is not None and zellen(zeilen[b[3]])[:len(SPALTEN_ALT)] == SPALTEN_ALT), None)
+    if ziel is None:
+        erste = next((i for i, z in enumerate(zeilen) if ist_datenzeile(z)), None)
+        if erste is None:
+            return None
+        ziel = next(b for b in bl if b[0] <= erste < b[1])
+    if ziel[2] == FREMD:
+        sys.exit(fremdkopf_meldung(zeilen, ziel[3], "das Eintragen einer neuen Zeile"))
+    return ziel[1]
 
 
 # Alles, was str.splitlines() als Zeilenende wertet: in einem Wert würde es die Tabellenzeile zerreißen.
@@ -182,32 +193,96 @@ def zeile_md(werte):
 
 TRENN_ZELLE = re.compile(r":?-+:?")
 
+# Block-Status (Spec TF7 § 4.4). Tabellenblock: zusammenhängende Zeilen, die mit „|“ beginnen. Kopf: die Tabellenzeile
+# direkt vor einer Trennzeile. Der Block einer Zeile reicht vom letzten Kopf darüber im selben Tabellenblock bis vor den
+# nächsten Kopf; ohne Kopf darüber ist die Zeile kopflos.
+STANDARD, FREMD, SONSTIG, KOPFLOS = "standard", "fremd", "sonstig", "kopflos"
+
+
+def ist_trennzeile(zeile):
+    return all(TRENN_ZELLE.fullmatch(x) for x in zellen(zeile))
+
+
+def block_datenzeile(c):
+    """Datenzeile für Block-Status und Anhebung: mindestens 16 Zellen, die erste beginnt mit einer Ziffer (auch „14b“).
+    `ist_datenzeile` (ganze erste Zelle aus Ziffern) bleibt die Grundlage für `int(...)`; sie ist die engere der beiden."""
+    return len(c) >= len(SPALTEN_ALT) and c[0][:1].isdigit()
+
+
+def bloecke(zeilen):
+    """Zerlegt die Tabellenblöcke in Blöcke je Kopf: Liste von (start, ende, status, kopf) mit ende exklusiv und kopf =
+    Index der Kopfzeile (None bei kopflosen Blöcken). Status: STANDARD bei Kopf = SPALTEN_ALT, SPALTEN_17 oder SPALTEN;
+    FREMD bei anderem Kopf, der mit den 16 Standardspalten beginnt (Handformat mit eigener Spalte) oder unter dem
+    Datenzeilen stehen; SONSTIG bei jedem übrigen Kopf (Threads, Auswertung, Runden, Liste: ohne Datenzeilen, ändert
+    und blockiert nichts); KOPFLOS ohne Kopf darüber."""
+    out, i, n = [], 0, len(zeilen)
+    while i < n:
+        if not zeilen[i].lstrip().startswith("|"):
+            i += 1
+            continue
+        ende = i
+        while ende < n and zeilen[ende].lstrip().startswith("|"):
+            ende += 1
+        koepfe = [k for k in range(i, ende - 1) if ist_trennzeile(zeilen[k + 1]) and not ist_trennzeile(zeilen[k])]
+        if not koepfe or koepfe[0] > i:
+            out.append((i, koepfe[0] if koepfe else ende, KOPFLOS, None))
+        for pos, k in enumerate(koepfe):
+            bis = koepfe[pos + 1] if pos + 1 < len(koepfe) else ende
+            kopf = zellen(zeilen[k])
+            if kopf in (SPALTEN_ALT, SPALTEN_17, SPALTEN):
+                status = STANDARD
+            elif kopf[:len(SPALTEN_ALT)] == SPALTEN_ALT or any(block_datenzeile(zellen(z)) for z in zeilen[k + 2:bis]):
+                status = FREMD
+            else:
+                status = SONSTIG
+            out.append((k, bis, status, k))
+        i = ende
+    return out
+
+
+def block_status(zeilen):
+    """Je Zeilenindex der Status des Blocks (STANDARD, FREMD, SONSTIG, KOPFLOS), None außerhalb von Tabellen."""
+    out = [None] * len(zeilen)
+    for start, ende, status, _ in bloecke(zeilen):
+        out[start:ende] = [status] * (ende - start)
+    return out
+
+
+FREMD_AUSWEG = ("Ausweg: den Kopf auf die Standardspalten bringen oder die eigene Spalte in eine eigene Tabelle "
+                "verschieben.")
+
+
+def fremdkopf_meldung(zeilen, zeile, was):
+    """Meldung für den Abbruch, wenn `was` (Nennform, z. B. „das Aktualisieren von #3“) in einen Block mit Fremdkopf
+    schriebe; zeile = Index einer Zeile dieses Blocks."""
+    kopf = next(b[3] for b in bloecke(zeilen) if b[0] <= zeile < b[1])
+    return (f"Der Kopf in Zeile {kopf + 1} hat eigene Spalten oder gehört zu einer fremden Tabelle mit Datenzeilen; "
+            f"{was} würde dort schreiben. Nichts geschrieben. {FREMD_AUSWEG}")
+
 
 def hebe_an(zeilen):
-    """Hebt Tabellenzeilen mit 16 Zellen (Stand vor „gekoppelt“) auf 17 Spalten an, in place; True, wenn sich
-    etwas geändert hat. Ein Standardkopf (genau 16 Zellen = SPALTEN_ALT) gilt an jeder Stelle eines
-    Tabellenblocks, auch mitten darin: ab ihm wird der Rest des Blocks ganz angehoben (Kopf, Trennzeile,
-    jede Zeile mit 16 Zellen, auch „14b“). Davor und in Blöcken ohne Standardkopf nur Datenzeilen. Zeilen
-    mit 17 oder mehr Zellen bleiben, wie sie sind (Handformat). Nur im Speicher: die Datei schreibt der
-    Befehl, der ohnehin schreibt."""
-    geaendert, im_block = False, False
-    for i, z in enumerate(zeilen):
-        if not z.lstrip().startswith("|"):
-            im_block = False
+    """Hebt Standardblöcke auf 18 Spalten an, in place; True, wenn sich etwas geändert hat. Ein Standardkopf (16, 17 oder
+    18 Zellen, auch mitten in einem Tabellenblock) wird zu SPALTEN, seine Trennzeile zu 18 × „---“. Jede Datenzeile
+    (block_datenzeile) mit 16 oder 17 Zellen außerhalb von Fremdkopf-Blöcken wird mit „–“ auf 18 aufgefüllt: auch
+    kopflose Zeilen, die kopflose 17er-Zeile aus der Zeit vor „frueher“ und Zeilen, die ein älterer Skriptstand unter
+    einen 18er-Kopf geschrieben hat. Fremdköpfe und ihre Blöcke bleiben unverändert (ebenso Zeilen mit 18 oder mehr
+    Zellen). Nur im Speicher: die Datei schreibt der Befehl, der ohnehin schreibt."""
+    geaendert = False
+    for start, ende, status, kopf in bloecke(zeilen):
+        if status in (FREMD, SONSTIG):
             continue
-        c = zellen(z)
-        if len(c) != len(SPALTEN_ALT):
-            continue
-        if c == SPALTEN_ALT:
-            im_block, neu = True, SPALTEN
-        elif im_block and all(TRENN_ZELLE.fullmatch(x) for x in c):
-            neu = ["---"] * len(SPALTEN)
-        elif im_block or ist_datenzeile(z):
-            neu = c + ["–"]
-        else:
-            continue
-        zeilen[i] = zeile_md(neu)
-        geaendert = True
+        for i in range(start, ende):
+            c = zellen(zeilen[i])
+            if status == STANDARD and i == kopf and c != SPALTEN:
+                neu = SPALTEN
+            elif status == STANDARD and i == kopf + 1 and len(c) != len(SPALTEN):
+                neu = ["---"] * len(SPALTEN)
+            elif block_datenzeile(c) and len(c) in (len(SPALTEN_ALT), len(SPALTEN_17)):
+                neu = c + ["–"] * (len(SPALTEN) - len(c))
+            else:
+                continue
+            zeilen[i] = zeile_md(neu)
+            geaendert = True
     return geaendert
 
 
@@ -362,7 +437,7 @@ def cmd_add(a):
                     modell, effort or "n/a", tokens, delta,
                     a.dauer if a.dauer is not None else "n/a",
                     a.tool_uses if a.tool_uses is not None else "n/a",
-                    a.bwk, a.angenommen, a.betrieb, a.fix_runden, a.status, "–"])
+                    a.bwk, a.angenommen, a.betrieb, a.fix_runden, a.status, "–", "–"])
 
     ende = agenten_ende(zeilen)
     if ende is not None:
@@ -427,12 +502,16 @@ def lies_zeilen(pfad, uebersprungen=None):
                 continue
             bwk = re.search(r"(\d+)/(\d+)/(\d+)", c[11])
             betr = re.match(r"\s*(\d+)", c[13])  # „–“ = nicht erhoben
-            gek = re.fullmatch(r"[0-9]+", c[16]) if len(c) > 16 else None  # nur reine Ziffern, sonst nicht erhoben
+            gek = ZIFFERN.fullmatch(c[16]) if len(c) > 16 else None  # nur reine Ziffern, sonst nicht erhoben
+            frueher = ZIFFERN.fullmatch(c[17]) if len(c) > 17 else None  # Index, nicht „letzte Zelle“ (Spec TF7 § 4.4)
+            angenommen = ZIFFERN.fullmatch(c[12])
             out.append({"nr": int(c[0]), "gruppe": gruppe(c[3]), "typ": c[4], "delta": delta,
                         "zeit": c[1][:10], "tf": c[2], "rolle": c[3], "fix": zahl(c[14]) or 0,
                         "ms": zahl(c[9]), "bwk": tuple(map(int, bwk.groups())) if bwk else None,
                         "betr": int(betr.group(1)) if betr else None,
                         "gek": int(gek.group()) if gek else None,
+                        "frueher": int(frueher.group()) if frueher else None,
+                        "angenommen": int(angenommen.group()) if angenommen else None,
                         "abgebrochen": c[15].strip().lower().startswith("abgebrochen")})
     return out
 
@@ -472,6 +551,41 @@ def auswertung(rows):
     return out
 
 
+def herkunft_auto_feature(pfad):
+    """True, wenn vor der ersten Tabelle genau die Zeile „- Herkunft: auto-feature“ steht (Kopfformat aus pr-review-loop)."""
+    for z in open(pfad, encoding="utf-8"):
+        if z.lstrip().startswith("|"):
+            return False
+        if z.strip() == "- Herkunft: auto-feature":
+            return True
+    return False
+
+
+def kopf_repo(pfad):
+    """Repo aus der Kopfzeile „- Repo: …“ vor der ersten Tabelle, klein und ohne Owner; None ohne Zeile. Der Ordnername
+    der Ablage taugt nicht: dasselbe GitHub-Repo liegt unter mehreren (generalskills/, nikskills/). Es gilt das erste
+    Token der Zeile (bis Leerzeichen, „(“, „,“ oder „·“) ohne `owner/`. Hat das Token keinen Owner und steht dahinter
+    in Klammern genau „owner/name“, gilt der Name aus der Klammer („nikskills (schauersbergern/generalskills)“). Pfade,
+    Branches und Anlass hinter dem ersten Token zählen nie (Review R2-1)."""
+    for z in open(pfad, encoding="utf-8"):
+        if z.lstrip().startswith("|"):
+            return None
+        m = re.match(r"\s*-\s*Repo:\s*(.+?)\s*$", z)
+        if m:
+            wert = m.group(1).replace("`", "")
+            token = (re.match(r"[^\s(,·]+", wert) or re.match("", ""))[0]
+            klammer = re.search(r"\(\s*[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)\s*\)", wert)
+            name = klammer.group(1) if klammer and "/" not in token else token.rsplit("/", 1)[-1]
+            return name.lower() or None
+    return None
+
+
+def ist_review_r1(r):
+    """Rolle „Review R1 …“ (nicht „Delta-Review“, nicht „Review R10“); geprüft an der vollen Rolle, denn gruppe()
+    macht aus „Review R10 Tests“ „Review R1 0“."""
+    return re.match(r"Review R1(?![0-9])", r["rolle"]) is not None
+
+
 def cmd_summarize(a):
     pfad = os.path.expanduser(a.datei)
     weg = []
@@ -491,6 +605,22 @@ def cmd_summarize(a):
     if offen:
         print(f"{len(offen)} Prüfläufe ohne bewerte (B/W/K und betriebsrelevant leer): "
               f"{', '.join(offen)}", file=sys.stderr)
+    # Ohne frueher fiele eine Zeile still aus der Selbstbewertung (Spec TF7 § 4.5a): nur bei Herkunft auto-feature,
+    # nur Rolle „Review R1 …“, nicht für abgebrochene Läufe.
+    if herkunft_auto_feature(pfad):
+        fehlt = [f"#{r['nr']}" for r in rows if ist_review_r1(r) and r["frueher"] is None and not r["abgebrochen"]]
+        if fehlt:
+            print(f"Warnung: frueher fehlt bei {', '.join(fehlt)} (Herkunft auto-feature) – mit bewerte nachtragen.",
+                  file=sys.stderr)
+    # `bewerte` lässt kein frueher ohne passendes angenommen zu, ein Handeintrag schon: Mit angenommen als Freitext
+    # fiele die Zeile still aus der Selbstbewertung (summarize-all zählt nur Zeilen mit beiden Feldern als Ziffern), mit
+    # angenommen unter frueher zählte sie und triebe die Quote über 100 %. Nicht nur bei Herkunft auto-feature.
+    unpassend = [f"#{r['nr']}" for r in rows
+                 if r["frueher"] is not None and (r["angenommen"] is None or r["angenommen"] < r["frueher"])]
+    if unpassend:
+        print(f"Warnung: frueher passt nicht zu angenommen (Ganzzahl ≥ frueher nötig) bei {', '.join(unpassend)} – "
+              "die Zeile fehlt in der Selbstbewertung oder verfälscht ihre Quote; mit bewerte korrigieren.",
+              file=sys.stderr)
     # Zusätze in der Überschrift sind erlaubt („## Threads (Stand …)“), andere Wörter nicht.
     if not any(re.match(r"##\s+Threads\b", z.strip()) for z in open(pfad, encoding="utf-8")):
         print("Abschnitt „## Threads“ fehlt: threads … --subagents --md nachtragen, bevor "
@@ -637,6 +767,27 @@ def messphasen(rows):
     return out + [""] + status
 
 
+SELBST_ZIEL = 20  # Abbruchkriterium: geprüfte auto-feature-PRs (Spec TF7 Entscheidung 11)
+
+
+def selbstbewertung(rows):
+    """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen „Review R1 …“ mit
+    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo aus der Kopfzeile, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
+    zeilen = [r for r in rows if r["auto"] and ist_review_r1(r) and r["frueher"] is not None
+              and r["angenommen"] is not None]
+    kopf = ["## Selbstbewertung", ""]
+    if not zeilen:
+        return kopf + ["Selbstbewertung: – (noch kein auto-feature-PR mit erhobenem frueher)."]
+    n = len({(r["repo"], tf_norm(r["tf"])) for r in zeilen})
+    geliefert = sum(r["angenommen"] for r in zeilen)
+    frueher = sum(r["frueher"] for r in zeilen)
+    quote = f"{100 * frueher / geliefert:.1f}".replace(".", ",") + " %" if geliefert else "–"  # 0 ausgeliefert: „–“
+    tabelle = ["geprüfte auto-feature-PRs", "ausgelieferte Befunde", "davon früher abgelehnt", "Quote"]
+    status = (f"**Selbstbewertung: Abbruchkriterium erreicht ({n} PRs), Entscheidung des Users fällig.**"
+              if n >= SELBST_ZIEL else f"Selbstbewertung: läuft ({n} von {SELBST_ZIEL} PRs).")
+    return kopf + [zeile_md(tabelle), zeile_md(["---"] * 4), zeile_md([n, geliefert, frueher, quote]), "", status]
+
+
 def cmd_summarize_all(a):
     root = os.path.expanduser(a.root)
     rows, je_repo, dateien, ohne, weg = [], {}, 0, [], 0
@@ -657,7 +808,7 @@ def cmd_summarize_all(a):
         betrachtet += 1
         uebersprungen = []
         r = lies_zeilen(pfad, uebersprungen)
-        schluessel = (repo.lower(), name)
+        schluessel = (kopf_repo(pfad) or repo.lower(), name)  # Kopfzeile vor Ordnername (siehe kopf_repo)
         alt = gewaehlt.get(schluessel)
         with open(pfad, encoding="utf-8") as f:
             inhalt = f.read()
@@ -676,9 +827,11 @@ def cmd_summarize_all(a):
             text = f.read()
         st = staende(text.splitlines())
         ies = thread_ie(text)
+        auto = herkunft_auto_feature(pfad)
         for x in r:
             x["stand"] = next((t for ab, t in reversed(st) if x["nr"] >= ab), "unbekannt")
             x["datei"] = pfad
+            x["repo"], x["auto"] = kopf_repo(pfad) or repo.lower(), auto  # für selbstbewertung(); Kopfzeile, sonst Ordner
             x["ie"] = ies.get(f"{x['tf']} {x['rolle']}" if x["tf"] not in ("", "–", "-") else x["rolle"])
         if r:
             dateien += 1
@@ -718,6 +871,7 @@ def cmd_summarize_all(a):
     for repo, s in sorted(je_repo.values(), key=lambda kv: -kv[1]):
         print(f"| {repo} | {s:,} |".replace(",", "."))
     print("\n" + "\n".join(messphasen(rows)))
+    print("\n" + "\n".join(selbstbewertung(rows)))  # außerhalb von messphasen(): das endet ohne Messgruppen vorzeitig
 
 
 def cmd_stamp(a):
@@ -948,6 +1102,7 @@ def cmd_import(a):
     pfad = os.path.expanduser(a.datei)
     zeilen, vorher = lies_datei(pfad)
     hebe_an(zeilen)  # nur im Speicher: bei „Nichts Neues zu importieren“ bleibt die Datei, wie sie ist
+    status_bloecke = block_status(zeilen)  # hebe_an ändert keine Zeilenzahl: die Indizes gelten weiter
     _, bekannt = lies_marke(zeilen)
     nur_tf = {tf_norm(t) for t in a.tf}
 
@@ -988,6 +1143,8 @@ def cmd_import(a):
                       if alt and ist_datenzeile(z) and zellen(z)[0] == str(alt[0])
                       and zellen(z)[2:4] == [str(tf), rolle]), None)
         if zeile is not None:
+            if status_bloecke[zeile] == FREMD:
+                sys.exit(fremdkopf_meldung(zeilen, zeile, f"das Aktualisieren von #{alt[0]}"))
             geaendert.append((aid, groesse, zeile, werte))
         else:
             neu.append((aid, groesse, werte))
@@ -1021,7 +1178,7 @@ def cmd_import(a):
     nr = max([int(z[0]) for z in daten] + [v[0] for v in ids.values() if v], default=0)
     if neu:
         stand = skills_stand()
-        tabelle = [zeile_md([nr + i + 1, *werte, "–"]) for i, (_, _, werte) in enumerate(neu)]
+        tabelle = [zeile_md([nr + i + 1, *werte, "–", "–"]) for i, (_, _, werte) in enumerate(neu)]
         ende = agenten_ende(zeilen)
         if ende is not None:
             zeilen[ende:ende] = tabelle
@@ -1053,7 +1210,9 @@ def cmd_import(a):
 # ---------- bewerte ----------
 
 # „Fix-Runden“ fehlt hier: Die Spalte führt `import` aus den Fortsetzungen im Transkript (bei Handeinträgen `add --fix-runden`).
-BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppelt": 16}
+BEWERTBAR = {"bwk": 11, "angenommen": 12, "betrieb": 13, "status": 15, "gekoppelt": 16, "frueher": 17}
+# Felder mit Ganzzahl ≥ 0 oder „–“ (U+2013) als Wert; jede Prüfung nennt das Feld.
+ZAHLFELDER = ("gekoppelt", "frueher")
 
 
 def cmd_bewerte(a):
@@ -1061,6 +1220,7 @@ def cmd_bewerte(a):
     pfad = os.path.expanduser(a.datei)
     zeilen, vorher = lies_datei(pfad)
     hebe_an(zeilen)  # nur im Speicher; geschrieben wird erst nach der Prüfung aller Eingabezeilen
+    status_bloecke = block_status(zeilen)  # hebe_an ändert keine Zeilenzahl: die Indizes gelten weiter
     eintraege = []
     for n, roh in enumerate(sys.stdin, 1):
         if not roh.strip():
@@ -1074,11 +1234,12 @@ def cmd_bewerte(a):
         unbekannt = set(e) - set(BEWERTBAR) - {"nr", "tf", "rolle"}
         if unbekannt:
             sys.exit(f"Eingabezeile {n}: unbekannte Felder {sorted(unbekannt)}.")
-        if "gekoppelt" in e:
-            v = e["gekoppelt"]  # JSON-Ganzzahl ≥ 0 (kein Boolean, keine Dezimalzahl, kein String) oder „–“ (U+2013)
-            if not ((type(v) is int and v >= 0) or v == "–"):
-                sys.exit(f"Eingabezeile {n}: „gekoppelt“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht "
-                         f"{json.dumps(v, ensure_ascii=False)}. Nichts geschrieben.")
+        for feld in ZAHLFELDER:
+            if feld in e:
+                v = e[feld]  # JSON-Ganzzahl ≥ 0 (kein Boolean, keine Dezimalzahl, kein String) oder „–“ (U+2013)
+                if not ((type(v) is int and v >= 0) or v == "–"):
+                    sys.exit(f"Eingabezeile {n}: „{feld}“ muss eine Ganzzahl ≥ 0 oder „–“ sein, nicht "
+                             f"{json.dumps(v, ensure_ascii=False)}. Nichts geschrieben.")
         # „tf“ vergleicht tf_norm: „PR12“ trifft die Zeile mit TF „12“.
         passt = lambda c: ("rolle" not in e or c[3] == e["rolle"]) and ("tf" not in e or tf_norm(c[2]) == tf_norm(e["tf"]))
         if "nr" in e:
@@ -1093,15 +1254,27 @@ def cmd_bewerte(a):
             sys.exit(f"Eingabezeile {n}: „nr“ oder „rolle“ (mit „tf“) angeben.")
         if len(treffer) != 1:
             sys.exit(f"Eingabezeile {n}: {len(treffer)} passende Zeilen statt genau einer.")
-        eintraege.append((treffer[0], e))
+        if status_bloecke[treffer[0]] == FREMD:
+            nr = zellen(zeilen[treffer[0]])[0]
+            sys.exit(f"Eingabezeile {n}: " + fremdkopf_meldung(zeilen, treffer[0], f"das Urteil für #{nr}"))
+        eintraege.append((treffer[0], e, n))
     if not eintraege:
         sys.exit("Keine Eingabe auf stdin.")
-    for i, e in eintraege:
+    zuletzt = {}  # Zeile → Nummer der letzten Eingabezeile, die sie ändert
+    for i, e, n in eintraege:
         c = zellen(zeilen[i])[:len(SPALTEN)]
         for feld, spalte in BEWERTBAR.items():
             if feld in e:
                 c[spalte] = str(e[feld])
         zeilen[i] = zeile_md(c)
+        zuletzt[i] = n
+    # Nenner-Prüfung (Spec TF7 § 4.5) auf dem Ergebnis nach allen Eingabezeilen: eine spätere Eingabe, die nur
+    # „angenommen“ senkt, darf kein „frueher“ darüber stehen lassen (Quote ≤ 100 %).
+    for i, n in zuletzt.items():
+        c = zellen(zeilen[i])
+        if ZIFFERN.fullmatch(c[17]) and not (ZIFFERN.fullmatch(c[12]) and int(c[12]) >= int(c[17])):
+            sys.exit(f"Eingabezeile {n}: „frueher“ braucht „angenommen“ als Ganzzahl ≥ frueher, in #{c[0]} steht "
+                     f"angenommen „{c[12]}“ und frueher {c[17]}. Nichts geschrieben.")
     schreibe(pfad, zeilen, vorher)
     print(f"{len(eintraege)} Zeilen bewertet.")
 
