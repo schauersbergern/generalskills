@@ -560,17 +560,19 @@ def herkunft_auto_feature(pfad):
 
 def kopf_repo(pfad):
     """Repo aus der Kopfzeile „- Repo: …“ vor der ersten Tabelle, klein und ohne Owner; None ohne Zeile. Der Ordnername
-    der Ablage taugt nicht: dasselbe GitHub-Repo liegt unter mehreren (generalskills/, nikskills/). Schreibweisen im
-    Bestand: „name“, „owner/name“, „`owner/name`“, „owner/name (alias)“, „alias (owner/name)“; gilt der erste
-    „owner/name“-Treffer, sonst das erste Wort."""
+    der Ablage taugt nicht: dasselbe GitHub-Repo liegt unter mehreren (generalskills/, nikskills/). Es gilt das erste
+    Token der Zeile (bis Leerzeichen, „(“, „,“ oder „·“) ohne `owner/`. Hat das Token keinen Owner und steht dahinter
+    in Klammern genau „owner/name“, gilt der Name aus der Klammer („nikskills (schauersbergern/generalskills)“). Pfade,
+    Branches und Anlass hinter dem ersten Token zählen nie (Review R2-1)."""
     for z in open(pfad, encoding="utf-8"):
         if z.lstrip().startswith("|"):
             return None
         m = re.match(r"\s*-\s*Repo:\s*(.+?)\s*$", z)
         if m:
             wert = m.group(1).replace("`", "")
-            t = re.search(r"[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)", wert)
-            name = t.group(1) if t else (wert.split() or [""])[0]
+            token = (re.match(r"[^\s(,·]+", wert) or re.match("", ""))[0]
+            klammer = re.search(r"\(\s*[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)\s*\)", wert)
+            name = klammer.group(1) if klammer and "/" not in token else token.rsplit("/", 1)[-1]
             return name.lower() or None
     return None
 

@@ -1808,12 +1808,15 @@ class Selbstbewertung(Basis):
         # Klammern, Name hinter dem Alias, Groß-/Kleinschreibung) oder fehlende Kopfzeile ohne Rückfall auf den
         # Ordnernamen. Die Dateien haben verschiedene Namen, ihre Zeilen addieren sich (Review R1-3).
         for i, kopf in enumerate(["generalskills", "schauersbergern/generalskills", "`schauersbergern/Generalskills`",
-                                  "generalskills (nikskills)", "nikskills (schauersbergern/generalskills)"]):
+                                  "generalskills (nikskills)", "nikskills (schauersbergern/generalskills)",
+                                  "generalskills, PR #33, Basis skills/abnahme",  # Slash hinter dem ersten Token (R2-1)
+                                  "generalskills (lokal ~/Projects/skillz/nikskills)",
+                                  "schauersbergern/generalskills · Lauf x, Branch skills/retro", "generalskills,"]):
             self.pr_datei(f"ordner{i}", f"2026-11-1{i}-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf=kopf)
-        self.assertEqual(self.block(self.ausgabe())[4], "| 1 | 5 | 0 | 0,0 % |")
+        self.assertEqual(self.block(self.ausgabe())[4], "| 1 | 9 | 0 | 0,0 % |")
         self.pr_datei("ohne-a", "2026-11-20-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf="")
         self.pr_datei("ohne-b", "2026-11-21-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf="")
-        self.assertEqual(self.block(self.ausgabe())[4], "| 3 | 7 | 0 | 0,0 % |")  # ohne Kopfzeile: Ordnername
+        self.assertEqual(self.block(self.ausgabe())[4], "| 3 | 11 | 0 | 0,0 % |")  # ohne Kopfzeile: Ordnername
 
 class RepoSuche(Basis):
     def git(self, *args, cwd):
