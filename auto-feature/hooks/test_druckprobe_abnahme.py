@@ -330,6 +330,22 @@ class LaufTest(unittest.TestCase):
         self.assertLess(len(sockets) + 28, 90)
         self.assertLess(len(os.path.realpath(kind_tmp)) + 1 + 28, 90)
 
+    def test_kind_bekommt_deny_regeln_des_nutzers(self):
+        # Fängt: ein Kind ohne die `permissions.deny` aus `~/.claude/settings.json`. `--setting-sources ""` lädt sie nicht, ein
+        # Befehl wie `pkill -P <pid>` liefe in der Probe durch, obwohl er im echten Lauf abgelehnt wird (Review R1-1).
+        os.makedirs(os.path.join(self.home, ".claude"))
+        with open(os.path.join(self.home, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(pkill:*)", "Bash(kill -9:*)"]},
+                       "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}], "Stop": []}}, f)
+        self.assertEqual(self.lauf(), 0)
+        with open(self.antwort, encoding="utf-8") as f:
+            self.addCleanup(shutil.rmtree, f.read().split("Rohausgabe ", 1)[1].split()[0], True)
+        with open(self.argumente, encoding="utf-8") as f:
+            zeilen = f.read().split("\n")
+        settings = json.loads(zeilen[zeilen.index("--settings") + 1])
+        self.assertEqual(settings["permissions"], {"deny": ["Bash(pkill:*)", "Bash(kill -9:*)"]})
+        self.assertEqual(settings["hooks"], {"PreToolUse": [{"matcher": "Bash", "hooks": []}]})
+
     def test_antwortdatei_auch_bei_fehler_beim_aufbau(self):
         # Fängt: ein OSError beim Kopieren der Hooks (Platte voll), der vor dem `try` fliegt: dann fehlt die Antwortdatei, und
         # der Aufrufer hält den Lauf für noch laufend statt für ungültig.

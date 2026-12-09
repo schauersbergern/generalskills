@@ -11,8 +11,8 @@
 wörtlich, danach den Werteblock. Fehlt eine Marke, endet es mit Exit 1 ohne Datei.
 
 `lauf` startet `claude -p` im Temp-Repo (cwd) mit dem Abnahme-Agenten `sonnet-high` (Sonnet, Effort high; Hook-Pfade
-auf eine neutrale Kopie der Hooks in einem eigenen Temp-Verzeichnis, die PreToolUse-Hooks aus `~/.claude/settings.json`
-nur gelesen und per `--settings` mitgegeben), nur Playwright-MCP, in eigener Prozessgruppe (nur diese endet bei
+auf eine neutrale Kopie der Hooks in einem eigenen Temp-Verzeichnis, die PreToolUse-Hooks und `permissions.deny` aus
+`~/.claude/settings.json` nur gelesen und per `--settings` mitgegeben), nur Playwright-MCP, in eigener Prozessgruppe (nur diese endet bei
 Zeitüberschreitung). Danach prüft `pruefe_zugriffe` jeden Pfad der Werkzeugaufrufe gegen die Erlaubtliste. Die
 Antwortdatei (Ergebnis, Werkzeugaufrufe, Modell) entsteht immer, bei Verstoß mit Kopfzeile „UNGÜLTIG: Zugriff auf
 <pfad>“ und Exit 1. `hookprobe` zeigt an einem Subagenten, dass `NS-BROWSER` externe Navigation sperrt und lokale nicht;
@@ -497,16 +497,26 @@ def agents_json_abnahme(worktree: str, hooks_ordner: str) -> str:
     return json.dumps(agents, ensure_ascii=False)
 
 
-def settings_pretooluse():
-    """`--settings`-Wert mit den PreToolUse-Hooks aus `~/.claude/settings.json` (nur gelesen), denn `--setting-sources ""`
-    schaltet sie sonst ab. None, wenn die Datei fehlt oder keine hat."""
+def settings_des_nutzers():
+    """`--settings`-Wert mit den PreToolUse-Hooks und den `permissions.deny` aus `~/.claude/settings.json` (nur gelesen), denn
+    `--setting-sources ""` schaltet beide sonst ab: ohne die Deny-Regeln liefe in der Probe durch, was im echten Lauf
+    abgelehnt wird (etwa `pkill`). None, wenn die Datei fehlt oder keins von beiden hat."""
     try:
         with open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"), encoding="utf-8") as f:
-            hooks = json.load(f).get("hooks")
-    except (OSError, ValueError, AttributeError):
+            daten = json.load(f)
+    except (OSError, ValueError):
         return None
+    if not isinstance(daten, dict):
+        return None
+    hooks, rechte = daten.get("hooks"), daten.get("permissions")
     pre = hooks.get("PreToolUse") if isinstance(hooks, dict) else None
-    return json.dumps({"hooks": {"PreToolUse": pre}}, ensure_ascii=False) if pre else None
+    deny = rechte.get("deny") if isinstance(rechte, dict) else None
+    ergebnis = {}
+    if pre:
+        ergebnis["hooks"] = {"PreToolUse": pre}
+    if deny:
+        ergebnis["permissions"] = {"deny": deny}
+    return json.dumps(ergebnis, ensure_ascii=False) if ergebnis else None
 
 
 def projekt_ordner(temp_repo: str) -> list:
@@ -716,7 +726,7 @@ def lauf(briefing_pfad: str, temp_repo: str, antwort: str) -> int:
         except (OSError, ValueError) as e:
             sys.exit(f"Aufbau gescheitert: {e}")
         kind_tmp, sockets = kind_tmp_anlegen()                                  # `TMPDIR` des Kindes, nicht `ordner`
-        cmd = lauf_befehl(claude, briefing_text, agents, settings_pretooluse(), abnahme, sockets)
+        cmd = lauf_befehl(claude, briefing_text, agents, settings_des_nutzers(), abnahme, sockets)
         env = kind_umgebung_abnahme(os.environ, temp_repo, [temp_repo], skill_orte(worktree), kind_tmp)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, live._signal)
