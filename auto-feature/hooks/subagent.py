@@ -170,18 +170,26 @@ BISECT_LESEND = ("log", "visualize", "view", "terms", "help")
 SYMBOLIC_REF_MIT_WERT = ("-m", "--message")
 
 
+def _lang_praefix(arg: str, option: str) -> bool:
+    """Git nimmt jeden eindeutigen Präfix einer Langoption (`--del`); `--opt=wert` zählt ohne den Wert."""
+    name = arg.split("=", 1)[0]
+    return arg.startswith("--") and len(name) > 2 and option.startswith(name)
+
+
 def _symbolic_ref_aendert(rest: list) -> bool:
-    """`symbolic-ref <name> <ziel>` setzt, `-d`/`--delete` löscht; `symbolic-ref [--short] [-q] <name>` liest nur."""
-    positional, i = 0, 0
-    opts = _vor_doppelstrich(rest)
-    while i < len(opts):
-        a = opts[i]
-        if a in SYMBOLIC_REF_MIT_WERT:
-            i += 1
-        elif a == "--delete" or _kurz(a, "d"):
-            return True
-        elif not a.startswith("-"):
+    """`symbolic-ref <name> <ziel>` setzt, `-d`/`--delete` löscht; `symbolic-ref [--short] [-q] <name>` liest nur.
+    Hinter `--` stehen nur noch Namen (git setzt auch dann)."""
+    positional, i, nach_doppelstrich = 0, 0, False
+    while i < len(rest):
+        a = rest[i]
+        if nach_doppelstrich or not a.startswith("-"):
             positional += 1
+        elif a == "--":
+            nach_doppelstrich = True
+        elif _lang_praefix(a, "--delete") or _kurz(a, "d"):
+            return True
+        elif a in SYMBOLIC_REF_MIT_WERT or (_lang_praefix(a, "--message") and "=" not in a):
+            i += 1                                  # `-m`/`--message` nimmt ein Argument
         i += 1
     return positional > 1
 
@@ -622,17 +630,23 @@ def _index_vormerken(pfad: str):
         return None
 
 
-def _mit_eintrag(toplevel: str, dateien: list, laeufer: GitLaeufer) -> list:
+def _mit_eintrag(toplevel: str, dateien: list, laeufer: GitLaeufer) -> dict:
     """Die vorgemerkten Pfade, zu denen `git status` einen Eintrag hat (geändert, gelöscht, neu; nicht: sauber oder
-    ignoriert). `dateien`: (Pfad, Pfadfilter relativ zum Toplevel). Der Filter ist `literal` (kein Glob, keine Magie
+    ignoriert), mit der Index-Spalte X des Eintrags (` `, `?` oder ein Buchstabe: der Index weicht von HEAD ab).
+    `dateien`: (Pfad, Pfadfilter relativ zum Toplevel). Der Filter ist `literal` (kein Glob, keine Magie
     im Dateinamen) und `icase` (APFS); zugeordnet wird über die Datei."""
     lauf = laeufer.git(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--",
                         *(f":(literal,icase){relativ}" for _pfad, relativ in dateien)], toplevel)
     if lauf.returncode != 0:
         zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
         raise hookbasis.hook_fehler(f"git status in {toplevel}: {zeile}")
-    eintraege = [e[3:] for e in lauf.stdout.split("\0") if len(e) > 3]
-    return [pfad for pfad, _relativ in dateien if any(_gleiche_datei(toplevel, e, pfad) for e in eintraege)]
+    eintraege = [(e[3:], e[0]) for e in lauf.stdout.split("\0") if len(e) > 3]
+    aus = {}
+    for pfad, _relativ in dateien:
+        spalte = next((x for e, x in eintraege if _gleiche_datei(toplevel, e, pfad)), None)
+        if spalte is not None:
+            aus[pfad] = spalte
+    return aus
 
 
 def _fehler_art(fehler: Exception) -> str:
@@ -700,8 +714,10 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
             except OSError as f:
                 merke_fehler(f)
                 continue
-            # Der Index zählt nur gegenüber dem bei der Vormerkung mitgemerkten Stand: ein fremd vorgestagter bleibt frei.
-            gestagt = pfad in indexe and pfad in index_jetzt and index_jetzt[pfad] != indexe[pfad]
+            # Der Index zählt nur, wenn er von HEAD abweicht (Spalte X; sonst hülfe `git restore --staged` nicht) und von
+            # dem bei der Vormerkung mitgemerkten Stand: ein fremd vorgestagter bleibt frei.
+            gestagt = (pfad in indexe and pfad in index_jetzt and mit_eintrag[pfad] not in " ?"
+                       and index_jetzt[pfad] != indexe[pfad])
             if jetzt != eintraege[pfad]:
                 art = "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"
             elif gestagt:

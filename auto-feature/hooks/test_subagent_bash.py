@@ -485,6 +485,31 @@ class NsGitParserLuecken(NsGitBasis):
         self.frei(f"cd {d} && git stash")
         self.frei(f"sleep 0 & cd {d}; git stash")
 
+    def test_env_optionsbuendel_mit_argument_sind_kein_s(self):
+        # Review R2-1: Das `S` in `-uSHELL` gehört zum Argument von `-u`; `HELL git stash` ließe git unerkannt.
+        for befehl in ("env -uSHELL git stash", "env -uUSER git stash", "env -iuSHELL git stash",
+                       "env -uSHELL FOO=1 git stash", "env -C/tmp/Stuff git stash", "env -u SHELL git stash",
+                       "env -iu SHELL git stash", "env --unset SHELL git stash", "env --unset=SHELL git stash",
+                       "env -iS 'git stash'", "env -vS 'git stash'"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+        self.frei("env -uSHELL git status", self.echt)
+        self.frei("env -iS 'git status'", self.echt)
+
+    def test_cd_in_subshell_liste_oder_gruppe_gilt_nicht_weiter(self):
+        # Review R2-2: Die ganze Und-Oder-Liste vor `&` und jedes Pipeline-Glied (auch `{ …; }`) läuft in einer Subshell.
+        d = self.wegwerf
+        for befehl in (f"cd {d} && sleep 0 & git stash", f"cd {d} || true & git stash", f"{{ cd {d}; }} & git stash",
+                       f"{{ cd {d}; sleep 1; }} & git stash", f"{{ cd {d}; }} | cat; git stash",
+                       f"echo x | {{ cd {d}; }}; git stash", f"true && cd {d} && sleep 0 & git stash"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+        # Im Vordergrund und innerhalb der Gruppe gilt das cd.
+        for befehl in (f"cd {d} && sleep 0; git stash", f"{{ cd {d}; }}; git stash", f"cat | {{ cd {d}; git stash; }}",
+                       f"sleep 0 & cd {d} && git stash", f"cd {d} && foo | cat; git stash"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, self.echt)
+
     def test_weitere_befehle_die_head_oder_worktree_aendern(self):
         for befehl in ("git bisect start HEAD HEAD~5", "git bisect reset", "git sparse-checkout set docs",
                        "git sparse-checkout disable", "git filter-branch --tree-filter true HEAD",
@@ -492,9 +517,21 @@ class NsGitParserLuecken(NsGitBasis):
             with self.subTest(befehl=befehl):
                 self.gesperrt(befehl, self.echt, self.echt)
 
+    def test_symbolic_ref_nach_doppelstrich_und_mit_kurzer_langoption(self):
+        # Review R2-3: `--` beendet die Optionen, git setzt HEAD trotzdem; Langoptionen gelten auch als eindeutiger Präfix.
+        for befehl in ("git symbolic-ref -- HEAD refs/heads/o", "git symbolic-ref --del refs/heads/x",
+                       "git symbolic-ref --d HEAD", "git symbolic-ref --delete HEAD", "git symbolic-ref --message x HEAD refs/heads/o",
+                       "git symbolic-ref --mess=x HEAD refs/heads/o"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+        for befehl in ("git symbolic-ref -- HEAD", "git symbolic-ref --sh HEAD", "git symbolic-ref --quiet HEAD"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, self.echt)
+
     def test_lesende_formen_bleiben_frei(self):
         for befehl in ("git bisect log", "git bisect visualize", "git bisect terms", "git sparse-checkout list",
-                       "git symbolic-ref HEAD", "git symbolic-ref --short HEAD", "git symbolic-ref -q HEAD"):
+                       "git symbolic-ref HEAD", "git symbolic-ref --short HEAD", "git symbolic-ref -q HEAD",
+                       "git bisect help"):
             with self.subTest(befehl=befehl):
                 self.frei(befehl, self.echt)
 

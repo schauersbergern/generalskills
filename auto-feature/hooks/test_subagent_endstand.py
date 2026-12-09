@@ -201,6 +201,33 @@ class UebergabeAbgelehnt(EndstandBasis):
         schreibe(neu, "neu\n")
         self.gesperrt(self.uebergabe(), real(neu))
 
+    def test_commit_und_handarbeit_auf_den_alten_stand_ist_nicht_gestagt(self):
+        # Review R2-4: Der Index entspricht nach dem Commit HEAD; `git restore --staged` hülfe nicht. Der Inhalt ist der
+        # vom ersten Edit: Es zählt der normale Inhaltsvergleich, und der sagt „unverändert“.
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        self.commit()
+        schreibe(self.a, "a\n")
+        self.frei(self.uebergabe())
+
+    def test_commit_und_andere_handarbeit_nennt_nur_den_inhalt(self):
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        self.commit()
+        schreibe(self.a, "weiter\n")
+        err = self.gesperrt(self.uebergabe(), real(self.a))
+        self.assertIn(f"{real(self.a)} (geändert)", err)          # keine Zeile mit „gestagt“: der Index entspricht HEAD
+        self.assertNotIn("; gestagt:", err)
+
+    def test_vormerkung_ohne_index_zaehlt_den_index_nicht(self):
+        # Review R2-5: Eine Vormerkung ohne Index-Stand (alt, oder `ls-files` scheiterte beim Edit) darf eine versionierte
+        # Datei mit unverändertem Inhalt nicht sperren, nur weil sie im Index steht.
+        schreibe(self.a, "fremd\n")
+        git_roh(self.echt, "add", "a.txt")
+        sha = hashlib.sha256("fremd\n".encode("utf-8")).hexdigest()
+        schreibe(self.zustand("agenten", self.SESSION, "agent1.jsonl"), json.dumps({"pfad": real(self.a), "vorher": sha}) + "\n")
+        self.frei(self.uebergabe())
+
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
         neu = os.path.join(self.echt, "neu", "x.txt")
