@@ -265,18 +265,24 @@ class PrPruefung(PrTestBasis):
     def test_gestrichen_nur_als_markierung_des_punkts(self):
         """Das Wort „gestrichen“ im Text eines Punkts („Wand gestrichen“, „Durchgestrichene Preise“) ist keine Streichung
         (`references/feature-file.md` Regel 4: der Punkt bleibt als „gestrichen“ stehen): sonst fielen echte DoD-IDs ungemeldet
-        aus der Prüfung. Gestrichen ist nur `~~` unmittelbar vor der Marke oder „gestrichen“ unmittelbar hinter ihr."""
+        aus der Prüfung. Gestrichen ist nur `~~` unmittelbar vor der Marke oder „gestrichen“ bzw. `~~` unmittelbar hinter ihr, auch hinter dem Typ-Tag
+        `[Test]` der Vorlage (`references/feature-file.md`)."""
         self.schreibe_abs(self.feature_file, "### TF3: x\n"
                           "- **TF3-D1** Hook sperrt [Test]\n"
                           "- **TF3-D2** Raum als gestrichen markieren [Test]\n"
                           "- **TF3-D3** Durchgestrichene Preise anzeigen [Test]\n"
                           "- ~~**TF3-D4**~~ entfallen\n"
                           "- **TF3-D5** gestrichen\n"
-                          "- **TF3-D6** (gestrichen) Rest\n")
+                          "- **TF3-D6** (gestrichen) Rest\n"
+                          "- **TF3-D7** [Test] gestrichen\n"                      # Vorlage: Typ-Tag hinter der Marke
+                          "- **TF3-D8** [Code] (gestrichen am 2026-12-01)\n"
+                          "- **TF3-D9** [Test] ~~Verhalten~~\n"
+                          "- **TF3-D10** [Test] Raum als gestrichen markieren\n")
         zeilen = self.meldungen(self.pr(body(dod="- [x] TF3-D1 Hook sperrt\n")))
         err = "\n".join(zeilen)
-        self.assertEqual(len(zeilen), 2, err)
-        self.assertEqual(len([z for z in zeilen if "TF3-D2" in z and "fehlt" in z]), 1, err)
+        self.assertEqual(len(zeilen), 3, err)
+        self.assertEqual(len([z for z in zeilen if "TF3-D10" in z and "fehlt" in z]), 1, err)
+        self.assertEqual(len([z for z in zeilen if "TF3-D2 " in z and "fehlt" in z]), 1, err)
         self.assertEqual(len([z for z in zeilen if "TF3-D3" in z and "fehlt" in z]), 1, err)
 
     def test_feature_file_fehlt_ns_pr(self):
