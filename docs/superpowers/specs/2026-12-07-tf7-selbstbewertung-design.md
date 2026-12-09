@@ -53,7 +53,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
   | PR-Body, „Reasoning-Weg“, Review-Verlauf B/D: ein Befund „abgelehnt mit Grund“ | abgelehnt |
   | Spec und Plan „Offene Review-Punkte“, Spec „Grenzen“, PR-Body „Offene Review-Punkte“ und offene Lücken der Härtung | offen |
 
-  Nicht dazu gehören Task-Reviews, Abnahme (E3), verworfene Ansätze (Designwahl, kein Befund) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
+  Nicht dazu gehören Task-Review- und Abnahme-Ergebnisse (E3) als solche (ein Eintrag unter „Offene Review-Punkte“ zählt über diese Zeile als „offen“), verworfene Ansätze (Designwahl, kein Befund) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
 - **Vorrang:** Steht derselbe Punkt in einer Quelle „abgelehnt“ und in einer Quelle „offen“, gilt „offen“. Der User hat ihn dann als offen gesehen, und TF7-D6 betrifft Ablehnungen, die er nicht sieht.
 - **Treffer:** Die Quelle nennt **dasselbe Szenario (Auslöser) und denselben Schaden** wie der bestätigte Befund. Derselbe Bereich oder dieselbe Klasse allein reicht nicht. **Ausnahme für „trifft nicht zu“** (Review Focus, Härtungsfrage): Diese Quellen urteilen über eine ganze Klasse und nennen keinen Auslöser. Ein Treffer liegt vor, wenn der Befund unter den Punkt fällt und den Begründungssatz der Quelle widerlegt (Beispiel: „Sperren – trifft nicht zu: keine Sperre“ gegen einen bestätigten Deadlock).
 - **Folgezeile:** `Früher: abgelehnt <Quelle>` bzw. `Früher: offen <Quelle>`. `<Quelle>` nennt das Dokument, den Abschnitt und den Punkt selbst: seine ID (z. B. „Spec, Spec-Review R1 W3“, „Plan, Review Focus 5“) oder, ohne ID, ein kurzes Zitat. So lässt sich das Urteil nachprüfen.
@@ -114,7 +114,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 
 - **Herkunft je Datei:** Vor der ersten Tabelle steht genau die Zeile `- Herkunft: auto-feature` (Kopfformat aus `pr-review-loop`). Andere Dateien zählen nicht.
 - **Gezählte Zeile:** eine Zeile `Review R1 …` einer solchen Datei (Härtung: andere Rollen tragen laut § 4.3 „–“, eine Zahl dort zählt nicht), deren Felder `frueher` und `angenommen` beide aus reinen Ziffern bestehen, nach der Dublettenwahl. Zeilen mit Δ „n/a“ fallen wie überall weg (Grenze).
-- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo ist der Name aus der Kopfzeile `- Repo:` ohne Owner und Alias, klein geschrieben (Rückfall: Ordnername der Ablage; derselbe Name gilt für die Dublettenwahl), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
+- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo ist der Name aus der Kopfzeile `- Repo:` (erstes Token ohne Owner; ein Alias in Klammern nur, wenn er „owner/name“ ist und das Token keinen Owner hat; Pfade und Branches dahinter zählen nie), klein geschrieben (Rückfall: Ordnername der Ablage; derselbe Name gilt für die Dublettenwahl), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
 - **Werte:**
   - n = Zahl der geprüften PRs
   - ausgelieferte Befunde = Σ `angenommen` der gezählten Zeilen
@@ -223,7 +223,7 @@ Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindproz
 Blocker: keine. Alle sieben Wichtigen sind angenommen:
 - Nenner `angenommen` als Ganzzahl, beide Felder aus reinen Ziffern
 - nur „abgelehnt“ zählt
-- Umfang B/D/E2 mit Klassen je Quelle, User-Entscheidungen ausgenommen
+- Umfang über die Quellentabelle (Spec, Plan, PR-Body) mit Klassen je Quelle, User-Entscheidungen ausgenommen
 - Treffer über Szenario und Schaden, Punkt in der Folgezeile, erst bestätigen, dann abgleichen
 - 17er-Zeilen unter einem 18er-Kopf werden aufgefüllt
 - Fremdköpfe werden nie beschrieben
