@@ -173,6 +173,17 @@ class Probe(FixerTestBasis):
         for befehl in ("git checkout a.txt", "git checkout -b neu a.txt", f"git checkout {self.sha()[:12]}"):
             with self.subTest(frei=befehl):
                 self.assertFrei(self.bash(befehl))
+        # Nur das erste Argument ist ein Ref, jedes weitere ein Pfad: `git checkout HEAD a.txt` stellt `a.txt` aus HEAD wieder her
+        # und verwirft die Änderung, auch wenn `a.txt` zugleich ein Tag ist (Review R3-2).
+        for befehl in ("git checkout HEAD a.txt", "git checkout feat a.txt", "git checkout HEAD~1 a.txt",
+                       "git checkout feat a.txt b.txt", "git checkout HEAD a.{txt,md}"):
+            with self.subTest(gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "a.txt")
+        # `-b`, `-B` und `--orphan` nehmen keine Pfade, nur einen Start-Ref: nichts geht verloren.
+        for befehl in ("git checkout -b neu a.txt", "git checkout -B neu HEAD", "git checkout -bq neu feat",
+                       "git checkout --orphan neu a.txt"):
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
         # Mit `--` ist es ein Pfad, und neben dem Branch bleibt ein weiterer Pfad ein Pfad.
         for befehl in ("git checkout -- docs", "git checkout docs -- docs/x.md", "git checkout docs docs/x.md"):
             with self.subTest(gesperrt=befehl):

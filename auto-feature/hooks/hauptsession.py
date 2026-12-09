@@ -683,10 +683,11 @@ def _probe_umfang(sub: str, rest: list):
     die betroffenen Pfade (leer = das ganze Repo) und was als Verlust zählt (VERSIONIERT usw.; Unversioniertes nur bei `clean`,
     `stash -u`, `stash -a`).
 
-    `checkout <x>` ohne `--` (auch `-b <neu> <start>`) gilt als Pfad-Rücknahme, wenn `<x>` bei `git status -- <x>` eine
-    Änderung zeigt. Ein Argument, das als Ref (Branch, Tag, Commit) existiert, nimmt `_ohne_refs` wieder heraus (git löst es ohne
-    `--` zuerst als Ref auf, auch wenn ein Pfad gleichen Namens geändert ist). Ein nicht bestimmbares Argument ohne `--` gilt als
-    Branch."""
+    `checkout <x>…` ohne `--` gilt als Pfad-Rücknahme, wenn ein Argument bei `git status -- <x>` eine Änderung zeigt. Nur das
+    erste Argument kann ein Ref (Branch, Tag, Commit) sein, alle weiteren sind Pfade (`checkout HEAD a.txt` stellt `a.txt` wieder
+    her); ist das erste ein Ref, nimmt `_ohne_refs` es wieder heraus (git löst es ohne `--` zuerst als Ref auf, auch wenn ein
+    Pfad gleichen Namens geändert ist). Ein nicht bestimmbares erstes Argument gilt als Ref. `-b`, `-B` und `--orphan` nehmen
+    keine Pfade (neuer Name und Start-Ref), sie verwerfen nichts, solange `-f` fehlt."""
     optionen = subagent._vor_doppelstrich(rest)
     kurz_mit_wert = KURZ_MIT_WERT.get(sub, "")
     kurz = "".join(_buendel(a, kurz_mit_wert)[0] for a in optionen)           # die Kurzoptionen, ohne Werte von Optionen
@@ -696,6 +697,8 @@ def _probe_umfang(sub: str, rest: list):
             return [], VERSIONIERT
         if "--" in rest:
             return _ohne_unbestimmt(rest[rest.index("--") + 1:]), VERSIONIERT
+        if "b" in kurz or "B" in kurz or any(a.split("=", 1)[0] == "--orphan" for a in optionen):
+            return None
         pfade = [p for p in _pfade_formen(_positionale(rest)) if subagent.UNBESTIMMT_WORT not in p]
         return (pfade, VERSIONIERT) if pfade else None
     if sub == "switch":
@@ -724,12 +727,17 @@ def _probe_umfang(sub: str, rest: list):
 
 
 def _ohne_refs(git, sub: str, rest: list, probe: tuple):
-    """`probe` von `_probe_umfang` ohne die Argumente von `checkout` (ohne `--`), die ein Commit-Ref sind (Branch, Tag, Commit:
-    `git rev-parse --verify --quiet <x>^{commit}`); bleibt kein Pfad übrig, None."""
+    """`probe` von `_probe_umfang` ohne das erste Argument von `checkout` (ohne `--`), wenn es ein Commit-Ref ist (Branch, Tag,
+    Commit: `git rev-parse --verify --quiet <x>^{commit}`); die weiteren Argumente bleiben Pfade. Bleibt kein Pfad übrig,
+    None."""
     pfade, zaehlung = probe
     if sub != "checkout" or "--" in rest or not pfade:
         return probe
-    pfade = [p for p in pfade if git(["rev-parse", "--verify", "--quiet", f"{p}^{{commit}}"]).returncode != 0]
+    erste = _pfade_formen(_positionale(rest)[:1])[0]          # das erste Wort nach der Brace-Expansion
+    if subagent.UNBESTIMMT_WORT in erste:                     # gilt als Ref und steht schon nicht in `pfade`
+        return probe
+    if git(["rev-parse", "--verify", "--quiet", f"{erste}^{{commit}}"]).returncode == 0:
+        pfade = pfade[1:]
     return (pfade, zaehlung) if pfade else None
 
 
