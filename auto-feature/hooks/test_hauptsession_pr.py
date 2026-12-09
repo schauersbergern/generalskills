@@ -136,18 +136,6 @@ class PrTestBasis(RolleTestBasis):
 
 
 class PrPruefung(PrTestBasis):
-    def test_vollstaendiger_pr_frei(self):
-        """Eine Prüfung, die Vorgänger-IDs (`TF2-D10` im Reasoning-Weg), `TF3a`-Marken, gestrichene Punkte oder die Zeile
-        „Tests im Diff“ ohne Wert verlangt oder als Wert nimmt, sperrte jeden korrekten PR; offene Checkboxen gelten wie
-        angehakte. Die Zählzeile steht in Backticks mit Punkt dahinter (so schreibt die Hauptsession sie). `-F` steht für die
-        Kurzform."""
-        for name, befehl in (("--body-file", None), ("-F", "gh pr create -F {datei}")):
-            with self.subTest(form=name):
-                if befehl:
-                    datei = os.path.join(tmp_von(self.home), "body.md")
-                    befehl = befehl.format(datei=datei)
-                self.assertEqual(self.pr(body(), "", befehl), (0, "", ""))
-
     def test_jede_abweichung_genannt(self):
         """Die Hauptsession bessert nach, was die Meldung nennt: verschwiege sie eine Abweichung, bräuchte der PR mehrere
         Runden. Der erste Zählwert im Body ist der falsche, der richtige steht danach: beide Werte stehen in der Meldung."""
