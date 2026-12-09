@@ -440,6 +440,11 @@ def pruefe_audit_bash(befehl, cwd, daten: dict, eingabe: dict):
     treffer = pruefe_netz_bash(befehl, einfacher_skriptaufruf(befehl, skill, ("poc",)))
     if treffer:
         return treffer
+    if "\\\n" in befehl:
+        # Die Shell entfernt Backslash + Zeilenumbruch vor der Expansion: `$\<NL>[PATH=0]` enthält kein Muster von
+        # `zuweisung_in_expansion` und setzt trotzdem `PATH`. Kein vorgeschriebener Befehl braucht sie; ganz sperren, wie
+        # `einfacher_skriptaufruf` und der Subagent es schon tun, statt noch ein Muster zu erkennen.
+        return _skript("Zeilenfortsetzung (Backslash vor einem Zeilenumbruch; die Shell entfernt sie vor der Expansion)")
     if befehle is None:
         return _skript("Befehl lässt sich nicht zerlegen")
     expansion = zuweisung_in_expansion(befehl)

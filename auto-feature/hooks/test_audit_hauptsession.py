@@ -478,6 +478,28 @@ class AuditBash(AuditBasis):
         with self.subTest("Zeichen ohne Zuweisung bleiben frei"):
             self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$a (1) [2] {{3}}.json'"))
 
+    def test_zeilenfortsetzung_wird_gesperrt(self):
+        """Die Shell entfernt `\\` + Zeilenumbruch vor der Expansion: `$\\<NL>[PATH=0]` enthält weder `$[` noch `$((` noch `${…=`
+        im Rohtext und setzt trotzdem `PATH`/`HOME` (danach startet `python3` aus dem Repo). Kein vorgeschriebener Befehl braucht
+        eine Zeilenfortsetzung (Skilltext und `test_audit_befehle`), also sperrt `audit-bash` sie ganz, unabhängig von Quotes und
+        ohne weitere Mustererkennung, wie es `einfacher_skriptaufruf` und der Subagent schon tun."""
+        s, a, st = self.skill, self.ausgabe, self.stat
+        bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
+        for name, befehl in (("$\\<NL>((PATH=0))", f"{bericht} $\\\n((PATH=0))"),
+                             ("$\\<NL>((PATH=0)) in Anführungszeichen", f'{bericht} "$\\\n((PATH=0))"'),
+                             ("$\\<NL>[PATH=0]", f"{bericht} $\\\n[PATH=0]"),
+                             ("$\\<NL>{PATH:=0}", f"{bericht} $\\\n{{PATH:=0}}"),
+                             ("${\\<NL>PATH:=0}", f"{bericht} ${{\\\nPATH:=0}}"),
+                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $\\\n[PATH=0]"),
+                             ("agent-stats add", f"python3 {st} add {a}/s.md --rolle x --typ y --tokens $\\\n[HOME=5]"),
+                             ("in einfachen Anführungszeichen", f"{bericht} 'a\\\nb'"),
+                             ("Fortsetzung zwischen Wörtern", f"{bericht} \\\n--x y")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl), "Zeilenfortsetzung")
+        with self.subTest("Backslash ohne Zeilenumbruch und Umbruch ohne Backslash bleiben Sache der übrigen Regeln"):
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/a\\b.json'"))
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json\nls {a}"))
+
     def test_umlaute_im_repo_pfad_in_einfachen_anfuehrungszeichen(self):
         """Der Repo-Pfad kommt aus `kontext`, das Modell wählt ihn nicht, und `pentest.py`/`replay.py` verlangen ein absolutes
         `--repo`: Ein Ordner `Kunden/Müller` sperrte sonst jeden vorgeschriebenen Aufruf mit NS-SKRIPT, und ohne Arbeitskopie gibt
