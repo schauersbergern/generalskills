@@ -207,14 +207,16 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
 
 
 def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feature_pfad: Optional[str],
-           draft: bool, head: Optional[str] = None, fremdes_repo: bool = False) -> Pruefung:
+           draft: bool, head: Optional[str] = None, fremdes_repo: bool = False,
+           basis_angegeben: bool = False) -> Pruefung:
     """Prüft einen PR-Body und sein Repo gegen Spec § 4.4 Nr. 1 bis 7 und sammelt alle Abweichungen.
 
     `head` (Wert von `--head`/`-H`, `None` = nicht gesetzt) und `fremdes_repo` (`-R`/`--repo` gesetzt) kommen aus dem Aufruf
     von `gh pr create`: ein anderer Branch als der aktuelle und jedes `-R` sind eine Abweichung (Nr. 2), der Lauf rechnet
     nur gegen den Worktree des Kopf-Branchs.
 
-    `basis=None` (nicht bestimmbar) ist selbst eine Abweichung; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
+    `basis=None` (nicht bestimmbar) ist selbst eine Abweichung, mit `basis_angegeben` (ein `--base` mit unbestimmbarem Wert)
+    eine andere als bei fehlendem `origin/HEAD`; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
     ist eine Abweichung mit seinem Text, nie eine leere Zählung. Das Feature-File wird erst nach dem TF-Fund im
     `## DoD`-Abschnitt gelesen; `feature_pfad=None` ergibt den Hinweis „DoD nicht geprüft“."""
     abweichungen: list = []
@@ -233,7 +235,10 @@ def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feat
         if fremd:
             abweichungen.append(_abw(f"Kopf und Repo des PRs nicht bestimmbar: {', '.join(fremd)}", "Option von gh pr create",
                                      "ohne `-R`/`--head` aus dem Worktree des Kopf-Branchs aufrufen"))
-        if basis is None:
+        if basis is None and basis_angegeben:
+            abweichungen.append(_abw("Wert von `--base` nicht bestimmbar", "Option von gh pr create",
+                                     "den Branch wörtlich angeben, ohne Variable oder `$(…)`"))
+        elif basis is None:
             abweichungen.append(_abw("Basis nicht bestimmbar: `origin/HEAD` fehlt", "git remote",
                                      "`--base <branch>` angeben"))
         elif not _basis_vorhanden(laeufer, repo, basis):

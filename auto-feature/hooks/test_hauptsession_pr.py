@@ -436,6 +436,25 @@ class PrBodyQuellen(PrTestBasis):
             with self.subTest(frei=name):
                 self.assertEqual(self.lauf(befehl, cwd=cwd), (0, "", ""))
 
+    def test_meldung_nennt_die_zutreffende_ursache(self):
+        """Der Block selbst ist richtig, aber die Meldung führt den Agenten in die Irre, wenn sie eine andere Ursache nennt:
+        `--base "$VAR"` ist kein fehlendes `origin/HEAD` (der Ausweg `--base <branch>` führte im Kreis), eine Umleitung hinter einer
+        Gruppe keine Substitution, ein unbestimmtes Umleitungsziel nicht „die Body-Datei ist Ausgabe-Ziel“."""
+        datei = self.body_datei(body())
+        faelle = {
+            "--base mit Variable": (f'gh pr create --base "$NS_UNGESETZT" --body-file {datei}', "Wert von `--base`", "origin/HEAD"),
+            "Gruppe mit Umleitung": (f"{{ gh pr create --body-file {datei}; }} > /dev/null", "Umleitung", "Substitution"),
+            "Subshell mit Umleitung": (f"( gh pr create --body-file {datei} ) > /dev/null", "Umleitung", "Substitution"),
+            "Umleitungsziel unbestimmt": (f'gh pr create --body-file {datei} > "$NS_UNGESETZT"', "Umleitungsziel nicht bestimmbar",
+                                          "Ausgabe-Ziel desselben"),
+        }
+        for name, (befehl, richtig, falsch) in faelle.items():
+            with self.subTest(fall=name):
+                zeilen = self.meldungen(self.lauf(befehl))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn(richtig, zeilen[0])
+                self.assertNotIn(falsch, zeilen[0])
+
     def test_jeder_pr_create_im_befehl_geprueft(self):
         """Ein zweiter `gh pr create` im selben Befehl legte sonst einen ungeprüften PR an (hier ein Draft als zweiter)."""
         text = shlex.quote(body(ticks=False))

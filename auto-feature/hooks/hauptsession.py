@@ -1192,7 +1192,9 @@ def _pr_body(b, optionen: dict) -> tuple:
         return None, "--body-file - liest stdin"
     pfad = os.path.normpath(os.path.join(b.verz, wert))
     echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
-    if any(ziel is None or os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
+    if any(ziel is None for _, ziel, _ in b.umleitungen):
+        return None, "Umleitungsziel nicht bestimmbar (`gh … > $VAR`)"
+    if any(os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
         return None, f"{pfad} ist Ausgabe-Ziel desselben Aufrufs (`gh … > datei`)"
     try:
         if not os.path.exists(pfad):
@@ -1252,7 +1254,12 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
             # Der Hook rechnet mit dem Stand vor dem Aufruf; ein Teilbefehl davor (`git commit`, `git checkout`, ein Schreiben der
             # Body-Datei) ändert ihn. Der erste macht die Ursache sichtbar (oft `$(…)` oder Backtick in einem Argument).
             erster = weitere[0].name
-            welcher = f"`{erster}`" if erster else "Substitution `$(…)`/Backtick in einem Argument"
+            if erster:
+                welcher = f"`{erster}`"
+            elif weitere[0].umleitungen:                # Befehl ohne Namen aus einer Umleitung hinter einer Gruppe
+                welcher = "Umleitung hinter einer Gruppe (`{ … } > datei`, `( … ) > datei`)"
+            else:
+                welcher = "Substitution `$(…)`/Backtick in einem Argument"
             ergebnisse.append(Ergebnis(
                 "block", "NS-PR", f"gh pr create steht nicht in einem eigenen Aufruf: weitere Teilbefehle, erster: {welcher} "
                                   f"(command). Stattdessen: {ERSATZ_EIGENER_AUFRUF}."))
@@ -1260,7 +1267,7 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
         basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
         head = (optionen["head"][-1] or "?") if optionen["head"] else None      # "?" ist kein Branch-Name: nicht bestimmbar
         ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"],
-                                     head=head, fremdes_repo=optionen["repo"])
+                                     head=head, fremdes_repo=optionen["repo"], basis_angegeben="base" in optionen)
         ergebnisse += [Ergebnis("block", "NS-PR", a) for a in ergebnis.abweichungen]
         ergebnisse += [Ergebnis("hinweis", "NS-PR", h) for h in ergebnis.hinweise]
     return ergebnisse
