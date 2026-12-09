@@ -450,7 +450,8 @@ class AuditBash(AuditBasis):
     def test_zuweisung_in_expansion(self):
         """`$((PATH=0))`, `${PATH::=/tmp}` & Co. setzen `PATH`/`HOME` mitten in einem Argument: Die Shell löst danach `python3` über
         `./0/python3` im Repo auf (Kundencode auf dem Host). `reine_zuweisungen` kennt nur `NAME=wert`; kein vorgeschriebener Befehl
-        braucht Arithmetik oder `${…=…}`, also sperrt jede solche Expansion außerhalb von `'…'`."""
+        braucht Arithmetik oder `${…=…}`, also sperrt jedes `$((`, `$[` und jedes `${` mit einem `=` dahinter im GANZEN Befehlstext (kein
+        Quote-Automat: ein `'`, das die Shell nicht als Quote liest, blendete sonst den Rest aus)."""
         s, a, st = self.skill, self.ausgabe, self.stat
         bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
         for name, befehl in (("$((PATH=0))", f"{bericht} $((PATH=0))"), ("${PATH::=/tmp}", f"{bericht} ${{PATH::=/tmp}}"),
@@ -458,13 +459,24 @@ class AuditBash(AuditBasis):
                              ("$((PATH+=1))", f"{bericht} $((PATH+=1))"), ("$((X++))", f"{bericht} $((X++))"),
                              ("$[PATH=0]", f"{bericht} $[PATH=0]"), ("${a[PATH=0]}", f"{bericht} ${{a[PATH=0]}}"),
                              ("in Anführungszeichen", f'{bericht} "$((PATH=0))"'),
+                             ("in einfachen Anführungszeichen", f"{bericht} '$((PATH=0))'"),
                              ("vor dem Skript", f"$((HOME=5)); python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
                              ("späteres Argument von agent-stats", f"python3 {st} add {a}/s.md --rolle x --typ y --tokens $((HOME=5))"),
-                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $((PATH=0))")):
+                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $((PATH=0))"),
+                             # Ein `'`, das die Shell nicht als Quote liest, darf den Rest nicht ausblenden: kein Quote-Automat.
+                             ("Apostroph in doppelten Anführungszeichen", f"""{bericht} --repo "a'b $((PATH=0))\""""),
+                             ("Apostroph in doppelten, danach Arithmetik", f"""{bericht} "it's" $((PATH=0))"""),
+                             ("$'…' mit maskiertem Apostroph", f"{bericht} $'a\\'b' $((PATH=0))"),
+                             ("$\"…\" mit Apostroph", f"""{bericht} $"a'b" $((PATH=0))"""),
+                             ("Apostroph im Kommentar der ersten Zeile", f"{bericht} # it's\n{bericht} $((PATH=0))"),
+                             ("Apostroph im Heredoc-Body", f"{bericht} <<'E'\nit's\nE\n{bericht} $((PATH=0))"),
+                             ("verschachteltes } in ${a[…]}", f"{bericht} ${{a[${{b}}PATH=0]}}"),
+                             ("} in Anführungszeichen vor dem =", f"""{bericht} ${{a["}}"PATH=0]}}"""),
+                             ("Zuweisung nach unquotiertem Wert", f"{bericht} ${{a:-x}} ${{PATH:=0}}")):
             with self.subTest(name):
                 self.skript("NS-SKRIPT", self.bash(befehl), "Expansion")
-        with self.subTest("in einfachen Anführungszeichen wörtlich"):
-            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$((PATH=0)).json'"))
+        with self.subTest("Zeichen ohne Zuweisung bleiben frei"):
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$a (1) [2] {{3}}.json'"))
 
     def test_umlaute_im_repo_pfad_in_einfachen_anfuehrungszeichen(self):
         """Der Repo-Pfad kommt aus `kontext`, das Modell wählt ihn nicht, und `pentest.py`/`replay.py` verlangen ein absolutes

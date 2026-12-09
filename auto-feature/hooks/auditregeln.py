@@ -294,28 +294,19 @@ def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
 
 
 def zuweisung_in_expansion(befehl: str):
-    """Die erste Expansion außerhalb von `'…'`, die eine Variable setzen kann (`$((…))`, `$[…]`, `${…=…}` samt `${a[X=1]}`), sonst
-    `None`. `reine_zuweisungen` sieht nur `NAME=wert`; `$((PATH=0))` im Argument setzt `PATH` bzw. `HOME` ebenso, und die
-    Shell löst danach `python3` über `./0/python3` im Repo auf. Ein vorgeschriebener Befehl braucht nichts davon, also gilt die
-    Zeichenregel statt einer Auswertung. Ein Backslash außerhalb von `'…'` macht das nächste Zeichen wörtlich."""
-    in_einfach, i, n = False, 0, len(befehl)
-    while i < n:
-        zeichen = befehl[i]
-        if in_einfach:
-            in_einfach = zeichen != "'"
-        elif zeichen == "'":
-            in_einfach = True
-        elif zeichen == "\\":
-            i += 1
-        elif zeichen == "$":
-            if befehl.startswith("$((", i) or befehl.startswith("$[", i):
-                return befehl[i:i + 3]
-            if befehl.startswith("${", i):
-                ende = befehl.find("}", i)
-                innen = befehl[i:ende if ende >= 0 else n]
-                if "=" in innen:
-                    return _kurz(innen)
-        i += 1
+    """Die erste Expansion im Befehlstext, die eine Variable setzen kann: `$((…))`, `$[…]` und `${…=…}` (auch `:=`, `::=` und
+    `${a[X=1]}`), sonst `None`. `reine_zuweisungen` sieht nur `NAME=wert`; `$((PATH=0))` im Argument setzt `PATH` bzw. `HOME`
+    ebenso, und die Shell löst danach `python3` über `./0/python3` im Repo auf. Ein vorgeschriebener Befehl braucht nichts davon.
+    Darum gilt eine Zeichenregel auf dem GANZEN Text, ohne Quote-Zustand: `$((` und `$[` überall, `${` mit einem `=` irgendwo
+    dahinter. Ein nachgebauter Quote-Automat (`"…"`, `$'…'`, Kommentare, Heredocs, verschachtelte `}`) hätte jede Abweichung von
+    der Shell als Lücke: ein `'`, das die Shell nicht als Quote liest, blendete den Rest aus (Review R1-1, Runde 2)."""
+    for muster in ("$((", "$["):
+        stelle = befehl.find(muster)
+        if stelle >= 0:
+            return muster
+    stelle = befehl.find("${")
+    if stelle >= 0 and "=" in befehl[stelle:]:
+        return _kurz(befehl[stelle:stelle + 12])
     return None
 
 
