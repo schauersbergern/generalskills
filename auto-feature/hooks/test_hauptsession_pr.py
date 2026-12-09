@@ -529,6 +529,17 @@ class PrFehlerverhalten(PrTestBasis):
                 self.assertEqual(self.lauf(befehl), (0, "", ""))
         self.assertNotEqual(self.pr(body()), (0, "", ""))
 
+    def test_lesendes_gh_pr_mit_unbestimmter_repo_option_frei(self):
+        """`gh pr --repo="$R" view 1` ist ein lesender Aufruf: das Wort `--repo=$R` ist eine Option mit unbestimmtem Wert, kein
+        Unterbefehl. Als Unterbefehl gezählt, hielte der Hook es für ein mögliches `gh pr create` und blockte (`Unterbefehl von
+        gh pr nicht bestimmbar`). Ein wirklich unbestimmtes Unterbefehl-Wort bleibt gesperrt."""
+        for befehl in ('gh pr --repo="$R" view 1', 'gh pr -R"$R" view 1', 'gh pr --repo "$R" view 1'):
+            with self.subTest(befehl=befehl):
+                self.assertEqual(self.lauf(befehl), (0, "", ""))
+        with self.subTest(befehl="unbestimmter Unterbefehl"):
+            zeilen = self.meldungen(self.lauf('gh pr --repo="$R" "$UNTER" 1'))
+            self.assertIn("Unterbefehl von gh pr nicht bestimmbar", zeilen[0])
+
     def test_git_nicht_startbar_ns_hook(self):
         """Startet git nicht (kein git im `PATH`), meldet der Hook `NS-HOOK` mit dem Handaufruf: ein Fehler der Prüfung ließe den
         PR sonst still durch. `ls` bleibt frei (kein Treffer des Vorfilters)."""

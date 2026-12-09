@@ -597,13 +597,17 @@ def _text(was: str, ort, ersatz: str, nur_falls_cd_scheitert: bool) -> str:
     return f"{was} ({subagent._ort(ort)}). Stattdessen: {ersatz}."
 
 
-def _gh_kopf(args: list) -> tuple:
+def _gh_kopf(args: list, args_roh: list = None) -> tuple:
     """Die ersten beiden Wörter von `gh` (Gruppe, Unterbefehl), ohne `-R`/`--repo` samt Wert (`gh pr -R o/r merge`);
-    None steht für ein nicht bestimmbares Wort."""
+    None steht für ein nicht bestimmbares Wort. Mit `args_roh` zählt ein unbestimmtes Wort, das roh mit `-` beginnt
+    (`--repo="$R"`, `-R"$R"`), als Option mit angehängtem Wert und nicht als Unterbefehl."""
     worte, i = [], 0
     while i < len(args) and len(worte) < 2:
         arg = args[i]
+        roh = args_roh[i] if args_roh is not None and i < len(args_roh) else None
         i += 1
+        if arg is None and roh is not None and roh.startswith("-"):
+            continue
         if arg is None or not arg.startswith("-"):
             worte.append(arg)
         elif arg in ("-R", "--repo"):
@@ -810,7 +814,7 @@ def pruefe_fixer_bash(eingabe: dict, kontext: Kontext) -> list:
         if b.name == "git":
             ergebnisse += _fixer_git(b, eingabe, kontext.laeufer)
         elif b.name == "gh":
-            kopf = _gh_kopf(b.args)
+            kopf = _gh_kopf(b.args, b.args_roh)
             if kopf[:1] == ("pr",) and kopf[1:] in (("merge",), (None,)):
                 ergebnisse.append(Ergebnis("frage", "NS-MERGE",
                                            f"gh {' '.join('…' if a is None else a for a in kopf)} mergt den PR (command). "
@@ -831,7 +835,7 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
         raise hookbasis.EingabeFehler("command ist kein String")
     ergebnisse = []
     for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
-        if b.name == "gh" and _gh_kopf(b.args) == ("pr", "create"):
+        if b.name == "gh" and _gh_kopf(b.args, b.args_roh) == ("pr", "create"):
             ergebnisse.append(Ergebnis("frage", "NS-ANSAGE", f"gh pr create öffnet einen PR ohne Ansage (command). "
                                                               f"Stattdessen: {ERSATZ_ANSAGE}."))
         elif b.name == "git":
@@ -1064,16 +1068,16 @@ _PR_UNLESBAR = frozenset({"editor", "fill", "fill-first", "fill-verbose", "web"}
 _PR_WAHR = frozenset({"1", "t", "T", "true", "TRUE", "True"})
 
 
-def _ist_pr_kopf(args: list) -> bool:
+def _ist_pr_kopf(args: list, args_roh: list = None) -> bool:
     """`gh pr create`, `gh pr new` oder `gh pr <unbestimmt>` (das Wort kann `create` sein)."""
-    kopf = _gh_kopf(args)
+    kopf = _gh_kopf(args, args_roh)
     return kopf[:1] == ("pr",) and kopf[1:] in (("create",), ("new",), (None,))
 
 
 def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
     """`(Zerlegung, Teilbefehle nach `_ist_pr_kopf`)` eines Aufrufs."""
     zerlegung = shellzerlegung.zerlege_mit_text(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
-    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args)]
+    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args, b.args_roh)]
 
 
 _MARKE_LESBAR = re.compile(shellzerlegung.MARKE_AUF + r"\d*" + shellzerlegung.MARKE_ZU)
@@ -1173,7 +1177,7 @@ def _pr_body(b, optionen: dict) -> tuple:
     """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). Dass `gh pr create` allein im Aufruf
     steht (sonst könnte ein früherer Teilbefehl die Datei erst schreiben), prüft `_weitere_teilbefehle` vorher."""
     quellen = optionen["quellen"]
-    if _gh_kopf(b.args)[1:] == (None,):
+    if _gh_kopf(b.args, b.args_roh)[1:] == (None,):
         return None, "Unterbefehl von gh pr nicht bestimmbar"
     if optionen["unlesbar"]:
         return None, ", ".join(optionen["unlesbar"])
