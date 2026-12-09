@@ -106,6 +106,7 @@ _ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis (?:[0-9]+(?:\
 _DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
 _UEBERSCHRIFT = re.compile(r"^## ", re.M)
 _TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
+_GESTRICHEN = re.compile(r"[\s:.,;–—(\[*_~-]*gestrichen\b", re.I)    # direkt hinter der Marke, vor dem Text des Punkts
 
 
 def _abw(was: str, ort: str, ersatz: str) -> str:
@@ -147,13 +148,14 @@ def _dod_abschnitt(body: str) -> Optional[str]:
 
 
 def _feature_ids(text: str, tf: str) -> list:
-    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge, ohne gestrichene (Zeile enthält `~~` vor
-    der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4)."""
+    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge, ohne gestrichene. Gestrichen ist die
+    Markierung des Punkts (`references/feature-file.md`, Regel 4): `~~` unmittelbar vor der Marke oder das Wort „gestrichen“
+    unmittelbar dahinter, nicht jedes Vorkommen in der Zeile („Wand gestrichen“ im Text des Punkts streicht nichts)."""
     marke = re.compile(r"\*\*(" + re.escape(tf) + r"-D\d+)\*\*")
     ids = []
     for zeile in text.splitlines():
         for treffer in marke.finditer(zeile):
-            if "~~" in zeile[:treffer.start()] or "gestrichen" in zeile:
+            if zeile[:treffer.start()].rstrip().endswith("~~") or _GESTRICHEN.match(zeile, treffer.end()):
                 continue
             if treffer.group(1) not in ids:
                 ids.append(treffer.group(1))
