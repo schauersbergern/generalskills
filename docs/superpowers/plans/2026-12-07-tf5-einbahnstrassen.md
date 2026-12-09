@@ -103,7 +103,7 @@ Tests: keine – reine Prosa für Urteile. Der Task-Review liest sie am Diff (`[
 
 - [ ] **Schritt 6: Start-Schritt 0 (`:77`) um einen Satz am Ende ergänzen.** Wortlaut:
 
-  „Stammt der Plan des offenen TF von vor der Einführung von Review Focus 7 und nummeriert er einen eigenen Punkt als 7, gelten im Task-Review die Nummern des Plans: Der Task-Review bekommt dann die Punkte 3, 5 und 6 und den TF-eigenen Punkt 7 des Plans, nicht Einbahnstraßen.“
+  „Stammt der Plan des offenen TF von vor der Einführung von Review Focus 7 und nummeriert er einen eigenen Punkt als 7, gelten im Task-Review die Nummern des Plans: Der Task-Review bekommt dann nur die Punkte 3, 5 und 6 wie vor Punkt 7, weder den TF-eigenen Punkt 7 des Plans noch Einbahnstraßen.“
 
 - [ ] **Schritt 7: In Start-Schritt 1 nach „DoD-IDs und Nachweis-Art“ (`:79`) einen Unterpunkt einfügen.** Wortlaut:
 
