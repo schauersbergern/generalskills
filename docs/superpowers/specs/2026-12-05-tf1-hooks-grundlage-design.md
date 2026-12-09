@@ -368,3 +368,11 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
 - **R1-7 Test:** `--untracked-files=all` im `git status` der Übergabe hat einen Test (`status.showUntrackedFiles=no`).
 - **R1-8 Prosa:** Der SDD-Ordner `.superpowers/sdd/` ist durch die eigene `.gitignore` von `sdd-workspace` ausgenommen (kein Ausschluss, den es prüft, keine `.git/info/exclude`); „lokalisiertes git“ war schon durch `LC_ALL=C` gelöst und steht nicht mehr in den Grenzen.
 - § 8 ergänzt (Grenze): Der Hook zerlegt eine `env -S`-Zeichenkette ohne `${VAR}`-Expansion.
+
+## 15. Nachtrag aus PR-Review R2
+
+- **R2-1 `env`-Optionsbündel:** Ein Bündel wird zeichenweise gelesen. `S` gilt nur hinter Optionen ohne Argument (`i`, `v`, `0`); nach `u`, `C`, `P`, `a` ist der Rest des Wortes deren Argument (`-uSHELL`), ohne Rest das nächste Wort (`-iu NAME`). Ebenso `--unset NAME`, `--chdir DIR`, `--argv0 X`.
+- **R2-2 `cd` in Und-Oder-Liste und Gruppe:** Der Wirkungsbereich eines `cd` endet mit der Und-Oder-Liste, die mit `&` endet, und mit der Gruppe `{ …; }`, die Glied einer Pipeline ist oder mit `&` oder `|` endet (`cd D && sleep 0 & git stash`, `{ cd D; } & git stash`). Innerhalb der Gruppe gilt das `cd`. Der Parser stellt dazu den Stand (Verzeichnis, Alternative) am Anfang der Liste bzw. Gruppe wieder her.
+- **R2-3 `symbolic-ref`:** Wörter hinter `--` zählen als Namen (git setzt HEAD auch dann); `--delete` und `--message` gelten als eindeutiger Präfix wie bei `branch`. `bisect` und `sparse-checkout` lesen nur das erste Wort als Unterbefehl und bleiben bei jedem anderen ersten Wort (auch `--`) gesperrt.
+- **R2-4 `gestagt` nur bei gesetzter Index-Spalte:** Die Art `gestagt` zählt nur, wenn die Spalte X des `status`-Eintrags gesetzt ist (Index ≠ HEAD) und der Index-Stand von dem der Vormerkung abweicht. Sonst gilt der Inhaltsvergleich (nach `git commit -am` und Handarbeit auf den alten Stand ist die Datei unverändert).
+- **R2-5:** Eine Vormerkung ohne `index` (alt oder `ls-files` scheiterte) zählt den Index nicht; Test am Hook-Prozess.
