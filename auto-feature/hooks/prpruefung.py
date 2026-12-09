@@ -103,6 +103,8 @@ def binaer_dateien(laeufer: GitLaeufer, repo: str, basis: str) -> list:
 Pruefung = collections.namedtuple("Pruefung", "abweichungen hinweise")
 
 _ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis (?:[0-9]+(?:\.[0-9])?|–)(?![0-9])")
+# Der Anfang, den `agent-stats.py tests-im-diff` im Body sucht (`WERT`): sein erster Treffer zählt, gleich was dahinter steht.
+_ZAEHL_ANFANG = re.compile(r"Test \+([0-9]+)\s*·\s*Code \+([0-9]+)\s*·\s*Verhältnis")
 _DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
 _UEBERSCHRIFT = re.compile(r"^## ", re.M)
 _TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
@@ -249,13 +251,16 @@ def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feat
                 abweichungen.append(_abw(f"BINÄR: {datei} ist eine Binärdatei im Diff", "git diff --numstat",
                                          "die Datei aus dem Diff nehmen oder als Text speichern (der Review sieht sie sonst nicht)"))
             soll = diff_zaehlung(laeufer, repo, basis)
-            treffer = _ZAEHLZEILE.search(body)
-            if treffer is None:
+            anfang = _ZAEHL_ANFANG.search(body)         # der erste Treffer, den auch `tests-im-diff` liest
+            if anfang is None:
                 abweichungen.append(_abw("Tests im Diff fehlt im PR-Body", "Body",
                                          f"die Zeile `{soll}` eintragen"))
-            elif treffer.group(0) != soll:
-                abweichungen.append(_abw(f"Tests im Diff weicht ab: Body `{treffer.group(0)}`, berechnet `{soll}`", "Body",
-                                         f"die Zeile `{soll}` eintragen"))
+            else:
+                gleich = _ZAEHLZEILE.match(body, anfang.start())
+                gefunden = gleich.group(0) if gleich else body[anfang.start():].split("\n", 1)[0][:80]
+                if gefunden != soll:
+                    abweichungen.append(_abw(f"Tests im Diff weicht ab: Body `{gefunden}`, berechnet `{soll}`", "Body",
+                                             f"die Zeile `{soll}` eintragen"))
     except GitFehler as fehler:
         abweichungen.append(_abw(f"git-Prüfung nicht möglich: {fehler}", f"Verzeichnis {repo}",
                                  "das Repo und `origin` prüfen, `git fetch` nachholen"))

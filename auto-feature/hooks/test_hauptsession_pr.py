@@ -223,6 +223,18 @@ class PrPruefung(PrTestBasis):
         self.assertIn("nicht geprüft", meldung["systemMessage"])
         self.assertIn("TF3", meldung["systemMessage"])
 
+    def test_erste_zaehlzeile_wie_agent_stats(self):
+        """`agent-stats.py tests-im-diff` liest den ersten Text `Test +n · Code +m · Verhältnis` im Body, gleich was dahinter
+        steht und wie viel Leerraum um `·` liegt. Läse der Hook eine strengere Zeile und nähme die richtige weiter hinten, ginge
+        ein Body durch, den die Messung falsch zählt (9/9 statt der berechneten Werte)."""
+        for name, vorher in (("Verhältnis ohne Wert", "Vorher: Test +9 · Code +9 · Verhältnis (alt)\n"),
+                             ("Leerraum um den Punkt", "Vorher: Test +9  ·  Code +9  ·  Verhältnis 1.0\n")):
+            with self.subTest(fall=name):
+                zeilen = self.meldungen(self.pr(body(vorher=vorher)))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn("Tests im Diff weicht ab", zeilen[0])
+                self.assertIn(ZAEHLZEILE, zeilen[0])          # die berechnete Zeile als Ersatz
+
     def test_tf_ohne_ids_bei_file_mit_ids_ns_pr(self):
         """Ein Tippfehler im TF des `## DoD`-Abschnitts (`TF9-D1`, `TF33-D1`) fände im Feature-File keine IDs: als Hinweis ginge
         der PR ohne DoD-Prüfung durch, und der Hinweis erreicht nur den User. Hat das File IDs für andere TFs, ist es eine
