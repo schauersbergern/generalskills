@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests für agent-stats.py. Aufruf: python3 auto-feature/scripts/test_agent_stats.py"""
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 SKRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent-stats.py")
 
@@ -1688,6 +1690,30 @@ class Messphasen(Basis):
         self.assertEqual(r.returncode, 0, r.stderr)
         a = next(z for z in r.stdout.splitlines() if z.startswith("| Opus-Effort Spec-Review | Spec-Review-H"))
         self.assertIn("| 1 (20) |", a)
+
+    def test_laufende_messphase_meldet_ziel_und_offene_entscheidung(self):  # R1-2
+        # MESSPHASEN ist eine Konstante und hat heute nur abgeschlossene Einträge, die CLI erreicht den Zweig
+        # ohne „ende“ nicht: Der Test ruft messphasen(rows) mit einem Eintrag ohne „ende“ auf. Fängt: die
+        # Meldung „Abbruchkriterium erreicht … Entscheidung des Users fällig“ fehlt oder kommt zu früh.
+        spec = importlib.util.spec_from_file_location("agent_stats_modul", SKRIPT)
+        modul = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modul)
+        laufend = {"name": "Testphase", "seit": "2026-12-01", "ziel": 2, "art": "review",
+                   "a": ("Spec-Review-H", "opus-high"), "b": ("Spec-Review", "opus-xhigh")}
+        for i in range(2):
+            zeile_add(self.datei, "Spec-Review-H R1", "opus-high", f"TF{2 * i + 2}", "2026-12-02 10:00",
+                      "--bwk", "0/1/0")
+            zeile_add(self.datei, "Spec-Review R1", "opus-xhigh", f"TF{2 * i + 1}", "2026-12-02 10:00",
+                      "--bwk", "0/1/0")
+        zeile_add(self.datei, "Spec-Review R1", "opus-xhigh", "TF9", "2026-12-20 10:00", "--bwk", "0/1/0")
+        rows = modul.lies_zeilen(self.datei)
+        with unittest.mock.patch.object(modul, "MESSPHASEN", [laufend]):
+            erreicht = "\n".join(modul.messphasen(rows))
+            nur_eine = "\n".join(modul.messphasen([r for r in rows if r["tf"] != "TF2"]))
+        self.assertIn("Abbruchkriterium erreicht (2 und 3), Entscheidung des Users fällig", erreicht)
+        self.assertNotIn("abgeschlossen", erreicht)
+        self.assertIn("Testphase: läuft (1 und 3 von je 2, seit 2026-12-01).", nur_eine)
+        self.assertNotIn("Entscheidung des Users fällig", nur_eine)
 
     def test_impl_messphase_verbindet_task_review_und_fixer(self):
         zeile_add(self.datei, "Impl-M T2", "sonnet-high", "TF1", "2026-12-02 10:00", "--fix-runden", "1")
