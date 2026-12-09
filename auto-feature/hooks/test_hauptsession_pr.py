@@ -341,6 +341,13 @@ class PrPruefung(PrTestBasis):
         self.assertEqual(len(zeilen), 1, zeilen)
         self.assertIn("TF3-D3 fehlt als Checkbox", zeilen[0])
 
+    def test_fett_gesetzte_abnahme_id_genuegt(self):
+        """Die Zeilen unter `## DoD` setzen die ID fett (`- [x] **TF3-D1** …`); übernimmt die Hauptsession den Stil in
+        `## Abnahme`, ist `- **TF3-D2** [Abnahme] …` eine Abnahmezeile. Sonst sperrte NS-PR mit „fehlt“, obwohl sie dasteht."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = body(dod=self.DOD_ABNAHME, nachher="\n## Abnahme\n- **TF3-D2** [Abnahme] bestanden: geprüft · Beleg: Screenshot\n")
+        self.assertEqual(self.pr(text), (0, "", ""))
+
     def test_abnahme_id_mitten_im_satz_zaehlt_nicht(self):
         """Der Abschnitt `## Abnahme` reicht bis zum Body-Ende; eine ID mitten im Satz (ein Nebensatz, ein Verweis) ist keine
         Abnahmezeile: ohne Zeilenanfang genügte jede Nennung."""

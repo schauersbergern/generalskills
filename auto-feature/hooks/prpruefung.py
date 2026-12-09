@@ -212,7 +212,7 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
         if re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):
             continue
         if art == "Abnahme":
-            if not re.search(r"^[ \t]*[-*] (?:\[[ xX]\] )?" + re.escape(id_) + r"\b", abnahme, re.M):
+            if not re.search(r"^[ \t]*[-*] (?:\[[ xX]\] )?(?:\*\*)?" + re.escape(id_) + r"\b", abnahme, re.M):
                 abweichungen.append(_abw(f"DoD-Punkt {id_} [Abnahme] fehlt im Abschnitt `## Abnahme` und als Checkbox (TF {tf})",
                                          "Body",
                                          f"`- {id_} [Abnahme] …` unter `## Abnahme` eintragen"))
