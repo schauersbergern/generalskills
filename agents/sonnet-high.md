@@ -1,11 +1,11 @@
 ---
 name: sonnet-high
-description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature, wo `agent-stats.py typ` ihn nennt (Task-Reviews, Re-Reviews, mechanische und in der Messphase gerade Implementierungen). Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature für Implementierungen ohne Sperren, Migrationen und Zustandsautomaten (auch mit DB, Jobs oder Raw SQL), Task-Reviews (außer bei Sperren oder Migrationen) und Re-Reviews von Fix-Diffs. Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: high
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'

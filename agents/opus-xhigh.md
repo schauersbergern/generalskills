@@ -1,11 +1,11 @@
 ---
 name: opus-xhigh
-description: Opus mit Reasoning-Effort xhigh. Für Reviews (Spec, Plan, PR) aus den Skills pr-review-loop und auto-feature, für den Builder-Check aus feature-file sowie als Reviewer und Prüfer in security-audit; Auftrag und Verbote kommen vollständig aus dem Briefing.
+description: Opus mit Reasoning-Effort xhigh. Für PR-Reviews aus dem Skill pr-review-loop, als Ersatz für opus-high in auto-feature, für den Builder-Check aus feature-file sowie als Reviewer und Prüfer in security-audit; Auftrag und Verbote kommen vollständig aus dem Briefing.
 model: opus
 effort: xhigh
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'

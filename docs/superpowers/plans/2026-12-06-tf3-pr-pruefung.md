@@ -23,7 +23,7 @@
 
 ## DoD-Abdeckung
 
-- TF3-D1 [Test] → Task 2, Tests „vollständiger PR frei“ und „jede Abweichung genannt“; Task 3, Tests „Body-Quellen frei“, „unlesbarer Body blockt“, „Draft blockt“.
+- TF3-D1 [Test] → Task 2, Test „jede Abweichung genannt“; Task 3, Tests „Body-Quellen frei“ (trägt den vollständigen PR mit `--body-file` und `-F`), „unlesbarer Body blockt“, „Draft blockt“.
 - TF3-D2 [Test] → Task 1, Test „zaehle gleich awk“.
 - TF3-D3 [Test] → Task 4, Tests „Branch mit -f blockt beim Anlegen“, „ohne Anlage oder ohne -f frei“, „EnterWorktree“.
 - TF3-D4 [Test] → Task 5, Test „typ gleich Prosa-Tabelle“.
@@ -99,7 +99,6 @@ Tests: „zaehle gleich awk“ (CLI `pr-check.py zaehle` unter `/usr/bin/python3
 - Modus `pr` in `_lauf`: Vorfilter vor `aktive_marke` (Zerlegung, Teilbefehl `gh` mit `_gh_kopf == ("pr", "create")`; sonst `return 0`), dann Marke wie heute; Feature-File nur über `marke.verlange_daten(eingabe, "auto-feature", "feature_file")` (nie `None` an `pruefe` aus dem Hook); `Kontext.laeufer = prpruefung.neuer_laeufer()`; `prpruefung` erst hier importieren. Hinweise ohne Block → stdout `{"systemMessage": "<hinweise>"}`, Exit 0. In diesem Task nur die Quelle `--body-file <pfad>`/`-F <pfad>`; Basis aus `--base`/`-B` oder `default_basis`.
 
 Tests: alle als Hook-Prozess `hauptsession.py auto-feature pr` (`starte_haupt`), aktive Marke mit `daten={"feature_file": <fixture>}` (`marke_setzen`), Fixture-Repo mit bare-`origin`, Branch `skills/x`, Body-Datei unter `$TMPDIR` des Tests, Fixture-Feature-File mit `### TF2: …` (`**TF2-D1**`), `### TF3: …` (`**TF3-D1**`, `**TF3-D2**`, eine Zeile `- ~~**TF3-D8**~~`, eine Zeile `- **TF3-D9** gestrichen`) und `### TF3a: …` (`**TF3a-D1**`), ohne Mock.
-„vollständiger PR frei“ (TF3-D1) – ein korrekter Body (Herkunft, `## DoD` mit `- [x] TF3-D1 …` und offenem `- [ ] TF3-D2 …`, Zählzeile, danach Reasoning-Weg mit „Tests im Diff: Verhältnis wie im PR-Body“ und „was gebaut wurde“ mit `TF2-D10`) würde gesperrt; Erwartung `(0, "", "")`.
 „jede Abweichung genannt“ (TF3-D1) – Branch `skills/x-fix`, Binärdatei im Diff, erste Zeile `Herkunft: manuell`, erst ein falscher, danach der richtige Zählwert, `TF3-D2` fehlt: Exit 2, stderr enthält `NS-PR` und je eine Meldung zu Branch, `BINÄR`, Herkunft, „Tests im Diff“ (mit beiden Werten) und `TF3-D2` – Meldung verschweigt Abweichungen, die Hauptsession bessert in mehreren Runden nach. Zweiter subTest: Body ohne jede Zählzeile und `TF3-D2` nur in der Prosa (keine Checkbox) → Meldungen „fehlt“ und `TF3-D2`.
 „ohne ## DoD keine Vorgänger-ID“ – Body ohne `## DoD`, aber mit `TF2-D10` im Text: Exit 2 mit „Abschnitt `## DoD` fehlt“ – Rückfall auf den ganzen Body prüfte das falsche TF.
 „Feature-File ohne IDs: Hinweis“ – Feature-File ohne `TF3`-Marken: Exit 0, stdout `systemMessage` mit „nicht geprüft“ – älterer Lauf wäre ohne Ausweg gesperrt.

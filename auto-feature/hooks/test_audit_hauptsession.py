@@ -9,9 +9,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import unittest
 
 import marke
+import shellzerlegung
 from hooktest_hilfe import HOOKS, MARKE, marke_setzen, starte_haupt, starte_marke
 
 SITZUNG = "11111111-2222-3333-4444-555555555555"
@@ -195,6 +197,15 @@ class SchreibenWerkzeug(AuditBasis):
         self.aktiv(daten={**self.daten, "ausgabe": None})
         self.gesperrt("NS-AUSGABE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.kopie}/app.ts"}))
         self.gesperrt("NS-AUSGABE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}))
+
+    def test_meldung_ns_werkzeug_nennt_kein_werkzeug_das_audit_bash_immer_sperrt(self):
+        """`Monitor` passiert `audit-werkzeug`, `audit-bash` sperrt es aber immer mit NS-SKRIPT: Die Liste der erlaubten Werkzeuge
+        in der NS-WERKZEUG-Meldung führte das Modell zu einem Aufruf, der wieder blockt."""
+        self.aktiv()
+        erg = self.haupt("audit-werkzeug", "mcp__terminal__run_in_terminal", {"command": "ls"})
+        self.gesperrt("NS-WERKZEUG", erg)
+        self.assertNotIn("Monitor", erg[2])
+        self.assertIn("Bash", erg[2])
 
     def test_ns_werkzeug(self):
         """Ein Terminal- oder Session-Werkzeug oder ein fremder Skill führte Befehle oder Agenten außerhalb der Hooks aus;
@@ -436,6 +447,85 @@ class AuditBash(AuditBasis):
             with self.subTest(name):
                 self.skript("NS-SKRIPT", self.bash(befehl), "Zuweisung")
 
+    def test_zuweisung_in_expansion(self):
+        """`$((PATH=0))`, `${PATH::=/tmp}` & Co. setzen `PATH`/`HOME` mitten in einem Argument: Die Shell löst danach `python3` über
+        `./0/python3` im Repo auf (Kundencode auf dem Host). `reine_zuweisungen` kennt nur `NAME=wert`; kein vorgeschriebener Befehl
+        braucht Arithmetik oder `${…=…}`, also sperrt jedes `$((`, `$[` und jedes `${` mit einem `=` dahinter im GANZEN Befehlstext (kein
+        Quote-Automat: ein `'`, das die Shell nicht als Quote liest, blendete sonst den Rest aus)."""
+        s, a, st = self.skill, self.ausgabe, self.stat
+        bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
+        for name, befehl in (("$((PATH=0))", f"{bericht} $((PATH=0))"), ("${PATH::=/tmp}", f"{bericht} ${{PATH::=/tmp}}"),
+                             ("${PATH:=/tmp}", f"{bericht} ${{PATH:=/tmp}}"), ("${PATH=/tmp}", f"{bericht} ${{PATH=/tmp}}"),
+                             ("$((PATH+=1))", f"{bericht} $((PATH+=1))"), ("$((X++))", f"{bericht} $((X++))"),
+                             ("$[PATH=0]", f"{bericht} $[PATH=0]"), ("${a[PATH=0]}", f"{bericht} ${{a[PATH=0]}}"),
+                             ("in Anführungszeichen", f'{bericht} "$((PATH=0))"'),
+                             ("in einfachen Anführungszeichen", f"{bericht} '$((PATH=0))'"),
+                             ("vor dem Skript", f"$((HOME=5)); python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
+                             ("späteres Argument von agent-stats", f"python3 {st} add {a}/s.md --rolle x --typ y --tokens $((HOME=5))"),
+                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $((PATH=0))"),
+                             # Ein `'`, das die Shell nicht als Quote liest, darf den Rest nicht ausblenden: kein Quote-Automat.
+                             ("Apostroph in doppelten Anführungszeichen", f"""{bericht} --repo "a'b $((PATH=0))\""""),
+                             ("Apostroph in doppelten, danach Arithmetik", f"""{bericht} "it's" $((PATH=0))"""),
+                             ("$'…' mit maskiertem Apostroph", f"{bericht} $'a\\'b' $((PATH=0))"),
+                             ("$\"…\" mit Apostroph", f"""{bericht} $"a'b" $((PATH=0))"""),
+                             ("Apostroph im Kommentar der ersten Zeile", f"{bericht} # it's\n{bericht} $((PATH=0))"),
+                             ("Apostroph im Heredoc-Body", f"{bericht} <<'E'\nit's\nE\n{bericht} $((PATH=0))"),
+                             ("verschachteltes } in ${a[…]}", f"{bericht} ${{a[${{b}}PATH=0]}}"),
+                             ("} in Anführungszeichen vor dem =", f"""{bericht} ${{a["}}"PATH=0]}}"""),
+                             ("Zuweisung nach unquotiertem Wert", f"{bericht} ${{a:-x}} ${{PATH:=0}}")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl), "Expansion")
+        with self.subTest("Zeichen ohne Zuweisung bleiben frei"):
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$a (1) [2] {{3}}.json'"))
+
+    def test_zeilenfortsetzung_wird_gesperrt(self):
+        """Die Shell entfernt `\\` + Zeilenumbruch vor der Expansion: `$\\<NL>[PATH=0]` enthält weder `$[` noch `$((` noch `${…=`
+        im Rohtext und setzt trotzdem `PATH`/`HOME` (danach startet `python3` aus dem Repo). Kein vorgeschriebener Befehl braucht
+        eine Zeilenfortsetzung (Skilltext und `test_audit_befehle`), also sperrt `audit-bash` sie ganz, unabhängig von Quotes und
+        ohne weitere Mustererkennung, wie es `einfacher_skriptaufruf` und der Subagent schon tun."""
+        s, a, st = self.skill, self.ausgabe, self.stat
+        bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
+        for name, befehl in (("$\\<NL>((PATH=0))", f"{bericht} $\\\n((PATH=0))"),
+                             ("$\\<NL>((PATH=0)) in Anführungszeichen", f'{bericht} "$\\\n((PATH=0))"'),
+                             ("$\\<NL>[PATH=0]", f"{bericht} $\\\n[PATH=0]"),
+                             ("$\\<NL>{PATH:=0}", f"{bericht} $\\\n{{PATH:=0}}"),
+                             ("${\\<NL>PATH:=0}", f"{bericht} ${{\\\nPATH:=0}}"),
+                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $\\\n[PATH=0]"),
+                             ("agent-stats add", f"python3 {st} add {a}/s.md --rolle x --typ y --tokens $\\\n[HOME=5]"),
+                             ("in einfachen Anführungszeichen", f"{bericht} 'a\\\nb'"),
+                             ("Fortsetzung zwischen Wörtern", f"{bericht} \\\n--x y")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl), "Zeilenfortsetzung")
+        with self.subTest("Backslash ohne Zeilenumbruch und Umbruch ohne Backslash bleiben Sache der übrigen Regeln"):
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/a\\b.json'"))
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json\nls {a}"))
+
+    def test_umlaute_im_repo_pfad_in_einfachen_anfuehrungszeichen(self):
+        """Der Repo-Pfad kommt aus `kontext`, das Modell wählt ihn nicht, und `pentest.py`/`replay.py` verlangen ein absolutes
+        `--repo`: Ein Ordner `Kunden/Müller` sperrte sonst jeden vorgeschriebenen Aufruf mit NS-SKRIPT, und ohne Arbeitskopie gibt
+        es keinen Audit. Nicht-ASCII-Buchstaben (auch zerlegt: `u` + Trema) sind in `'…'` Text; Steuer- und Formatzeichen
+        (Zeilenumbruch, Null-Breite, Bidi, geschütztes Leerzeichen) und Zeichen, die Unicode zu ASCII faltet (Vollbreite), bleiben
+        gesperrt, ebenso Nicht-ASCII außerhalb von `'…'`."""
+        s, k = self.skill, self.kopie
+        for pfad_name, pfad in (("Umlaut", "/Users/x/Kunden/Müller"), ("zerlegter Umlaut", "/Users/x/Kunden/Mu\u0308ller"),
+                                ("Eszett und Akzent", "/Users/x/Café Straße"), ("CJK", "/Users/x/客户/项目")):
+            for skript, unterbefehl in (("poc", "vorbereiten --lauf 0123abcd --repo {p} --sha abc"),
+                                        ("lieferkette", "secrets --lauf 0123abcd --repo {p} --quelle " + k + " --sha abc"),
+                                        ("replay", "starten --lauf 0123abcd --repo {p}"),
+                                        ("pentest", "starten --lauf 0123abcd --repo {p}")):
+                with self.subTest(f"{skript} mit {pfad_name}"):
+                    befehl = f"python3 -I {s}/scripts/{skript}.py " + unterbefehl.format(p=f"'{pfad}'")
+                    self.frei(self.bash(befehl, sitzung="s-dyn"))
+        basis = f"python3 -I {s}/scripts/poc.py vorbereiten --lauf 0123abcd --sha abc --repo "
+        for name, wert in (("außerhalb der Anführungszeichen", "/Users/x/Müller"),
+                           ("in doppelten Anführungszeichen", '"/Users/x/Müller"'),
+                           ("Vollbreite in einfachen", "'/Users/x/\uff41pp'"), ("Null-Breite", "'/Users/x/a\u200bb'"),
+                           ("Bidi-Umschaltung", "'/Users/x/\u202eabc'"), ("geschütztes Leerzeichen", "'/Users/x/a\u00a0b'"),
+                           ("Zeilenumbruch", "'/Users/x/a\nls'"), ("Zeilentrenner", "'/Users/x/a\u2028b'"),
+                           ("Steuerzeichen", "'/Users/x/a\x07b'")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(basis + wert))
+
     def test_abkuerzung_von_dynamisch(self):
         """argparse nimmt `--dyn` als `--dynamisch`: die Sperre darf nicht nur den vollen Schalter erkennen."""
         for kurz in ("--dyn", "--d"):
@@ -530,21 +620,43 @@ class AuditBash(AuditBasis):
                 self.skript(regel, self.bash(befehl))
 
     def test_zu_langer_befehl_wird_gesperrt(self):
-        """Die Zerlegung wächst über `shlex` quadratisch (ein Wort von 1 MB braucht über 30 s); läuft der Hook in sein Zeitbudget
-        (`timeout: 10`, `onFailure: continue`), geht der Befehl ungeprüft durch. Ein gültiger Befehl knapp unter der Grenze bleibt
-        frei, einer darüber sperrt vor jeder Zerlegung."""
+        """Die Zerlegung wächst über `shlex` und `$((` überlinear (ein Wort von 1 MB braucht über 30 s); läuft der Hook in sein
+        Zeitbudget (`timeout: 10`, `onFailure: continue`), geht der Befehl ungeprüft durch. Ein gültiger Befehl knapp unter der
+        Grenze bleibt frei, einer darüber sperrt vor jeder Zerlegung."""
         a = self.ausgabe
-        for name, anzahl, regel in (("knapp unter der Grenze", 60_000 // (len(a) + 1), None),
-                                    ("über der Grenze", 70_000 // (len(a) + 1), "NS-SKRIPT")):
+        for name, anzahl, regel in (("knapp unter der Grenze", 15_000 // (len(a) + 1), None),
+                                    ("über der Grenze", 18_000 // (len(a) + 1), "NS-SKRIPT")):
             with self.subTest(name):
                 befehl = "ls" + f" {a}" * anzahl
                 erg = self.bash(befehl)
                 if regel is None:
-                    self.assertLess(len(befehl), 64 * 1024)
+                    self.assertLess(len(befehl), 16 * 1024)
                     self.frei(erg)
                 else:
-                    self.assertGreater(len(befehl), 64 * 1024)
+                    self.assertGreater(len(befehl), 16 * 1024)
                     self.skript(regel, erg, "länger als")
+
+    def test_pathologische_kette_knapp_unter_der_grenze_bleibt_im_zeitbudget(self):
+        """Das Zeitbudget des Hooks (`timeout: 10`, `onFailure: continue`) lässt einen Befehl ungeprüft durch, der es überschreitet
+        (`npm` liefe ohne NS-HOST). Die Treiber: ungeschlossene `$((` (`arithmetik_ende` scannt je Start bis zum Ende) und `${a:-`.
+        Jede Kette knapp unter der Grenze braucht samt Hook-Prozess unter 5 s, und `npm` davor wird trotzdem gesperrt (die Ketten
+        sind zerlegbar oder sperren mit NS-SKRIPT). Pipe-Ketten deckt `test_pipe_kette_wird_linear_zerlegt` ab: Bei 15,5 KB bliebe
+        auch die quadratische `zu_shell`-Schleife unter 5 s (Mutation geprüft), ein Subtest dafür finge keinen eigenen Fehler."""
+        for name, einheit in (("ungeschlossene Arithmetik", "$((1+"), ("ungeschlossene Expansion", "${a:-")):
+            with self.subTest(name):
+                befehl = "npm --version" + einheit * (15_500 // len(einheit))
+                self.assertLess(len(befehl), 16 * 1024)
+                start = time.monotonic()
+                erg = self.bash(befehl)
+                self.assertLess(time.monotonic() - start, 5, name)
+                self.assertEqual(erg[0], 2, erg)
+
+    def test_pipe_kette_wird_linear_zerlegt(self):
+        """`zu_shell` lief je Befehl die ganze Pipe-Kette erneut ab: 13 000 Glieder brauchten über 15 s (quadratisch)."""
+        start = time.monotonic()
+        befehle = shellzerlegung.zerlege("npm --version" + "|ls a" * 13_000, "/", dict(os.environ))
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(len(befehle), 13_001)
 
 
 class TildePfade(AuditBasis):

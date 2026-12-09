@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import unicodedata
 from urllib.parse import unquote
 
 import marke
@@ -38,10 +39,11 @@ MODELL_APIS = ("api.openai.com", "api.anthropic.com")
 # Zeichenregel von `netzregel.ist_poc_aufruf` für einen einfachen Befehl: außerhalb von `'…'` kein Operator, keine Substitution.
 _UNSICHER = frozenset(";&|<>$`(){}#\\\"!*")
 _BASH_ERSATZ = "Bash nur für die Skripte des Skills, `agent-stats.py add` und `ls`"
-# Obergrenze der Befehlslänge: Die Zerlegung wächst über `shlex` quadratisch (1 MB in einem Wort: über 30 s), und ein Hook, der in
-# sein Zeitbudget läuft (`timeout: 10`, `onFailure: continue`), lässt den Aufruf ungeprüft durch. Kein vorgeschriebener Befehl
-# kommt auch nur in die Nähe (`poc.py anfrage` bekommt Request-Dateien statt langer Argumente).
-MAX_BEFEHL = 64 * 1024
+# Obergrenze der Befehlslänge: Die Zerlegung wächst über `shlex` und ungeschlossene `$((` überlinear (1 MB in einem Wort: über 30 s,
+# 64 KiB `$((1+…`: 10 s), und ein Hook, der in sein Zeitbudget läuft (`timeout: 10`, `onFailure: continue`), lässt den Aufruf
+# ungeprüft durch. Bei 16 KiB braucht der schlimmste gemessene Fall unter 1 s. Kein vorgeschriebener Befehl kommt auch nur in die
+# Nähe (`poc.py anfrage` bekommt Request-Dateien statt langer Argumente).
+MAX_BEFEHL = 16 * 1024
 # Pfadteil `.env…` (außer `.env.example`) am Anfang, nach `/` oder in einer Klammer-Alternative (`{a,.env}`, `[…]`).
 _ENV_MUSTER = re.compile(r"(?:^|[/{,\[(|])\.env(?!\.example(?:$|[/,}\])|]))")
 
@@ -178,7 +180,8 @@ def pruefe_werkzeug(tool_name, tool_input: dict, rolle: str):
     if frei:
         return None
     # Aus den Konstanten statt von Hand: Eine Liste, der `Agent` oder `SubagentHandback` fehlt, hielte die Session von ihrem Auftrag ab.
-    erlaubt = ", ".join(sorted(WERKZEUGE_HAUPT if rolle == "haupt" else WERKZEUGE_SUB))
+    # `Monitor` bleibt aus der Liste: Es passiert diesen Modus, `audit-bash` sperrt es aber immer (NS-SKRIPT).
+    erlaubt = ", ".join(sorted((WERKZEUGE_HAUPT - {"Monitor"}) if rolle == "haupt" else WERKZEUGE_SUB))
     if rolle == "haupt":
         erlaubt += " (Skill nur mit den Workflow-Skills, Agent nur `opus-xhigh`) und die Aufgabenliste der App"
     return "NS-WERKZEUG", f"Werkzeug {tool_name!r} (tool_name). Stattdessen: im Audit nur {erlaubt}."
@@ -245,9 +248,20 @@ def pruefe_netz_bash(befehl: str, skriptaufruf):
                        "127.0.0.1, ::1, 0.0.0.0; keine echte Modell-API.")
 
 
+def _text_zeichen(zeichen: str) -> bool:
+    """Darf `zeichen` (nicht druckbares ASCII) in `'…'` stehen? Buchstaben, Zahlen, Marken (zerlegte Umlaute), Satz- und
+    Sonderzeichen aller Schriften (`Kunden/Müller`): ja. Steuer- und Formatzeichen (Zeilenumbruch, Null-Breite, Bidi-Umschaltung),
+    Leerzeichen anderer Art und Zeichen, die Unicode (NFKC) zu ASCII faltet (Vollbreite `ａ`, `²`): nein, denn ein Werkzeug, das
+    normalisiert, läse dort ASCII-Operatoren oder Hosts, die die Netzregel nicht sieht. In `'…'` gibt es sonst keine Syntax."""
+    if ord(zeichen) <= 0x7F or unicodedata.category(zeichen)[0] not in "LMNPS":
+        return False
+    return not unicodedata.normalize("NFKC", zeichen).isascii()
+
+
 def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
     """Name des Skripts (aus `skripte`), wenn `befehl` ganz ein einfacher Aufruf `python3 -I <skill_ordner>/scripts/<s>.py …`
-    ist, sonst `None`. Einfach heißt: nur druckbares ASCII und außerhalb von `'…'` keines der Zeichen `; & | < > $ ` ( ) { } #
+    ist, sonst `None`. Einfach heißt: nur druckbares ASCII (in `'…'` zusätzlich Nicht-ASCII-Text, siehe `_text_zeichen`) und
+    außerhalb von `'…'` keines der Zeichen `; & | < > $ ` ( ) { } #
     \\ " ! *` (Zeichenregel von `netzregel.ist_poc_aufruf`, also kein `&&`, `|`, `;`, keine Umleitung, `$(…)`, Backtick). Der
     Skriptpfad ist absolut (oder `~/`) und gleicht nach realpath dem Skript unter `<skill_ordner>/scripts/` (kein `_POC_ANFANG`:
     der Ordner heißt nicht zwingend `security-audit`)."""
@@ -255,7 +269,7 @@ def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
         return None
     in_einfach = False
     for zeichen in befehl:
-        if not 0x20 <= ord(zeichen) <= 0x7E:
+        if not 0x20 <= ord(zeichen) <= 0x7E and not (in_einfach and _text_zeichen(zeichen)):
             return None
         if zeichen == "'":
             in_einfach = not in_einfach
@@ -276,6 +290,23 @@ def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
     for skript in skripte:
         if echt == os.path.realpath(os.path.join(skill_ordner, "scripts", skript + ".py")):
             return skript
+    return None
+
+
+def zuweisung_in_expansion(befehl: str):
+    """Die erste Expansion im Befehlstext, die eine Variable setzen kann: `$((…))`, `$[…]` und `${…=…}` (auch `:=`, `::=` und
+    `${a[X=1]}`), sonst `None`. `reine_zuweisungen` sieht nur `NAME=wert`; `$((PATH=0))` im Argument setzt `PATH` bzw. `HOME`
+    ebenso, und die Shell löst danach `python3` über `./0/python3` im Repo auf. Ein vorgeschriebener Befehl braucht nichts davon.
+    Darum gilt eine Zeichenregel auf dem GANZEN Text, ohne Quote-Zustand: `$((` und `$[` überall, `${` mit einem `=` irgendwo
+    dahinter. Ein nachgebauter Quote-Automat (`"…"`, `$'…'`, Kommentare, Heredocs, verschachtelte `}`) hätte jede Abweichung von
+    der Shell als Lücke: ein `'`, das die Shell nicht als Quote liest, blendete den Rest aus (Review R1-1, Runde 2)."""
+    for muster in ("$((", "$["):
+        stelle = befehl.find(muster)
+        if stelle >= 0:
+            return muster
+    stelle = befehl.find("${")
+    if stelle >= 0 and "=" in befehl[stelle:]:
+        return _kurz(befehl[stelle:stelle + 12])
     return None
 
 
@@ -368,7 +399,7 @@ def _python_pruefen(b, befehl: str, daten: dict):
         return _skript("`bericht.py kontext --dynamisch` ohne den Schalter `dynamisch` (Argument des Skills)")
     if skript in EINZEL_SKRIPTE and einfacher_skriptaufruf(befehl, skill, (skript,)) != skript:
         return _skript(f"`{skript}.py` nur als einzelner einfacher Befehl (ohne `&&`, `||`, `|`, `;`, Umleitung, `$(…)`, "
-                       "Backtick, Nicht-ASCII; Pfad absolut)")
+                       "Backtick, Nicht-ASCII außerhalb von '…'; Pfad absolut)")
     return None
 
 
@@ -409,8 +440,17 @@ def pruefe_audit_bash(befehl, cwd, daten: dict, eingabe: dict):
     treffer = pruefe_netz_bash(befehl, einfacher_skriptaufruf(befehl, skill, ("poc",)))
     if treffer:
         return treffer
+    if "\\\n" in befehl:
+        # Die Shell entfernt Backslash + Zeilenumbruch vor der Expansion: `$\<NL>[PATH=0]` enthält kein Muster von
+        # `zuweisung_in_expansion` und setzt trotzdem `PATH`. Kein vorgeschriebener Befehl braucht sie; ganz sperren, wie
+        # `einfacher_skriptaufruf` und der Subagent es schon tun, statt noch ein Muster zu erkennen.
+        return _skript("Zeilenfortsetzung (Backslash vor einem Zeilenumbruch; die Shell entfernt sie vor der Expansion)")
     if befehle is None:
         return _skript("Befehl lässt sich nicht zerlegen")
+    expansion = zuweisung_in_expansion(befehl)
+    if expansion:
+        return _skript(f"Expansion {expansion}, die eine Variable setzen kann (Arithmetik, `${{…=…}}`; `PATH` und `HOME` ändern, was "
+                       "`python3` startet)")
     if zuweisungen:
         return _skript(f"Zuweisung als eigener Teilbefehl ({', '.join(sorted(zuweisungen))}; `HOME` und `PYTHONPATH` "
                        "ändern, was Python lädt)")
