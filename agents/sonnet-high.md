@@ -1,6 +1,6 @@
 ---
 name: sonnet-high
-description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature für Task-Reviews (außer bei Sperren oder Migrationen), Re-Reviews von Fix-Diffs und mechanische Umsetzungs-Tasks, in der Messphase Implementierer auch Implementierungen gerader Tasknummer ohne Sperren, Migrationen und Zustandsautomaten. Nicht-mechanische Implementierungen (im Zweifel, mit DB, Sperren, Jobs, Zustandsautomaten oder Raw SQL) gehen sonst an sonnet-xhigh. Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature für Implementierungen ohne Sperren, Migrationen und Zustandsautomaten (auch mit DB, Jobs oder Raw SQL), Task-Reviews (außer bei Sperren oder Migrationen) und Re-Reviews von Fix-Diffs. Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: high
 hooks:
