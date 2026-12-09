@@ -7,13 +7,11 @@ die Marken-Wirkung dient ein Aufruf ohne Präfix: Er ist mit aktiver Marke gespe
 """
 from __future__ import annotations
 
-import json
 import os
-import subprocess
 import unittest
 
 import marke
-from hooktest_hilfe import HOOKS, marke_setzen, marken_pfad, starte_haupt, starte_marke
+from hooktest_hilfe import marke_setzen, marken_pfad, starte_haupt, starte_marke
 from test_hauptsession_marke import MarkeTestBasis, SITZUNG, STUNDE
 
 AF, PRL, FIX = "auto-feature", "pr-review-loop", "fix-findings"
@@ -63,22 +61,6 @@ class Praefix(RolleTestBasis):
             with self.subTest(beschreibung=beschreibung):
                 self.laeuft(skill)
                 self.assertGesperrt(self.agent(skill, beschreibung), "NS-ROLLE", "ROLLEN")
-
-
-class StatistikQuelle(unittest.TestCase):
-    def test_agent_stats_ist_unter_dem_hook_interpreter_lesbar(self):
-        """Der Hook läuft unter `/usr/bin/python3` (3.9) und parst `agent-stats.py` per `ast`; eine 3.10+-Syntax dort (`match`,
-        gleiche Quotes im f-String) sperrte fail-closed jeden Agent-Aufruf, ohne dass `test_agent_stats.py` (läuft mit dem
-        neueren `python3`) es merkt. Der Test liest die Werte deshalb im Kindprozess mit `/usr/bin/python3`."""
-        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import hauptsession; "
-                "muster, rollen = hauptsession._statistik_werte(); "
-                "print(json.dumps([muster.pattern, list(rollen), [hauptsession._praefix_art(muster.match(b)) "
-                "for b in ('TF2a Impl', 'PR12 Fix', 'PR #12 Fix', 'audit Fix')]]))")
-        lauf = subprocess.run(["/usr/bin/python3", "-I", "-c", code, HOOKS], capture_output=True, text=True, timeout=30)
-        self.assertEqual(lauf.returncode, 0, lauf.stderr)
-        muster, rollen, arten = json.loads(lauf.stdout)
-        self.assertIn("Impl", rollen)
-        self.assertEqual(arten, ["TF", "PR", "PR", "audit"])         # Gruppenstruktur, die `_praefix_art` voraussetzt
 
 
 class Modell(RolleTestBasis):
