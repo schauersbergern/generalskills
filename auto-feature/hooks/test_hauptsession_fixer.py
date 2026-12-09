@@ -167,6 +167,12 @@ class Probe(FixerTestBasis):
         for befehl in ("git checkout docs", "git checkout -b neu docs", "git checkout -q docs"):
             with self.subTest(frei=befehl):
                 self.assertFrei(self.bash(befehl))
+        # Ein Tag oder Commit gleichen Namens löst git ebenfalls zuerst als Ref auf (Detach, nichts verworfen; Review R2-4).
+        self.git("tag", "a.txt")
+        self.schreibe("a.txt", "fix\n")
+        for befehl in ("git checkout a.txt", "git checkout -b neu a.txt", f"git checkout {self.sha()[:12]}"):
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
         # Mit `--` ist es ein Pfad, und neben dem Branch bleibt ein weiterer Pfad ein Pfad.
         for befehl in ("git checkout -- docs", "git checkout docs -- docs/x.md", "git checkout docs docs/x.md"):
             with self.subTest(gesperrt=befehl):

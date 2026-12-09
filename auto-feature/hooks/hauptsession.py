@@ -684,8 +684,8 @@ def _probe_umfang(sub: str, rest: list):
     `stash -u`, `stash -a`).
 
     `checkout <x>` ohne `--` (auch `-b <neu> <start>`) gilt als Pfad-Rücknahme, wenn `<x>` bei `git status -- <x>` eine
-    Änderung zeigt. Ein Argument, das als lokaler Branch existiert, nimmt `_ohne_branches` wieder heraus (git löst es ohne `--`
-    zuerst als Branch auf, auch wenn ein Pfad gleichen Namens geändert ist). Ein nicht bestimmbares Argument ohne `--` gilt als
+    Änderung zeigt. Ein Argument, das als Ref (Branch, Tag, Commit) existiert, nimmt `_ohne_refs` wieder heraus (git löst es ohne
+    `--` zuerst als Ref auf, auch wenn ein Pfad gleichen Namens geändert ist). Ein nicht bestimmbares Argument ohne `--` gilt als
     Branch."""
     optionen = subagent._vor_doppelstrich(rest)
     kurz_mit_wert = KURZ_MIT_WERT.get(sub, "")
@@ -723,13 +723,13 @@ def _probe_umfang(sub: str, rest: list):
     return None
 
 
-def _ohne_branches(git, sub: str, rest: list, probe: tuple):
-    """`probe` von `_probe_umfang` ohne die Argumente von `checkout` (ohne `--`), die ein lokaler Branch sind
-    (`git rev-parse --verify --quiet refs/heads/<x>`); bleibt kein Pfad übrig, None."""
+def _ohne_refs(git, sub: str, rest: list, probe: tuple):
+    """`probe` von `_probe_umfang` ohne die Argumente von `checkout` (ohne `--`), die ein Commit-Ref sind (Branch, Tag, Commit:
+    `git rev-parse --verify --quiet <x>^{commit}`); bleibt kein Pfad übrig, None."""
     pfade, zaehlung = probe
     if sub != "checkout" or "--" in rest or not pfade:
         return probe
-    pfade = [p for p in pfade if git(["rev-parse", "--verify", "--quiet", f"refs/heads/{p}"]).returncode != 0]
+    pfade = [p for p in pfade if git(["rev-parse", "--verify", "--quiet", f"{p}^{{commit}}"]).returncode != 0]
     return (pfade, zaehlung) if pfade else None
 
 
@@ -795,7 +795,7 @@ def _fixer_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
                 return laeufer.git([*git_opts, *args], wo_git, env_extra)
 
             befunde = []
-            umfang = _ohne_branches(git, sub, rest, probe) if probe is not None else None
+            umfang = _ohne_refs(git, sub, rest, probe) if probe is not None else None
             if umfang is not None:
                 zeilen = _aenderungen(git, umfang[0], umfang[1], ort)
                 if zeilen:
