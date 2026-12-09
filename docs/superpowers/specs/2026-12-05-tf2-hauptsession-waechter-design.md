@@ -126,9 +126,9 @@ Befehle wie TF1: `/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/haup
 ### 4.8 `fix-findings` (TF2-D5)
 
 - **`NS-PROBE`** (echte Repos): geblockt, wenn die betroffenen Pfade bzw. das Repo uncommittete Änderungen haben (`git status --porcelain [-- <pfade>]` nicht leer; bei `clean` zählen nur unversionierte Dateien):
-  - `git checkout [<tree-ish>] -- <pfad>…`; `git checkout <pfad>` (Argument ist kein Branch, Tag oder Commit, existiert aber als Pfad); `git restore <pfad>…` (außer nur `--staged`);
+  - `git checkout [<tree-ish>] -- <pfad>…`; `git checkout <pfad>` (Argument ist kein Branch, Tag oder Commit, existiert aber als Pfad); bei mehreren Argumenten ohne `--` ist nur das erste ein möglicher Ref (`git checkout HEAD <pfad>` stellt den Pfad wieder her), `-b`, `-B` und `--orphan` nehmen keine Pfade; `git restore <pfad>…` (außer nur `--staged`);
   - `git checkout -f|--force`, `git reset --hard|--merge|--keep`, `git stash` ohne Unterbefehl, `push`, `save`, `git clean` mit `-f`.
-  - Ersatz: „Probe von Hand zurücknehmen (Edit) oder erst den Fix committen.“
+  - Ersatz: „Probe von Hand zurücknehmen (Edit).“ Ein Commit ist kein Ersatz: Die Probe läge im Fix-Commit, und die git-Rücknahme der Probe bliebe gesperrt, solange sie uncommittet im Pfad liegt (git geht nur bei sauberem Pfad).
 - **`NS-PUSH`** (echte Repos): `git push` mit `-f`, `--force`, `--force-with-lease[=…]`, `--force-if-includes` oder einem Refspec mit führendem `+`.
 - **`NS-BASIS`** (echte Repos): `git commit`, `merge`, `cherry-pick`, `revert`, `am` auf dem Default-Branch. Default-Branch: `git symbolic-ref --short refs/remotes/origin/HEAD` ohne `origin/`; fehlt der Verweis, `main`, falls lokal vorhanden, sonst `master`. Ersatz: „auf den PR-Branch wechseln bzw. den Worktree des Audit-Wegs nutzen.“
 - **`NS-MERGE`:** `gh pr merge` → Rückfrage.
