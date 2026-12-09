@@ -1,8 +1,10 @@
 """Einstieg der Skill-Hooks der Hauptsession (TF2 Spec § 4.3): `hauptsession.py <skill> <modus>`, Hook-JSON auf stdin.
 
 Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` (und `security-audit` ab TF4). Modi: `bash`,
-`agent`, `edit` (Prüfer des Skills), `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0
-ohne Ausgabe trifft keine Entscheidung, Exit 0 + `{"systemMessage": "NS-HOOK: …"}` ist ein Fehler ohne Sperre.
+`agent`, `edit` (Prüfer des Skills), `pr` (`gh pr create`) und `worktree` (`EnterWorktree`), beide nur für `auto-feature`
+(TF3), sowie `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine
+Entscheidung, Exit 0 + `{"systemMessage": "…"}` ist ein Hinweis ohne Sperre: ein Fehler (`NS-HOOK: …`) oder ein Hinweis der
+Regeln, etwa „DoD nicht geprüft“ von `NS-PR`.
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exit 0; ein Start- oder Endbefehl der Lauf-Marke
@@ -14,7 +16,8 @@ auf stdout.
 
 Fehler vor dem Fund einer aktiven Marke lassen den Aufruf durch (Exit 0 mit `NS-HOOK`-Meldung und Log). Mit aktiver Marke
 sperrt `agent` bei jedem eigenen Fehler (ein kaputter Hook ließe sonst die Rollenregel still aus), `bash` nur, wenn der
-Befehl ein Regelwort enthält (`REGELWORT_BASH`), `edit` nie; `once` und `skill` enden immer mit Exit 0, `once` ohne jede
+Befehl ein Regelwort enthält (`REGELWORT_BASH`), `pr` nur nach erkanntem `gh pr create` (der Vorfilter läuft vor dem Markenzugriff;
+TF3 Spec § 4.2), `edit` nie; `once` und `skill` enden immer mit Exit 0, `once` ohne jede
 Ausgabe (nur dann gilt der Hook als erfolgreich und wird entfernt).
 """
 from __future__ import annotations
@@ -32,16 +35,16 @@ import shellzerlegung
 import subagent                     # nur die Zerlegung von git-Aufrufen (`_git_aufruf`, `_wirksam`, `_git_umgebung`)
 from hookbasis import Blockiert, GitLaeufer
 
-# `art` ist `block` (Verstoß, Exit 2) oder `frage` (Rückfrage). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
+# `art` ist `block` (Verstoß, Exit 2), `frage` (Rückfrage) oder `hinweis` (kein Verstoß: `systemMessage`, Exit 0). `regel` ist die volle ID (`NS-ROLLE`), `text` der Rest
 # der Meldung: `<was> (<Ort>). Stattdessen: <Ersatz>.`
 Ergebnis = collections.namedtuple("Ergebnis", "art regel text")
 # Was ein Prüfer außer der Eingabe braucht: Skill, Modus, Sitzung, die aktive Marke und den git-Läufer mit Zeitbudget.
 Kontext = collections.namedtuple("Kontext", "skill modus sitzung marke laeufer")
 
-MODI = ("bash", "agent", "edit", "skill", "once")
+MODI = ("bash", "agent", "edit", "skill", "once", "pr", "worktree")
 # Modi mit Prüfern je Skill (Spec § 4.1); `skill` und `once` hängen nur an der Marke.
 PRUEFMODI = {
-    "auto-feature": ("bash", "agent", "edit"),
+    "auto-feature": ("bash", "agent", "edit", "pr", "worktree"),
     "pr-review-loop": ("bash", "agent", "edit"),
     "fix-findings": ("bash", "agent"),
     "feature-file": ("bash",),
@@ -597,13 +600,17 @@ def _text(was: str, ort, ersatz: str, nur_falls_cd_scheitert: bool) -> str:
     return f"{was} ({subagent._ort(ort)}). Stattdessen: {ersatz}."
 
 
-def _gh_kopf(args: list) -> tuple:
+def _gh_kopf(args: list, args_roh: list = None) -> tuple:
     """Die ersten beiden Wörter von `gh` (Gruppe, Unterbefehl), ohne `-R`/`--repo` samt Wert (`gh pr -R o/r merge`);
-    None steht für ein nicht bestimmbares Wort."""
+    None steht für ein nicht bestimmbares Wort. Mit `args_roh` zählt ein unbestimmtes Wort, das roh mit `-` beginnt
+    (`--repo="$R"`, `-R"$R"`), als Option mit angehängtem Wert und nicht als Unterbefehl."""
     worte, i = [], 0
     while i < len(args) and len(worte) < 2:
         arg = args[i]
+        roh = args_roh[i] if args_roh is not None and i < len(args_roh) else None
         i += 1
+        if arg is None and roh is not None and roh.startswith("-"):
+            continue
         if arg is None or not arg.startswith("-"):
             worte.append(arg)
         elif arg in ("-R", "--repo"):
@@ -830,7 +837,7 @@ def pruefe_fixer_bash(eingabe: dict, kontext: Kontext) -> list:
         if b.name == "git":
             ergebnisse += _fixer_git(b, eingabe, kontext.laeufer)
         elif b.name == "gh":
-            kopf = _gh_kopf(b.args)
+            kopf = _gh_kopf(b.args, b.args_roh)
             if kopf[:1] == ("pr",) and kopf[1:] in (("merge",), (None,)):
                 ergebnisse.append(Ergebnis("frage", "NS-MERGE",
                                            f"gh {' '.join('…' if a is None else a for a in kopf)} mergt den PR (command). "
@@ -851,7 +858,7 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
         raise hookbasis.EingabeFehler("command ist kein String")
     ergebnisse = []
     for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
-        if b.name == "gh" and _gh_kopf(b.args) == ("pr", "create"):
+        if b.name == "gh" and _gh_kopf(b.args, b.args_roh) == ("pr", "create"):
             ergebnisse.append(Ergebnis("frage", "NS-ANSAGE", f"gh pr create öffnet einen PR ohne Ansage (command). "
                                                               f"Stattdessen: {ERSATZ_ANSAGE}."))
         elif b.name == "git":
@@ -870,12 +877,433 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
     return ergebnisse
 
 
+# ---- NS-BRANCH: Branch-Namen ohne „-f“ (TF3-D3, Spec § 4.7) --------------------------------------------------------------
+
+ERSATZ_BRANCH = "einen Branch-Namen ohne „-f“ wählen"
+ERSATZ_BRANCH_NAME = "den Branch-Namen wörtlich angeben, ohne Variable, `$(…)` oder Klammerliste `{a,b}`, und ohne „-f“"
+ERSATZ_WORKTREE_PFAD = ("den Pfad wörtlich angeben, ohne Variable, `$(…)` oder Klammerliste `{a,b}` (der Branch heißt wie der "
+                        "letzte Pfadteil, ohne „-f“), oder den Branch mit `-b <name>` benennen")
+ERSATZ_WORKTREE_NAME = ("`name` angeben, ohne „-f“; der Branch heißt `worktree-<name>`, damit ist jeder Name gesperrt, der mit „f“ "
+                        "beginnt")
+BRANCH_ANLEGEN_KURZ = {"checkout": "bB", "switch": "cC", "worktree": "bB"}   # Kurzoptionen, deren Wert ein neuer Branch ist
+BRANCH_ANLEGEN_LANG = {"checkout": ("--orphan",), "switch": ("--create", "--force-create", "--orphan"), "worktree": ()}
+# Optionen mit Wert, die Positionsangaben verfälschen (`--conflict merge`); Lang-Optionen mit optionalem Wert (`--track`) nehmen
+# nur den angehängten.
+BRANCH_LANG_MIT_WERT = {"checkout": ("--conflict", "--pathspec-from-file", "--unified"), "switch": ("--conflict",),
+                        "worktree": ("--reason",)}
+# Lösch-, Lese- und Upstream-Optionen von `git branch`; nicht `-v`/`--verbose`: `git branch -v a-f` legt `a-f` an (gemessen).
+BRANCH_KEIN_ANLEGEN_KURZ = frozenset("dDlaru")
+BRANCH_KEIN_ANLEGEN_LANG = frozenset({"--delete", "--list", "--all", "--remotes", "--contains", "--no-contains",
+                                      "--merged", "--no-merged", "--points-at", "--show-current", "--set-upstream-to",
+                                      "--unset-upstream", "--edit-description"})
+BRANCH_VERSCHIEBEN = (frozenset("mMcC"), frozenset({"--move", "--copy"}))
+# Alle Langoptionen je Unterbefehl (`git <sub> --git-completion-helper`, git 2.54, dazu `--force` und die von `worktree add`):
+# git nimmt jeden eindeutigen Anfang (`--orph`); `_lang_voll` löst ihn damit auf.
+BRANCH_LANG_BEKANNT = {
+    "branch": ("--verbose", "--quiet", "--track", "--set-upstream-to", "--unset-upstream", "--color", "--remotes", "--contains",
+               "--no-contains", "--abbrev", "--all", "--delete", "--move", "--omit-empty", "--copy", "--list", "--show-current",
+               "--create-reflog", "--edit-description", "--merged", "--no-merged", "--column", "--sort", "--points-at",
+               "--ignore-case", "--recurse-submodules", "--format", "--force"),
+    "checkout": ("--guess", "--overlay", "--auto-advance", "--quiet", "--recurse-submodules", "--progress", "--merge", "--conflict",
+                 "--detach", "--track", "--orphan", "--ignore-other-worktrees", "--ours", "--theirs", "--patch", "--unified",
+                 "--inter-hunk-context", "--ignore-skip-worktree-bits", "--pathspec-from-file", "--pathspec-file-nul", "--force"),
+    "switch": ("--create", "--force-create", "--guess", "--discard-changes", "--quiet", "--recurse-submodules", "--progress",
+               "--merge", "--conflict", "--detach", "--track", "--orphan", "--ignore-other-worktrees", "--force"),
+    "worktree": ("--force", "--detach", "--checkout", "--lock", "--reason", "--orphan", "--quiet", "--guess-remote", "--track",
+                 "--relative-paths"),
+}
+
+
+def _lang_voll(name: str, bekannt: tuple) -> str:
+    """Die volle Langoption zu einem eindeutigen Anfang (`--orph` → `--orphan`). Die volle Form gilt vor jedem Anfang; ein
+    mehrdeutiger Anfang bricht in git ab (nichts entsteht) und bleibt unverändert."""
+    if name in bekannt or len(name) <= 2:
+        return name
+    treffer = [option for option in bekannt if option.startswith(name)]
+    return treffer[0] if len(treffer) == 1 else name
+
+
+def _optionen(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = (), lang_bekannt: tuple = ()) -> tuple:
+    """`(optionen, positionale)` der Argumente eines git-Unterbefehls. `optionen` sind `(name, wert)`: `name` ist der Buchstabe
+    einer Kurzoption (auch gebündelt, `-qb x`, `-bx`) oder die Langoption mit `--`; `wert` kommt aus `--name=wert`, dem Rest
+    des Bündels hinter einer Kurzoption mit Wert oder dem nächsten Argument (nur bei `kurz_mit_wert`/`lang_mit_wert`), sonst
+    None. Ein Anfang einer Langoption aus `lang_bekannt` steht mit der vollen Form (`_lang_voll`). Nach `--` sind alle
+    Argumente Positionsangaben."""
+    optionen, positionale, nur_pfade, i = [], [], False, 0
+    while i < len(rest):
+        arg = rest[i]
+        i += 1
+        if nur_pfade:
+            positionale.append(arg)
+        elif arg == "--":
+            nur_pfade = True
+        elif arg.startswith("--"):
+            name, gleich, wert = arg.partition("=")
+            name = _lang_voll(name, lang_bekannt)
+            if not gleich:
+                wert = None
+                if name in lang_mit_wert and i < len(rest):
+                    wert, i = rest[i], i + 1
+            optionen.append((name, wert))
+        elif arg.startswith("-") and len(arg) > 1:
+            for j, zeichen in enumerate(arg[1:]):
+                if zeichen not in kurz_mit_wert:
+                    optionen.append((zeichen, None))
+                    continue
+                wert = arg[j + 2:]
+                if not wert and i < len(rest):
+                    wert, i = rest[i], i + 1
+                optionen.append((zeichen, wert or None))
+                break
+        else:
+            positionale.append(arg)
+    return optionen, positionale
+
+
+def _dwim_name(ref: str) -> str:
+    """Der Name, den `git checkout --track <ref>` anlegt: wie git ohne `refs/` und `remotes/`, hinter dem ersten `/`
+    (`origin/x` und `refs/remotes/origin/x` → `x`; ein Remote mit `/` im Namen bleibt zum Teil im Branch-Namen, wie in git)."""
+    for vorsilbe in ("refs/", "remotes/"):
+        if ref.startswith(vorsilbe):
+            ref = ref[len(vorsilbe):]
+    return ref.split("/", 1)[-1]
+
+
+def _branch_anlegen(sub: str, rest: list) -> tuple:
+    """`(namen, nur_ohne_ref)`: die Namen der Branches, die der Aufruf anlegt oder umbenennt (Spec § 4.7); `nur_ohne_ref` heißt:
+    der Name entsteht nur, wenn `refs/heads/<name>` noch fehlt (`worktree add <pfad>` und `checkout --track <remote>/<x>`, sonst
+    checkt git den vorhandenen Branch aus bzw. bricht ab). Ein nicht bestimmbarer Name enthält `\0`."""
+    if sub == "branch":
+        optionen, positionale = _optionen(rest, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"),
+                                          BRANCH_LANG_BEKANNT["branch"])
+        namen = {n for n, _ in optionen}
+        if namen & BRANCH_KEIN_ANLEGEN_KURZ or namen & BRANCH_KEIN_ANLEGEN_LANG:
+            return [], False
+        verschieben = bool(namen & BRANCH_VERSCHIEBEN[0] or namen & BRANCH_VERSCHIEBEN[1])
+        return (positionale[-1:] if verschieben else positionale[:1]), False
+    if sub == "worktree":
+        if rest[:1] != ["add"]:
+            return [], False
+        rest = rest[1:]
+    elif sub not in BRANCH_ANLEGEN_KURZ:
+        return [], False
+    optionen, positionale = _optionen(rest, BRANCH_ANLEGEN_KURZ[sub], BRANCH_ANLEGEN_LANG[sub] + BRANCH_LANG_MIT_WERT[sub],
+                                      BRANCH_LANG_BEKANNT[sub])
+    namen = [w for n, w in optionen if w is not None and (n in BRANCH_ANLEGEN_KURZ[sub] or n in BRANCH_ANLEGEN_LANG[sub])]
+    gesetzt = {n for n, _ in optionen}
+    if sub == "worktree" and not namen and not gesetzt & {"d", "--detach"} and len(positionale) == 1:
+        return [positionale[0].rstrip("/").rsplit("/", 1)[-1]], True
+    if sub == "checkout" and not namen and gesetzt & {"t", "--track"} and positionale:
+        return [_dwim_name(positionale[0])], True                         # DWIM: `<remote>/<x>` legt `<x>` an, falls es fehlt
+    return namen, False
+
+
+def _name_unbestimmt(name: str) -> bool:
+    """Steht der Name nicht wörtlich im Befehl: Variable oder Substitution (`\0`) oder Klammerliste (`feat{-,x}f` wird zu
+    `feat-f`; die Shell expandiert sie vor git)?"""
+    return subagent.UNBESTIMMT_WORT in name or _brace(name)
+
+
+def pruefe_branch_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-BRANCH` für Bash (Spec § 4.7): ein Aufruf, der einen Branch anlegt, kopiert oder umbenennt, dessen Name „-f“ enthält
+    oder nicht bestimmbar ist; frei im Wegwerf-Repo. Aufrufe ohne solchen Namen starten kein git. Ein nicht zerlegbarer Befehl
+    wirft."""
+    befehl = eingabe.get("tool_input", {}).get("command")
+    if not isinstance(befehl, str):
+        raise hookbasis.EingabeFehler("command ist kein String")
+    ergebnisse = []
+    for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
+        if b.name != "git":
+            continue
+        c_pfade, git_dir, work_tree, sub, rest = subagent._git_aufruf(b.args)
+        if sub is None:
+            continue
+        namen, nur_ohne_ref = _branch_anlegen(sub, rest)
+        namen = [n for n in namen if "-f" in n or _name_unbestimmt(n)]
+        if not namen:
+            continue
+        name = namen[0]
+        for ort, spaeter in _git_orte(b, c_pfade):
+            art, umgebung = _git_art(b, ort, git_dir, work_tree, eingabe, kontext.laeufer)
+            if art in ("wegwerf", "kein"):
+                continue
+            if art == "echt" and nur_ohne_ref and not _name_unbestimmt(name):
+                git_opts, env_extra = umgebung
+                ref = kontext.laeufer.git([*git_opts, "show-ref", "--verify", "--quiet", f"refs/heads/{name}"],
+                                          hookbasis.existierender_vorfahre(ort), env_extra)
+                if ref.returncode == 0:                 # der Branch gibt es schon: git checkt ihn aus
+                    continue
+            if "-f" in name:
+                was = (f"git {sub} legt den Branch {name.replace(subagent.UNBESTIMMT_WORT, '…')!r} an; „-f“ im Namen lässt "
+                       f"einen lokalen Wrapper spätere Pushes für Force halten")
+                ersatz = ERSATZ_BRANCH
+            elif sub == "worktree" and nur_ohne_ref:
+                was = "git worktree add legt einen Branch an, dessen Name sich aus dem nicht bestimmbaren Pfad ergibt"
+                ersatz = ERSATZ_WORKTREE_PFAD
+            else:
+                was, ersatz = f"git {sub} legt einen Branch mit nicht bestimmbarem Namen an", ERSATZ_BRANCH_NAME
+            ergebnisse.append(Ergebnis("block", "NS-BRANCH", _text(was, ort, ersatz, spaeter)))
+    return ergebnisse
+
+
+def pruefe_branch_worktree(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-BRANCH` für `EnterWorktree` (Spec § 4.7): der Branch heißt `worktree-<name>`; ohne `name` und `path` wählt das
+    Werkzeug einen Zufallsnamen aus Wörtern. Mit `path` (vorhandener Worktree) entsteht kein Branch."""
+    werkzeug = eingabe.get("tool_input", {})
+    if not isinstance(werkzeug, dict):
+        raise hookbasis.EingabeFehler("tool_input ist kein Objekt")
+    name, pfad = werkzeug.get("name"), werkzeug.get("path")
+    if isinstance(name, str) and name:
+        if "-f" not in f"worktree-{name}":
+            return []
+        return [Ergebnis("block", "NS-BRANCH",
+                         f"EnterWorktree legt den Branch `worktree-{name}` an; „-f“ im Namen lässt einen lokalen Wrapper "
+                         f"spätere Pushes für Force halten (tool_input.name). Stattdessen: {ERSATZ_WORKTREE_NAME}.")]
+    if isinstance(pfad, str) and pfad:
+        return []
+    return [Ergebnis("block", "NS-BRANCH",
+                     "EnterWorktree ohne `name` wählt einen Zufallsnamen, der „-f“ enthalten kann (tool_input). "
+                     f"Stattdessen: {ERSATZ_WORKTREE_NAME}.")]
+
+
+def pruefe_auto_bash(eingabe: dict, kontext: Kontext) -> list:
+    """`auto-feature`, Bash: `NS-CODE` und `NS-BRANCH`."""
+    return pruefe_code_bash(eingabe, kontext) + pruefe_branch_bash(eingabe, kontext)
+
+
+# ---- NS-PR: `gh pr create` im auto-feature-Lauf (Spec § 4.2 bis § 4.4) ------------------------------------------------
+
+ERSATZ_BODY = ("den Body in eine Datei schreiben und `--body-file <pfad>` in einem eigenen Aufruf nutzen; Pfad und Optionen "
+                "wörtlich angeben, ohne Variable oder `$(…)`")
+ERSATZ_EIGENER_AUFRUF = ("`gh pr create` in einem eigenen Aufruf absetzen, davor höchstens `cd`; `git commit`, `git push` und "
+                         "alles andere in einem eigenen Aufruf davor (der Hook rechnet sonst mit dem Stand vor diesem Aufruf)")
+ERSATZ_VERZ = "das `cd` mit festem, wörtlich angegebenem Pfad (ohne Variable), danach `gh pr create --body-file <pfad>`"
+ERSATZ_VERZ_FEHLT = "das `cd` auf das vorhandene Verzeichnis (den Worktree des PR-Branchs) richten"
+MAX_BODY_BYTES = 1_000_000
+# Optionen von `gh pr create` (pflag): Kurz- auf Langform; mit Wert (auch `-R`), ohne Wert; ohne Wert und unlesbar, weil der
+# PR dann nicht (nur) aus dem geprüften Body entsteht.
+_PR_KURZ = {"a": "assignee", "B": "base", "b": "body", "F": "body-file", "d": "draft", "e": "editor", "f": "fill",
+            "H": "head", "l": "label", "m": "milestone", "p": "project", "r": "reviewer", "R": "repo", "T": "template",
+            "t": "title", "w": "web"}
+_PR_WERT = frozenset({"assignee", "base", "body", "body-file", "head", "label", "milestone", "project", "recover",
+                      "reviewer", "repo", "template", "title"})
+_PR_UNLESBAR = frozenset({"editor", "fill", "fill-first", "fill-verbose", "web"})
+_PR_WAHR = frozenset({"1", "t", "T", "true", "TRUE", "True"})
+
+
+def _ist_pr_kopf(args: list, args_roh: list = None) -> bool:
+    """`gh pr create`, `gh pr new` oder `gh pr <unbestimmt>` (das Wort kann `create` sein)."""
+    kopf = _gh_kopf(args, args_roh)
+    return kopf[:1] == ("pr",) and kopf[1:] in (("create",), ("new",), (None,))
+
+
+def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
+    """`(Zerlegung, Teilbefehle nach `_ist_pr_kopf`)` eines Aufrufs."""
+    zerlegung = shellzerlegung.zerlege_mit_text(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
+    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args, b.args_roh)]
+
+
+_MARKE_LESBAR = re.compile(shellzerlegung.MARKE_AUF + r"\d*" + shellzerlegung.MARKE_ZU)
+
+
+def _brace(text: str) -> bool:
+    """Brace-Expansion (`{a,b}`, `{1..3}`, verschachtelt): zwischen dem ersten `{` und dem letzten `}` steht `,` oder `..`."""
+    auf, zu = text.find("{"), text.rfind("}")
+    return 0 <= auf < zu and ("," in text[auf + 1:zu] or ".." in text[auf + 1:zu])
+
+
+def _expandiert(text: str) -> bool:
+    """Steht in `text` eine Expansion (`$`, Backtick, Substitution, Brace-Expansion `{a,b}`/`{1..3}`)? Dann kennt der Hook das
+    Wort nicht sicher. Ob die Klammern in Anführungszeichen stehen (dann wörtlich), weiß er nicht: `args_roh` hat sie schon
+    entfernt, ein Optionswort `"--{a,b}"` zählt wie `$` in Hochkommas als unklar."""
+    return any(z in text for z in ("$", "`", shellzerlegung.MARKE_AUF)) or _brace(text)
+
+
+def _lesbar(wort: str) -> str:
+    """Das Rohwort für eine Meldung: die Marke einer Substitution (private Zeichen, Index) als `$(…)`."""
+    return _MARKE_LESBAR.sub("$(…)", wort)
+
+
+def _pr_optionswoerter(args: list, args_roh: list) -> tuple:
+    """`(Optionen, unklare Wörter)`. Die Optionen hinter `gh` stehen als `(Name, roh, wert)` nach pflag: `--name wert`,
+    `--name=wert`, `-xwert`, `-x wert`, `-x=wert`, Kurzbündel (`-dB main`); ein Wert-Wort gehört der Option, auch wenn es mit
+    `-` beginnt (`--title -d`). Optionen ohne Wert haben `"true"` oder den Wert hinter `=`. `roh` ist der Wert vor, `wert` nach
+    der Expansion (None = nicht bestimmbar). Unklar ist jedes Wort, dessen Optionsteil (ohne Wert) oder dessen Positionswort eine
+    Expansion enthält: `$FLAG` kann `--draft` sein, der Hook liest es nicht als Option."""
+    aus, unklar, i = [], [], 0
+    while i < len(args_roh):
+        roh, wort = args_roh[i], args[i]
+        i += 1
+        teil = roh                                                              # das Wort ohne den Wert seiner Option
+        if roh.startswith("--"):
+            name = roh[2:].split("=", 1)[0]
+            ab = len(name) + 3 if "=" in roh else None                          # Index des Werts im Wort
+            schritte = [(name, ab)]
+            teil = roh if ab is None else roh[:ab]
+        elif roh.startswith("-") and roh != "-":
+            schritte, j = [], 1
+            while j < len(roh) and roh[j] in _PR_KURZ:
+                name, rest = _PR_KURZ[roh[j]], roh[j + 1:]
+                gleich = rest[:1] == "=" and len(rest) > 1
+                if name in _PR_WERT or gleich:                                  # der Rest des Worts ist der Wert
+                    schritte.append((name, j + 1 + gleich if rest else None))
+                    teil = roh[:j + 1 + gleich] if rest else roh
+                    break
+                schritte.append((name, None))
+                j += 1
+        else:
+            schritte = []
+        if _expandiert(teil):
+            unklar.append(_lesbar(roh))
+        for name, ab in schritte:
+            if ab is not None:
+                aus.append((name, roh[ab:], None if wort is None else wort[ab:]))
+            elif name in _PR_WERT:                                              # das nächste Wort ist der Wert
+                aus.append((name, *((args_roh[i], args[i]) if i < len(args_roh) else (None, None))))
+                i += 1
+            else:
+                aus.append((name, "true", "true"))
+    return aus, unklar
+
+
+def _pr_optionen(args: list, args_roh: list, cat_heredoc) -> dict:
+    """Was die Prüfung von den Optionen von `gh pr create` braucht: `quellen` (je `--body`/`-b` und `--body-file`/`-F` ein Paar
+    `(Option, Wert)`; Wert None = unlesbar), `base` (letzter Wert, None = nicht bestimmbar, Eintrag fehlt = nicht gesetzt),
+    `head` (Liste), `repo` (`-R` gesetzt), `draft` und `unlesbar` (Gründe: `Option --fill`, `Option --web`, nicht bestimmbare Optionswörter …)."""
+    woerter, unklar = _pr_optionswoerter(args, args_roh)
+    o: dict = {"quellen": [], "head": [], "repo": False, "draft": False,
+               "unlesbar": [f"Option {wort} nicht bestimmbar" for wort in unklar]}
+    for name, roh, wert in woerter:
+        if name == "body":
+            o["quellen"].append(("--body", wert if wert is not None else cat_heredoc(roh)))
+        elif name == "body-file":
+            o["quellen"].append(("--body-file", wert))
+        elif name == "base":
+            o["base"] = wert
+        elif name == "head":
+            o["head"].append(wert)
+        elif name == "repo":
+            o["repo"] = True
+        elif name in ("template", "recover"):
+            o["unlesbar"].append(f"Option --{name}")
+        elif name == "draft" or name in _PR_UNLESBAR:
+            if wert is None:
+                o["unlesbar"].append(f"Option --{name} mit nicht bestimmbarem Wert")
+            elif name == "draft":
+                o["draft"] = wert in _PR_WAHR
+            elif wert in _PR_WAHR:
+                o["unlesbar"].append(f"Option --{name}")
+    return o
+
+
+def _pr_body(b, optionen: dict) -> tuple:
+    """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). Dass `gh pr create` allein im Aufruf
+    steht (sonst könnte ein früherer Teilbefehl die Datei erst schreiben), prüft `_weitere_teilbefehle` vorher."""
+    quellen = optionen["quellen"]
+    if _gh_kopf(b.args, b.args_roh)[1:] == (None,):
+        return None, "Unterbefehl von gh pr nicht bestimmbar"
+    if optionen["unlesbar"]:
+        return None, ", ".join(optionen["unlesbar"])
+    if len(quellen) != 1:
+        return None, "kein Body" if not quellen else "mehr als eine Body-Quelle"
+    option, wert = quellen[0]
+    if option == "--body":
+        return (wert, None) if wert is not None else (None, "Body mit nicht bestimmbarer Expansion ($, Backtick, `cat`)")
+    if wert is None:
+        return None, "Pfad von --body-file nicht bestimmbar"
+    if wert == "-":
+        return None, "--body-file - liest stdin"
+    pfad = os.path.normpath(os.path.join(b.verz, wert))
+    echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
+    if any(ziel is None for _, ziel, _ in b.umleitungen):
+        return None, "Umleitungsziel nicht bestimmbar (`gh … > $VAR`)"
+    if any(os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
+        return None, f"{pfad} ist Ausgabe-Ziel desselben Aufrufs (`gh … > datei`)"
+    try:
+        if not os.path.exists(pfad):
+            return None, f"{pfad} (Datei fehlt)"
+        if not os.path.isfile(pfad):                                            # FIFO oder `/dev/zero`: Größe 0, nie zu Ende
+            return None, f"{pfad} (keine reguläre Datei)"
+        with open(pfad, "rb") as datei:
+            roh = datei.read(MAX_BODY_BYTES + 1)
+        if len(roh) > MAX_BODY_BYTES:
+            return None, f"{pfad} (größer als 1 MB)"
+        return roh.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), None
+    except (OSError, UnicodeDecodeError) as fehler:
+        return None, f"{pfad} ({type(fehler).__name__})"
+
+
+def _weitere_teilbefehle(zerlegung, pr_befehle: list) -> list:
+    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` samt `|| exit [n]` und dem `cat` eines
+    Heredoc-Bodys (`--body "$(cat <<'EOF' …)"`, auch `--body="$(…)"` und `-b"$(…)"`: es gehört zum Body und schreibt nichts)."""
+    heredocs = sum(1 for b in pr_befehle for _, roh, _ in _pr_optionswoerter(b.args, b.args_roh)[0]
+                   if zerlegung.cat_heredoc(roh) is not None)
+    weitere = []
+    for x in zerlegung.befehle:
+        if any(x is b for b in pr_befehle) or x.name == "cd" or x.cd_fehlerzweig:
+            continue
+        if x.name == "cat" and not x.args and not x.kette_mehrere and heredocs:
+            heredocs -= 1
+            continue
+        weitere.append(x)
+    return weitere
+
+
+def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
+    """`NS-PR` für `gh pr create` und `gh pr new`: liest den Body aus `--body`, `-b`, dem Heredoc `$(cat <<…)`, `--body-file` oder
+    `-F` und prüft ihn mit `prpruefung.pruefe`; ein unlesbarer Body (Spec § 4.3) blockt. Das Feature-File kommt nur aus den
+    Startdaten der Marke (ohne sie `NS-MARKE`). Hinweise (kein Block) sind `Ergebnis`se der Art `hinweis`."""
+    import prpruefung                                   # erst hier: ein Importfehler trifft nur den Modus `pr`
+    befehl = eingabe.get("tool_input", {}).get("command")
+    feature_pfad = marke.verlange_daten(eingabe, "auto-feature", "feature_file")
+    zerlegung, pr_befehle = _pr_create_befehle(befehl, eingabe)
+    weitere = _weitere_teilbefehle(zerlegung, pr_befehle)
+    ergebnisse = []
+    for b in pr_befehle:
+        if b.verz is None:
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Verzeichnis nicht bestimmbar für gh pr create (cd). "
+                                                         f"Stattdessen: {ERSATZ_VERZ}."))
+            continue
+        if not os.path.isdir(b.verz):               # git scheiterte sonst am Start mit `NS-HOOK` („git nicht startbar“): ein Fehler des Befehls
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Verzeichnis {b.verz} für gh pr create existiert nicht (cd). "
+                                                         f"Stattdessen: {ERSATZ_VERZ_FEHLT}."))
+            continue
+        optionen = _pr_optionen(b.args, b.args_roh, zerlegung.cat_heredoc)
+        text, grund = _pr_body(b, optionen)
+        if text is None:
+            ergebnisse.append(Ergebnis("block", "NS-PR", f"Body nicht lesbar: {grund} (command). Stattdessen: {ERSATZ_BODY}."))
+            continue
+        if weitere:
+            # Der Hook rechnet mit dem Stand vor dem Aufruf; ein Teilbefehl davor (`git commit`, `git checkout`, ein Schreiben der
+            # Body-Datei) ändert ihn. Der erste macht die Ursache sichtbar (oft `$(…)` oder Backtick in einem Argument).
+            erster = weitere[0].name
+            if erster:
+                welcher = f"`{erster}`"
+            elif weitere[0].umleitungen:                # Befehl ohne Namen aus einer Umleitung hinter einer Gruppe
+                welcher = "Umleitung hinter einer Gruppe (`{ … } > datei`, `( … ) > datei`)"
+            else:
+                welcher = "Substitution `$(…)`/Backtick in einem Argument"
+            ergebnisse.append(Ergebnis(
+                "block", "NS-PR", f"gh pr create steht nicht in einem eigenen Aufruf: weitere Teilbefehle, erster: {welcher} "
+                                  f"(command). Stattdessen: {ERSATZ_EIGENER_AUFRUF}."))
+            break                                       # einmal je Aufruf, auch bei mehreren `gh pr create`
+        basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
+        head = (optionen["head"][-1] or "?") if optionen["head"] else None      # "?" ist kein Branch-Name: nicht bestimmbar
+        ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"],
+                                     head=head, fremdes_repo=optionen["repo"], basis_angegeben="base" in optionen)
+        ergebnisse += [Ergebnis("block", "NS-PR", a) for a in ergebnis.abweichungen]
+        ergebnisse += [Ergebnis("hinweis", "NS-PR", h) for h in ergebnis.hinweise]
+    return ergebnisse
+
+
 # (skill, modus) -> Prüfer(eingabe, kontext) -> Liste von `Ergebnis`; jeder Eintrag hat einen Prüfer.
 PRUEFER = {(skill, modus): _kein_pruefer for skill, modi in PRUEFMODI.items() for modus in modi}
 for _skill in PRAEFIX_ARTEN:
     PRUEFER[(_skill, "agent")] = pruefe_agent
 PRUEFER[("auto-feature", "edit")] = pruefe_code_edit
-PRUEFER[("auto-feature", "bash")] = pruefe_code_bash
+PRUEFER[("auto-feature", "bash")] = pruefe_auto_bash
+PRUEFER[("auto-feature", "pr")] = pruefe_pr
+PRUEFER[("auto-feature", "worktree")] = pruefe_branch_worktree
 PRUEFER[("pr-review-loop", "edit")] = pruefe_nurlesen_edit
 PRUEFER[("pr-review-loop", "bash")] = pruefe_nurlesen_bash
 PRUEFER[("fix-findings", "bash")] = pruefe_fixer_bash
@@ -906,15 +1334,30 @@ def _pruefe(skill: str, modus: str, eingabe: dict, kontext: Kontext) -> list:
         return [Ergebnis("block", block.regel, block.text)]
 
 
+def _ist_pr_create(befehl, eingabe: dict) -> bool:
+    """Vorfilter des Modus `pr`: enthält der Aufruf einen Teilbefehl `gh pr create` (oder `new`, oder ein unbestimmtes Wort an
+    dieser Stelle)? Kein String und Zerlegungsfehler (`bash` sperrt `gh` dann über das Regelwort) sind kein Treffer."""
+    if not isinstance(befehl, str):
+        return False
+    try:
+        return bool(_pr_create_befehle(befehl, eingabe)[1])
+    except (shellzerlegung.NichtZerlegbar, Blockiert):
+        return False
+
+
 def _lauf(skill: str, modus: str, zustand: dict) -> int:
     eingabe = hookbasis.lies_eingabe(hookbasis.stdin_text())
     if eingabe.get("agent_id") is not None:
         return 0
-    befehl = eingabe.get("tool_input", {}).get("command") if modus == "bash" else None
+    befehl = eingabe.get("tool_input", {}).get("command") if modus in ("bash", "pr") else None
     if isinstance(befehl, str):
         if ist_start_oder_ende(befehl):             # frei vor jeder anderen Prüfung, auch bei kaputter Marke
             return 0
         zustand["befehl"] = befehl                  # für das Regelwort beim Fehlerverhalten von `bash`
+    if modus == "pr":
+        if not _ist_pr_create(befehl, eingabe):
+            return 0                                # Vorfilter vor jedem Markenzugriff (Spec § 4.2)
+        zustand["pr_create"] = True                 # ab hier sperrt `_fehler` mit aktiver Marke (fail-closed)
     sitzung = marke.sitzung_aus(eingabe)
     if modus == "once":
         marke.once(skill, sitzung)
@@ -928,7 +1371,11 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         return 0
     zustand["sitzung"] = sitzung                # ab hier gilt der Lauf als festgestellt (Fehlerverhalten)
     marke.auffrischen(skill, sitzung)
-    ergebnisse = _pruefe(skill, modus, eingabe, Kontext(skill, modus, sitzung, lauf_marke, GitLaeufer()))
+    laeufer = GitLaeufer()
+    if modus == "pr":
+        import prpruefung                           # erst hier: Budget 25 s, ein Importfehler trifft nur diesen Modus
+        laeufer = prpruefung.neuer_laeufer()
+    ergebnisse = _pruefe(skill, modus, eingabe, Kontext(skill, modus, sitzung, lauf_marke, laeufer))
     verstoesse = [e for e in ergebnisse if e.art == "block"]
     if verstoesse:
         _melde("\n".join(f"{e.regel}: {e.text}" for e in verstoesse) + " " + ausweg(skill, sitzung))
@@ -938,19 +1385,27 @@ def _lauf(skill: str, modus: str, zustand: dict) -> int:
         grund = "\n".join(f"{e.regel}: {e.text}" for e in fragen) + " " + ausweg(skill, sitzung)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
                                                  "permissionDecisionReason": grund}}), flush=True)
+    elif any(e.art == "hinweis" for e in ergebnisse):
+        text = " ".join(e.text for e in ergebnisse if e.art == "hinweis")
+        print(json.dumps({"systemMessage": text}), flush=True)
     return 0
 
 
-def _fehler_text(fehler: Exception, art: str) -> str:
+HANDAUFRUF = "Von Hand prüfen: `pr-check.py pruefe --basis <b> --body-file <f> --feature-file <pfad>` (auto-feature/scripts)."
+
+
+def _fehler_text(fehler: Exception, art: str, modus: str = "") -> str:
     """Meldung eines eigenen Fehlers mit aktiver Marke. Ein `NS-HOOK` aus dem Prüfer trägt seinen Rat selbst (`wiederholbar`);
     ein Befehl, den der Parser nicht zerlegt, ist ein Fehler des Befehls (ein geschlossenes Anführungszeichen geht durch); bei
-    jedem anderen Fehler ändert ein Wiederholen nichts."""
+    jedem anderen Fehler ändert ein Wiederholen nichts. Im Modus `pr` folgt der Handaufruf der Prüfung."""
     if isinstance(fehler, Blockiert) and fehler.regel == "NS-HOOK":
-        return str(fehler)
-    if isinstance(fehler, shellzerlegung.NichtZerlegbar):
-        return (f"NS-HOOK: Prüfung fehlgeschlagen ({art}). Der Befehl lässt sich nicht sicher zerlegen. "
+        text = str(fehler)
+    elif isinstance(fehler, shellzerlegung.NichtZerlegbar):
+        text = (f"NS-HOOK: Prüfung fehlgeschlagen ({art}). Der Befehl lässt sich nicht sicher zerlegen. "
                 "Stattdessen: in einfachere Einzelbefehle aufteilen, Anführungszeichen schließen.")
-    return str(hookbasis.hook_fehler(art))
+    else:
+        text = str(hookbasis.hook_fehler(art))
+    return f"{text} {HANDAUFRUF}" if modus == "pr" else text
 
 
 def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
@@ -959,8 +1414,10 @@ def _fehler(skill: str, modus: str, fehler: Exception, zustand: dict) -> int:
     if modus == "once":
         hookbasis.fehler_loggen(f"once: Lauf-Marke {skill} nicht angelegt ({art}).")
         return 0
-    if sitzung is not None and (modus in FAIL_CLOSED or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
-        _melde(f"{_fehler_text(fehler, art)} {ausweg(skill, sitzung)}")
+    # Fail-closed: `agent`, `bash` mit Regelwort und `pr` nach erkanntem `gh pr create` (Spec § 4.2), jeweils mit aktiver Marke.
+    if sitzung is not None and (modus in FAIL_CLOSED or (modus == "pr" and zustand.get("pr_create"))
+                                or (modus == "bash" and REGELWORT_BASH.search(zustand.get("befehl", "")))):
+        _melde(f"{_fehler_text(fehler, art, modus)} {ausweg(skill, sitzung)}")
         return 2
     hookbasis.fehler_melden(f"{modus}: Prüfung fehlgeschlagen ({art}); die Prüfung entfällt, der Aufruf läuft weiter.")
     return 0

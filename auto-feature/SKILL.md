@@ -12,6 +12,18 @@ hooks:
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature bash'
           timeout: 10
           onFailure: continue
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature pr'
+          timeout: 30
+          onFailure: continue
+    - matcher: "EnterWorktree"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature worktree'
+          timeout: 10
+          onFailure: continue
     - matcher: "Agent|Task"
       hooks:
         - type: command
@@ -90,7 +102,7 @@ NS_ARGUMENTE
 | E Umsetzung | nur Sonnet-Subagenten (**Sonnet 5.5**) · `superpowers:subagent-driven-development`, TDD für die Tests der Zeile `Tests:` | ein Implementierer je Plan-Task; Task-Reviews ebenfalls Sonnet; `sonnet-xhigh` oder `sonnet-high` nach der Effort-Regel |
 | E2 Härtung | Hauptsession verantwortet und prüft; Durchsicht samt Test und Fix an `sonnet-xhigh`-Subagenten | immer durchgehen; ausführlich bei Storage, Zuständen, Jobs, Nebenläufigkeit |
 | Verifikation | Hauptsession | Prüfbefehle aus `CLAUDE.md`, Output zeigen (`superpowers:verification-before-completion`) |
-| F PR | Hauptsession | pushen ohne Rückfrage, `gh pr create`, **nie Draft** |
+| F PR | Hauptsession | pushen ohne Rückfrage, `gh pr create` (Body-Prüfung `NS-PR`), **nie Draft** |
 
 **Spec und Plan schreibt die Hauptsession** selbst und arbeitet auch die Review-Befunde ein. Die Unabhängigkeit kommt aus den frischen Opus-Reviewern.
 
@@ -194,7 +206,27 @@ Die Hauptsession schreibt **weder Produktiv- noch Testcode**, auch keine 4-Zeile
 
 ### Effort-Regel
 
-Die Hauptsession legt den Agent-Typ je Implementierung und je Review beim Dispatch fest und nennt ihn im Abschlussbericht unter „Umsetzung“.
+Die Hauptsession legt den Agent-Typ je Implementierung und je Review beim Dispatch fest und nennt ihn im Abschlussbericht unter „Umsetzung“. **Den Typ rechnet das Skript**; die Hauptsession liefert nur die Urteile und übernimmt `typ`, `model` und `beschreibung` der Ausgabezeile wörtlich in den `Agent`-Aufruf (`NS-ROLLE` prüft die Beschreibung):
+
+```
+python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche <liste>] [--mechanisch] [--impl <Impl-M|Impl-V> | --impl-typ <typ>] [--kontext <tokens>] [--neue-logik]
+```
+
+`<rolle>` ist `spec-review`, `plan-review`, `impl`, `task-review`, `re-review`, `fix`, `haertung`, `fix-haertung` oder `design-pass`. Fehlt ein Pflichtargument oder widersprechen sich zwei, endet das Skript mit Exit 2 und nennt es (`typ --help` listet sie). `--tf` braucht jede Rolle, `--runde` spec-review und plan-review, `--task` impl, task-review, re-review und fix, `--korrektur` re-review; `--bereiche` und `--mechanisch` gelten bei impl und task-review, bei fix `--bereiche` für den Fix. `--task` trägt die Task-ID unverändert (`T2a`, `T1+T2`); sie steht so im Rollen-Namen, damit `bewerte` jede Zeile findet. Bei zusammengelegten Tasks (`T1+T2`) gibt die Hauptsession die Vereinigung der Bereiche an.
+
+**Urteile der Hauptsession** (das Skript kennt sie nicht):
+- **Bereiche** (`--bereiche`, kommagetrennt aus `db`, `sperre`, `job`, `zustandsautomat`, `migration`, `rawsql`): was der Task berührt, bei `fix` was der Fix berührt. `db` meint Schema und Abfragen ohne Migration; eine Migration ist `migration`, eine Sperre `sperre`. Implementierung: `sperre`, `migration` und `zustandsautomat` geben `sonnet-xhigh`, alles andere (auch `db`, `job`, `rawsql`) `sonnet-high`. Task-Review: nur `sperre` und `migration` geben `sonnet-xhigh`, alles andere `sonnet-high`. `job` meint auch Inngest.
+- **Mechanisch** (`--mechanisch`): Verschieben, Umbenennen, Re-Exporte, Texte, Styles ohne neue Logik. Ein Task ist erst mechanisch, wenn er keine neue Verzweigung, Invariante oder Abfrage einführt; im Zweifel und bei Misch-Tasks ist er es nicht. Zusammen mit `--bereiche` ist es ein Widerspruch (Exit 2), denn eine DB-Abfrage ist nicht mechanisch.
+- **Neue Logik** (`--neue-logik`, nur `fix`): Der Fix bringt eine neue Verzweigung, Invariante oder Abfrage.
+- **Implementierer des Fixes:** `--kontext` ist der `subagent_tokens`-Wert der letzten Notification des Implementierers, `--impl-typ` sein Typ (`sonnet-high` oder `sonnet-xhigh`); `--impl` mit `Impl-M` oder `Impl-V` stammt aus der beendeten Messphase Implementierer (2026-12-09) und kommt nur in Statistik-Dateien älterer Läufe vor.
+
+**Ausgabe** (eine Zeile): `typ=<agent-typ> model=<opus|sonnet> rolle="<Rolle>" beschreibung="<TF> <Rolle>"`. Bei `fix` kommen `weg=<fortsetzung|frisch>` und `danach=<re-review|task-review>` dazu.
+- `weg=fortsetzung`: die Fix-Runde geht per `SendMessage` an den Implementierer. `weg=frisch`: ein frischer Agent mit `typ`, `rolle` und `beschreibung` (Briefing unter „Fix-Runden“).
+- `danach=re-review`: Re-Review des Fix-Diffs. `danach=task-review`: volles Task-Review mit Mutationsproben (Rolle `Task-Review T<n>`), Aufruf `typ task-review --bereiche <Bereiche des Tasks vereinigt mit den Bereichen des Fixes>` (bringt der Fix erst eine Sperre oder Migration, läuft das Review sonst auf `sonnet-high`). „Kein Re-Review für reine Kleinigkeiten“ (unter „Task-Reviews und Korrekturdurchläufe“) bleibt Urteil der Hauptsession.
+
+Die Verfügbarkeit der Agent-Typen kennt das Skript nicht; der Fallback steht unter „Modelle und Effort“.
+
+Die Zuordnung, die das Skript umsetzt (Wortlaut der Regel nach den Messphasen):
 
 | Typ | Wofür |
 |---|---|
@@ -279,8 +311,13 @@ Vor dem PR den gebauten Code systematisch durchgehen und diese neun Fragen **sch
   - Der PR-Body vermerkt den Design-Pass.
 - **Ergebnis:** Abschnitt „Härtungsdurchgang“ im PR-Body.
 
-**Binär-Check** (Ausgabe muss leer sein; nach `git fetch`, Basis = PR-Basis). Ein Steuerzeichen macht eine Datei für git binär, ihr Diff ist dann im Review unsichtbar:
-`git diff --numstat origin/<basis>...HEAD | awk -F'\t' '$1=="-" {print "BINÄR: "$3}'`
+**Binär-Check** (nach `git fetch`, Basis = PR-Basis; die Ausgabe darf keine `BINÄR:`-Zeile haben). Ein Steuerzeichen macht eine Datei für git binär, ihr Diff ist dann im Review unsichtbar:
+
+```
+/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py zaehle --basis <basis>
+```
+
+`zaehle` gibt `BINÄR: <datei>` je Binärdatei aus (sonst `Binär-Check: leer`) und danach die Zählzeile „Tests im Diff“ (siehe PR). Bei einem git-Fehler, etwa fehlendem `origin/<basis>`, endet es mit Exit 2 ohne Zählzeile: `git fetch` nachholen, nie ein `Test +0 · Code +0` annehmen.
 
 ## PR (F) und Stapel
 
@@ -288,19 +325,24 @@ Vor dem PR den gebauten Code systematisch durchgehen und diese neun Fragen **sch
   - erste Zeile `Herkunft: auto-feature` (daran legt `pr-review-loop` die Prüftiefe fest: Task-Reviews mit Mutationsproben und Härtung sind schon gelaufen)
   - was gebaut wurde
   - Links zu Spec und Plan
-  - DoD als Haken mit IDs, `[Durchklick]`-Punkte als Checkliste für den User
+  - **DoD** unter der Überschrift `## DoD`: je DoD-Punkt des TF eine Zeile `- [x] TF<n>-D<m> …`, angehakt oder offen; `[Durchklick]`-Punkte stehen dort als Checkliste für den User. Die erste ID des Abschnitts legt das TF fest, Vorgänger-IDs gehören nicht hinein; kennt das Feature-File für dieses TF keine DoD-IDs, aber für andere, blockt `NS-PR` (Tippfehler im TF).
   - Härtungsdurchgang
   - Offene Review-Punkte
   - Verifikations-Output
-  - **Tests im Diff:** die Ausgabe des Befehls unten, ohne Grenzwert. Liegt das Verhältnis über etwa 1,5, steht ein Satz dazu, welche Risiken den Umfang tragen.
+  - **Tests im Diff:** die Zählzeile `Test +<t> · Code +<c> · Verhältnis <v>` aus `pr-check.py zaehle` (Aufruf unter „Binär-Check“), unverändert und ohne Grenzwert; der erste Treffer im Body gilt. Liegt das Verhältnis über etwa 1,5, steht ein Satz dazu, welche Risiken den Umfang tragen. Gezählt werden hinzugefügte Zeilen von Code-Dateien. Testhilfen und Test-Setup gelten als Test. Doku, Config (`*.config.*`), Daten, Lockfiles und Binärdateien zählen nicht; Umbenennungen zählen als neue Datei. Bei Code +0 steht „Verhältnis –“.
   - lauf-spezifische Zusätze aus dem Feature-File
   - Merge-Hinweise: Überschneidungen, Basis, Reihenfolge
   - „Reasoning-Weg“: der TF-Teil des Abschlussberichts (siehe unten), damit er auch nach dem Chat erhalten bleibt
-- **Befehl für „Tests im Diff“** (nach `git fetch`, Basis = PR-Basis; zählt hinzugefügte Zeilen von Code-Dateien. Testhilfen und Test-Setup gelten als Test. Doku, Config (`*.config.*`), Daten, Lockfiles und Binärdateien zählen nicht; Umbenennungen zählen als neue Datei. Bei Code +0 steht „Verhältnis –“):
-  `git -c core.quotePath=false diff --numstat --no-renames origin/<basis>...HEAD | awk -F'\t' '$1=="-"{next} $3 ~ /\.config\.[^\/]+$/ {next} $3 !~ /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rb|java|kt|rs|cs|php|swift)$/ {next} $3 ~ /(^|\/)(tests?|__tests__|testing|__mocks__|__fixtures__|fixtures)\// || $3 ~ /test-(helpers|fixtures|utils)|(^|\/)conftest\.py$|[._-](test|spec|testdaten|setup)\.[^\/]+$|_test\.(go|py)$|(^|\/)test_[^\/]*\.py$/ {t+=$1; next} {c+=$1} END {printf "Test +%d · Code +%d · Verhältnis %s\n", t, c, (c ? sprintf("%.1f", t/c) : "–")}'`
+- **PR anlegen:** Den Body vorher in eine Datei schreiben (Write, oder Heredoc mit gequotetem Begrenzer, etwa `'EOF'`) und per `--body-file` übergeben; ein `--body` mit `$` oder Backtick ist unlesbar. `gh pr create` steht in einem eigenen Aufruf, davor höchstens `cd` (auch `cd <pfad> || exit 1`):
+
+  ```
+  gh pr create --base <basis> --title '<Titel>' --body-file <datei>
+  ```
+
+  Der Titel steht wörtlich in einfachen Anführungszeichen im Aufruf (kein `$(…)`, kein Backtick außerhalb davon), sonst gilt der Aufruf als Kette mit weiteren Teilbefehlen und blockt (`NS-PR`, jede Body-Quelle). Nie `--draft`, `--fill`, `--web`, `--editor`, `--head` oder `-R`. Der Hook `NS-PR` prüft vor dem Anlegen Draft, Basis und Branch-Name, Binär-Check, Herkunft, Zählzeile und DoD und nennt jede Abweichung; die Hauptsession bessert den Body nach und setzt den Aufruf erneut ab. Vorab von Hand: `/usr/bin/python3 ~/.claude/skills/auto-feature/scripts/pr-check.py pruefe --basis <basis> --body-file <datei> --feature-file <feature-file>` (ohne `--feature-file` bleibt die DoD ungeprüft). Fällt die Prüfung selbst aus (`NS-HOOK` vor `gh pr create`) und kehrt der Block auch nach einer Wiederholung zurück, beendest du die Marke nicht, um sie zu umgehen: Das TF bleibt ohne PR, der Branch wird gepusht, Stand und Meldung kommen in den Abschlussbericht.
 - **Abhängiges TF:** gestapelt branchen, PR-Basis = Vorgänger-Branch. Binär-Check und Reviews laufen gegen diesen Branch. Ins PR-Body gehört der Hinweis „nach Merge von #<vorgänger> auf `main` retargeten“.
 - **Unabhängiges TF:** gegen `main`.
-- **Branch-Namen ohne die Zeichenfolge „-f“.** Manche lokalen git-Wrapper halten das sonst für einen Force-Push.
+- **Branch-Namen ohne die Zeichenfolge „-f“.** Manche lokalen git-Wrapper halten das sonst für einen Force-Push. `NS-BRANCH` sperrt das Anlegen eines solchen Branchs per Bash und per `EnterWorktree`; dort heißt der Branch `worktree-<name>`, also ist jeder Name gesperrt, der mit „f“ beginnt, und `name` ist anzugeben. Gestapelte TFs legen ihren Worktree per Bash an, denn `EnterWorktree` zweigt vom Default-Branch ab.
 - Danach sofort das nächste TF. **Nie zwischen TFs fragen**, ob erst gemergt oder reviewt werden soll. Ein offener Vorgänger-PR ist kein Grund anzuhalten.
 
 ## Ende des Laufs: harter Stopp (HITL)

@@ -224,10 +224,13 @@ def _vorspann(args: list) -> list:
 
 
 class GitLaeufer:
-    """Startet git für den Hook: gehärtet, mit Zeitgrenze (`min(5 s, Restbudget)`, Budget je Hook-Lauf)."""
+    """Startet git für den Hook: gehärtet, mit Zeitgrenze (`min(je_aufruf_s, Restbudget)`, Budget je Hook-Lauf).
 
-    def __init__(self, budget_s: float = 7.0):
+    Standard: Budget 7 s, höchstens 5 s je Aufruf. Der Modus `pr` rechnet länger (Budget und Grenze je Aufruf 25 s)."""
+
+    def __init__(self, budget_s: float = 7.0, je_aufruf_s: float = 5.0):
         self._ende = time.monotonic() + budget_s
+        self._je_aufruf_s = je_aufruf_s
 
     def git(self, args: list, cwd: str, env_extra: dict = None) -> subprocess.CompletedProcess:
         """`git -c core.fsmonitor=false --no-optional-locks <Filter aus> <args>` in `cwd`.
@@ -242,7 +245,7 @@ class GitLaeufer:
         return self._lauf([*GIT_SICHER, *filter_opts, *args], cwd, env)
 
     def _lauf(self, argv: list, cwd: str, env: dict) -> subprocess.CompletedProcess:
-        rest = min(5.0, self._ende - time.monotonic())
+        rest = min(self._je_aufruf_s, self._ende - time.monotonic())
         if rest <= 0:
             raise hook_fehler("git: Zeitbudget des Hooks erschöpft", wiederholbar=True)
         try:

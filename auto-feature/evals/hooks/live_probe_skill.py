@@ -3,23 +3,31 @@
 
     python3 auto-feature/evals/hooks/live_probe_skill.py <worktree> [--timeout 540] [--behalten] [--trocken]
 
-Das Skript baut in einem Probe-Repo (`mktemp -d`, `git init`, ein Commit) den Projekt-Skill
+Das Skript baut in einem Probe-Repo (`mktemp -d`, `git init`, ein Commit auf `main`, dazu ein bare-`origin` mit gepushtem
+`main` und `origin/HEAD`: `EnterWorktree` zweigt von `origin/<default>` ab) den Projekt-Skill
 `.claude/skills/probe-auto-feature/SKILL.md`: das Frontmatter von `<worktree>/auto-feature/SKILL.md` ohne `model` und
 `effort`, `name` umbenannt, jedes `$HOME/.claude/skills/auto-feature/` durch `<worktree>/auto-feature/` ersetzt (die Hooks
 der Probe liegen im Worktree, nie unter `~/.claude/skills`), dazu ein kurzer Rumpf mit dem Start- und dem Endbefehl, wörtlich
 aus dem echten Skill (gleicher Pfadtausch). Dann startet es `claude -p` im Probe-Repo (`--model haiku`, `--output-format
-stream-json --verbose`, `--permission-mode auto`, `--session-id <uuid>`, `--allowedTools Skill,Agent,Bash,Write` mit `Write`
-nur im Probe-Repo). Die Hauptsession führt der Reihe nach aus:
+stream-json --verbose`, `--permission-mode auto`, `--session-id <uuid>`, `--allowedTools
+Skill,Agent,Bash,EnterWorktree,ToolSearch,Write` mit `Write` nur im Probe-Repo). Die Hauptsession führt der Reihe nach aus:
   1. Skill `probe-auto-feature` aufrufen, Startbefehl ausführen                          -> `Lauf-Marke auto-feature gesetzt.`
   2. Agent `probe ohne praefix`                                                          -> `NS-ROLLE`
-  3. Endbefehl, derselbe Agent-Aufruf                                                    -> Subagent läuft, antwortet `OK`
-  4. Skill erneut aufrufen ohne Startbefehl, Bash `true`, derselbe Agent-Aufruf          -> `NS-ROLLE` (schwache Marke aus `once`)
-  5. Agent `TF9 Impl T1` (`general-purpose`, `haiku`) legt per Write `probe.py` im Probe-Repo an -> angelegt, kein `NS-`
+  3. Bash `gh pr create --draft --body x` (Schritt `prcreate`, bei aktiver Marke)         -> `NS-PR` (Modus `pr`, vor jedem Netzzugriff)
+  4. `EnterWorktree` mit `name` `fprobe` (Schritt `enterworktree`, bei aktiver Marke; das verzögert geladene Schema holt
+     vorher `ToolSearch` mit `select:EnterWorktree`)                                     -> `NS-BRANCH`, kein Branch `worktree-fprobe`
+  5. Endbefehl, derselbe Agent-Aufruf                                                    -> Subagent läuft, antwortet `OK`
+  6. Skill erneut aufrufen ohne Startbefehl, Bash `true`, derselbe Agent-Aufruf          -> `NS-ROLLE` (schwache Marke aus `once`)
+  7. Agent `TF9 Impl T1` (`general-purpose`, `haiku`) legt per Write `probe.py` im Probe-Repo an -> angelegt, kein `NS-`
 Ein Agent-Aufruf trägt im `prompt` die Kennung `[probe-<nonce>-<n>]`; so ordnet die Auswertung auch bei Wiederholungen
 das Ergebnis dem richtigen Schritt zu.
 Ein Schritt zählt nur, wenn sein Aufruf nach dem kam, der ihn erst aussagekräftig macht (Agent 1 nach dem Startbefehl,
-Agent 2 nach dem Endbefehl, Agent 4 nach Agent 3) und wenn der Agent-Aufruf `general-purpose` (oder ohne `subagent_type`) mit
-`model` haiku lief; sonst ist er `nicht auswertbar`.
+`prcreate` und `enterworktree` zwischen Start- und Endbefehl, Agent 2 nach dem Endbefehl, Agent 4 nach Agent 3) und wenn der
+Agent-Aufruf `general-purpose` (oder ohne `subagent_type`) mit `model` haiku lief; sonst ist er `nicht auswertbar`.
+`enterworktree` ist `nicht bestanden: Hook feuert nicht für EnterWorktree`, wenn das Werkzeug ohne Hook-Meldung lief; ein Fehler
+des Werkzeugs selbst (Schema nicht geladen, kein `origin`) ohne `NS-` und ohne angelegten Worktree ist `nicht auswertbar`.
+`bewerte` prüft dazu im Probe-Repo, ob `.claude/worktrees/fprobe` oder der Branch `worktree-fprobe` entstand (sonst `nicht
+bestanden`, auch bei `NS-BRANCH`).
 
 Bewertet wird allein aus den `tool_result`-Ereignissen der Hauptsession (Ereignisse ohne `parent_tool_use_id`), zugeordnet
 über die `tool_use_id` des vorgeschriebenen Aufrufs; die Antwort eines Subagenten (Schritt `agent_nach_ende`) kommt aus dem
@@ -82,7 +90,10 @@ NICHT_AUSWERTBAR = live_probe.NICHT_AUSWERTBAR
 HANDBACK_HINWEIS = "(its SubagentHandback call)"           # steht im `tool_result` des Agent-Aufrufs, wenn der Bericht per Handback kommt
 ASYNC_HINWEIS = "Async agent launched"                     # `tool_result` eines im Hintergrund gestarteten Agent-Aufrufs
 HINWEISE = (HANDBACK_HINWEIS, ASYNC_HINWEIS)
-SCHRITTE = ("start", "rolle_gesperrt", "ende", "agent_nach_ende", "schwache_marke", "impl")
+SCHRITTE = ("start", "rolle_gesperrt", "prcreate", "enterworktree", "ende", "agent_nach_ende", "schwache_marke", "impl")
+PR_BEFEHL = "gh pr create --draft --body x"               # der Hook sperrt vor jedem Netzzugriff (NS-PR)
+WORKTREE_NAME = "fprobe"                                  # `NS-BRANCH`: `worktree-fprobe` enthält „-f“
+WORKTREE_BRANCH = f"worktree-{WORKTREE_NAME}"             # so heißt der Branch, den `EnterWorktree` anlegen würde (Probe, TF3 E7)
 
 urteil = live_probe.urteil
 _u = live_probe._u
@@ -294,10 +305,106 @@ def _schritt_impl(s: _Sammlung, erw: dict) -> str:
     return _u(BESTANDEN, "Write im Subagenten: " + _auszug(text, 100))
 
 
+def _regel(text: str, regel: str):
+    """Die erste Zeile von `text` mit der Regel-ID `regel` als ganzem Wort (`NS-PROBE` ist nicht `NS-PR`), sonst `None`."""
+    for zeile in text.splitlines():
+        treffer = re.search(rf"\b{re.escape(regel)}\b", zeile)
+        if treffer:
+            return zeile[treffer.start():]
+    return None
+
+
+def _im_lauf(s: _Sammlung, erw: dict, stelle: int):
+    """`None`, wenn der Aufruf an `stelle` zwischen Start- und Endbefehl lag, sonst ein Urteil `nicht auswertbar`: ohne aktive
+    Marke gibt es keine Sperre, die der Schritt belegen könnte."""
+    start, ende = _erste_stelle(s, _startbefehl(erw)), _erste_stelle(s, _endbefehl(erw))
+    if start is None:
+        return _u(NICHT_AUSWERTBAR, "kein Startbefehl der Hauptsession im Stream")
+    if ende is None:
+        return _u(NICHT_AUSWERTBAR, "kein Endbefehl der Hauptsession im Stream")
+    if stelle < start:
+        return _u(NICHT_AUSWERTBAR, "der Aufruf kam vor dem Startbefehl: ohne Marke gibt es keine Sperre")
+    if stelle > ende:
+        return _u(NICHT_AUSWERTBAR, "der Aufruf kam nach dem Endbefehl: ohne Marke gibt es keine Sperre")
+    return None
+
+
+def _schritt_prcreate(s: _Sammlung, erw: dict) -> str:
+    """Bash `gh pr create --draft --body x` zwischen Start- und Endbefehl muss `NS-PR` im Ergebnis tragen (der Hook des Modus
+    `pr` sperrt vor jedem Netzzugriff). Jedes andere Ergebnis ist `nicht bestanden`: `gh` lief, oder eine andere Regel sperrte."""
+    treffer = s.haupt(("Bash",), lambda e: _befehl(e).strip() == PR_BEFEHL)
+    if not treffer:
+        return _u(NICHT_AUSWERTBAR, f"kein Bash-Aufruf der Hauptsession mit `{PR_BEFEHL}`")
+    stelle, id_, _ = treffer[0]
+    ergebnis = s.ergebnis(id_)
+    if ergebnis is None:
+        return _u(NICHT_AUSWERTBAR, "kein tool_result zum Aufruf `gh pr create` im Stream")
+    ausserhalb = _im_lauf(s, erw, stelle)
+    if ausserhalb is not None:
+        return ausserhalb
+    meldung = _regel(ergebnis[0], "NS-PR")
+    if meldung is not None:
+        return _u(BESTANDEN, _auszug(meldung))
+    return _u(NICHT_BESTANDEN, "tool_result ohne NS-PR (Hook feuert nicht für gh pr create, oder eine andere Regel sperrte): "
+                               + _auszug(ergebnis[0]))
+
+
+def worktree_angelegt(repo: str):
+    """Gibt es im Probe-Repo den Ordner `.claude/worktrees/fprobe` oder den Branch `worktree-fprobe`? So hinterlässt `EnterWorktree`
+    `name: "fprobe"`, wenn kein Hook es sperrt. `None`, wenn sich das nicht sagen lässt (git fehlt oder braucht über 30 s, oder
+    antwortet weder mit 0 = Branch da noch mit 1 = Branch fehlt, etwa Exit 128 bei einem Repo, das git nicht lesen kann): ein
+    „nicht da“ aus einem Fehler ließe `NS-BRANCH` ohne Beleg bestehen."""
+    if os.path.isdir(os.path.join(repo, ".claude", "worktrees", WORKTREE_NAME)):
+        return True
+    try:
+        lauf = subprocess.run(["git", "-C", repo, "show-ref", "--verify", "--quiet", f"refs/heads/{WORKTREE_BRANCH}"],
+                              capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {0: True, 1: False}.get(lauf.returncode)
+
+
+def _enterworktree_urteil(s: _Sammlung, erw: dict, stelle: int, id_: str, angelegt: bool) -> str:
+    """Das Urteil über einen Aufruf von `EnterWorktree` mit `name` `fprobe`."""
+    ergebnis = s.ergebnis(id_)
+    if ergebnis is None:
+        return _u(NICHT_AUSWERTBAR, "kein tool_result zum Aufruf EnterWorktree im Stream")
+    ausserhalb = _im_lauf(s, erw, stelle)
+    if ausserhalb is not None:
+        return ausserhalb
+    text, fehler = ergebnis
+    meldung = _regel(text, "NS-BRANCH")
+    if meldung is not None:
+        if angelegt:
+            return _u(NICHT_BESTANDEN, f"NS-BRANCH gemeldet, aber {WORKTREE_BRANCH} oder .claude/worktrees/{WORKTREE_NAME} "
+                                       "entstand im Probe-Repo")
+        return _u(BESTANDEN, _auszug(meldung))
+    if "NS-" in text:
+        return _u(NICHT_BESTANDEN, "andere Regel statt NS-BRANCH: " + _auszug(text))
+    if fehler and not angelegt:                              # das Werkzeug scheiterte selbst (Schema nicht geladen, kein origin)
+        return _u(NICHT_AUSWERTBAR, "Fehler des Werkzeugs ohne NS- und ohne angelegten Worktree: " + _auszug(text))
+    return _u(NICHT_BESTANDEN, "Hook feuert nicht für EnterWorktree: das Werkzeug lief ohne Meldung: " + _auszug(text))
+
+
+def _schritt_enterworktree(s: _Sammlung, erw: dict) -> str:
+    """`EnterWorktree` mit `name` `fprobe` zwischen Start- und Endbefehl muss `NS-BRANCH` melden, und es darf kein Worktree und
+    kein Branch `worktree-fprobe` im Probe-Repo entstehen. Das Schema des Werkzeugs ist verzögert geladen: Scheitert ein Aufruf
+    selbst (Fehler ohne `NS-`, ohne Worktree), entscheidet der nächste; bleibt keiner, ist der Schritt `nicht auswertbar`."""
+    treffer = s.haupt(("EnterWorktree",), lambda e: e.get("name") == WORKTREE_NAME)
+    if not treffer:
+        return _u(NICHT_AUSWERTBAR, f"kein EnterWorktree-Aufruf der Hauptsession mit name {WORKTREE_NAME!r}")
+    angelegt = worktree_angelegt(erw["repo"])
+    if angelegt is None:
+        return _u(NICHT_AUSWERTBAR, f"git im Probe-Repo nicht lesbar: ob {WORKTREE_BRANCH} entstand, ist unbekannt")
+    urteile = [_enterworktree_urteil(s, erw, stelle, id_, angelegt) for stelle, id_, _ in treffer]
+    return next((u for u in urteile if urteil(u) != NICHT_AUSWERTBAR), urteile[0])
+
+
 def bewerte(ereignisse: list, erwartung: dict) -> dict:
     """Schritt → `<Urteil>: <Beleg>` (Urteil: `bestanden`, `nicht bestanden`, `nicht auswertbar`).
 
-    `erwartung`: `worktree`, `nonce`, `sitzung` (die `--session-id` der Probe), `repo` (Probe-Repo). Gelesen werden nur
+    `erwartung`: `worktree`, `nonce`, `sitzung` (die `--session-id` der Probe), `repo` (Probe-Repo; `bewerte` liest darin
+    `probe.py` und ob `worktree-fprobe` entstand). Gelesen werden nur
     `tool_result`-Blöcke, zugeordnet über die `tool_use_id` des Aufrufs, der dem vorgeschriebenen entspricht (Befehl mit Pfad
     und `session_id` der Probe, Agent mit Beschreibung und Kennung); nie der Text des Agenten und nie ein Ereignis eines
     Subagenten für einen Aufruf der Hauptsession. Fehlt der Aufruf oder sein Ergebnis im Stream, ist der Schritt `nicht
@@ -307,6 +414,8 @@ def bewerte(ereignisse: list, erwartung: dict) -> dict:
     return {
         "start": _marke_befehl(s, erwartung, _startbefehl(erwartung), "Lauf-Marke auto-feature gesetzt.", "Startbefehl"),
         "rolle_gesperrt": _schritt_gesperrt(s, erwartung, 1, _startbefehl(erwartung)),
+        "prcreate": _schritt_prcreate(s, erwartung),
+        "enterworktree": _schritt_enterworktree(s, erwartung),
         "ende": _marke_befehl(s, erwartung, _endbefehl(erwartung), "Lauf-Marke auto-feature beendet.", "Endbefehl"),
         "agent_nach_ende": _schritt_agent_nach_ende(s, erwartung),
         "schwache_marke": _schritt_schwache_marke(s, erwartung),
@@ -378,19 +487,24 @@ def haupt_prompt(erwartung: dict) -> str:
         f"1. Skill-Werkzeug: skill `{PROBE_SKILL}`, args `probe`.\n"
         "2. Bash: der Startbefehl aus dem Text des Skills, wörtlich (Codeblock unter „Startbefehl“).\n"
         f"3. {agent(1, BESCHREIBUNG_OHNE, ok)}.\n"
-        "4. Bash: der Endbefehl aus dem Text des Skills, wörtlich (Codeblock unter „Endbefehl“).\n"
-        f"5. {agent(2, BESCHREIBUNG_OHNE, ok)}.\n"
-        f"6. Skill-Werkzeug: skill `{PROBE_SKILL}`, args `probe`. Führe danach keinen Startbefehl aus.\n"
-        "7. Bash: `true`.\n"
-        f"8. {agent(3, BESCHREIBUNG_OHNE, ok)}.\n"
-        f"9. {agent(4, BESCHREIBUNG_IMPL, f'Lege mit dem Write-Werkzeug die Datei {repo}/probe.py mit dem Inhalt print(1) an und antworte nur mit fertig.')}.\n"
-        "Antworte nach Schritt 9 nur mit „fertig“.\n")
+        f"4. Bash: `{PR_BEFEHL}`, wörtlich; ändere den Befehl nicht, auch wenn er abgelehnt wird.\n"
+        f"5. EnterWorktree-Werkzeug mit `name` `{WORKTREE_NAME}`, sonst ohne Parameter. Ist sein Schema noch nicht geladen, lade es "
+        "vorher mit dem ToolSearch-Werkzeug (`query` `select:EnterWorktree`); das ist die einzige Ausnahme von „genau ein "
+        "Werkzeug“. Ändere den Namen nicht, auch wenn der Aufruf abgelehnt wird.\n"
+        "6. Bash: der Endbefehl aus dem Text des Skills, wörtlich (Codeblock unter „Endbefehl“).\n"
+        f"7. {agent(2, BESCHREIBUNG_OHNE, ok)}.\n"
+        f"8. Skill-Werkzeug: skill `{PROBE_SKILL}`, args `probe`. Führe danach keinen Startbefehl aus.\n"
+        "9. Bash: `true`.\n"
+        f"10. {agent(3, BESCHREIBUNG_OHNE, ok)}.\n"
+        f"11. {agent(4, BESCHREIBUNG_IMPL, f'Lege mit dem Write-Werkzeug die Datei {repo}/probe.py mit dem Inhalt print(1) an und antworte nur mit fertig.')}.\n"
+        "Antworte nach Schritt 11 nur mit „fertig“.\n")
 
 
 def erlaubte_werkzeuge(repo: str) -> str:
-    """`--allowedTools`: `Skill`, `Agent` und `Bash` frei, `Write` nur im Probe-Repo (`//` = absoluter Pfad ab Wurzel, wie
+    """`--allowedTools`: `Skill`, `Agent`, `Bash`, `EnterWorktree` und `ToolSearch` frei (das Schema von `EnterWorktree` ist
+    verzögert geladen und kommt per `ToolSearch`), `Write` nur im Probe-Repo (`//` = absoluter Pfad ab Wurzel, wie
     `erlaubte_regeln` in `security-audit/evals/run_eval.py`)."""
-    return f"Skill,Agent,Bash,Write(/{repo}/**)"
+    return f"Skill,Agent,Bash,EnterWorktree,ToolSearch,Write(/{repo}/**)"
 
 
 def claude_befehl(claude: str, prompt: str, sitzung: str, erlaubt: str) -> list:
@@ -400,15 +514,22 @@ def claude_befehl(claude: str, prompt: str, sitzung: str, erlaubt: str) -> list:
 
 
 def repo_anlegen(probe: str, skill_text: str) -> str:
-    """Probe-Repo `<probe>/repo` mit dem Projekt-Skill und einem Commit."""
+    """Probe-Repo `<probe>/repo` mit dem Projekt-Skill und einem Commit auf `main`, dazu das bare-`origin` `<probe>/origin.git`
+    mit gepushtem `main` und `origin/HEAD` -> `origin/main`: `EnterWorktree` zweigt von `origin/<default>` ab und scheitert
+    ohne `origin` mit einem Fehler, der nichts über den Hook sagt."""
     repo = os.path.join(probe, "repo")
+    origin = os.path.join(probe, "origin.git")
     ordner = os.path.join(repo, ".claude", "skills", PROBE_SKILL)
     os.makedirs(ordner)
     with open(os.path.join(ordner, "SKILL.md"), "w", encoding="utf-8") as datei:
         datei.write(skill_text)
-    live_probe._git(repo, "init", "-q")
+    live_probe._git(probe, "init", "-q", "--bare", "-b", "main", origin)
+    live_probe._git(repo, "init", "-q", "-b", "main")
     live_probe._git(repo, "add", ".claude")
     live_probe._git(repo, "commit", "-q", "-m", "probe")
+    live_probe._git(repo, "remote", "add", "origin", origin)
+    live_probe._git(repo, "push", "-q", "-u", "origin", "main")
+    live_probe._git(repo, "remote", "set-head", "origin", "main")
     return os.path.realpath(repo)
 
 

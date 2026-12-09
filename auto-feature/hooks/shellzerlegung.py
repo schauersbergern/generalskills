@@ -84,6 +84,9 @@ class Befehl:
     # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
     # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
     umleitungen: list = field(default_factory=list)
+    # `exit [n]` unmittelbar hinter `cd … ||`: der Fehlerzweig des `cd`; das Skript endet dort, später folgende Befehle
+    # laufen nur nach einem gelungenen `cd`.
+    cd_fehlerzweig: bool = False
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -101,6 +104,7 @@ class Kontext:
         self.nach_cd = False        # der vorige Befehl war dieses `cd`
         self.alt_tiefe = 0          # Klammertiefe in `cd … || { … }` (Befehle, die nur nach einem gescheiterten cd laufen)
         self.exportiert = {}        # per `export` ausgeführte Variablen (für Kindprozesse); None = Wert unbestimmbar
+        self.cd_davor = False       # der vorige einfache Befehl war ein `cd` (auch auf ein vorhandenes Ziel)
 
     def kopie(self):
         k = Kontext(self.cwd, self.home, dict(self.env))
@@ -191,8 +195,9 @@ ANSI_ZAHL = re.compile(r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1
 
 # Körper eines Heredocs: `skript` ist der Text, den eine Shell als Skript läse (bei ungequotetem Trennwort mit den
 # Substitutionen als Marken), `marken` der Text, in dem die auszuwertenden Substitutionen stehen (leer bei
-# gequotetem Trennwort, dort wertet bash nichts aus).
-Heredoc = namedtuple("Heredoc", "skript marken")
+# gequotetem Trennwort, dort wertet bash nichts aus), `strich` ob das Trennwort mit `<<-` steht (bash strippt dann die
+# führenden Tabs der Körperzeilen).
+Heredoc = namedtuple("Heredoc", "skript marken strich", defaults=(False,))
 
 
 def marke(index):
@@ -461,10 +466,10 @@ def zerlege_roh(text, store, anfang="T"):
                     koerper.append(zeile)
                 inhalt = "\n".join(koerper)
                 if gequotet:
-                    store[index] = Heredoc(inhalt, "")
+                    store[index] = Heredoc(inhalt, "", mit_strich)
                 else:                           # bash wertet $(…) und Backticks im Körper aus
                     verarbeitet = zerlege_roh(inhalt, store, "H")
-                    store[index] = Heredoc(verarbeitet, verarbeitet)
+                    store[index] = Heredoc(verarbeitet, verarbeitet, mit_strich)
             offen = []
             continue
         aus.append(c)
@@ -863,12 +868,38 @@ class _Lauf:
                 for skript in eintrag:
                     self.analysiere(skript, ctx.kopie(), tiefe + 1, trenner)
 
+    def cat_heredoc(self, roh):
+        """Der Körper des Heredocs, wenn `roh` (ein Eintrag aus `Befehl.args_roh`) genau eine Substitution `$(cat <<…)` ist,
+        sonst None. Gequotetes Trennwort: der Körper wörtlich. Ungequotet nur ohne `$`, Backtick, Backslash und Substitution
+        (bash würde sie auswerten): sonst None. Bei `<<-` ohne die führenden Tabs der Zeilen, wie bash sie liefert."""
+        m = MARKE.fullmatch(roh) if isinstance(roh, str) else None
+        eintrag = self.store[int(m.group(1))] if m and int(m.group(1)) < len(self.store) else None
+        if not isinstance(eintrag, list) or len(eintrag) != 1:              # `$((…))` hat `[]`, ein Heredoc ist ein `Heredoc`
+            return None
+        lokal = list(self.store)                    # der Heredoc steht im `store`; die Zerlegung des Skripts legt nur Neues an
+        try:
+            ereignisse = einfache_befehle(tokens(zerlege_roh(eintrag[0], lokal)))
+        except ValueError:
+            return None
+        if len(ereignisse) != 1 or ereignisse[0][0] != "cmd":
+            return None
+        _, woerter, here, ziele, _, ausgaben = ereignisse[0]
+        koerper = MARKE.fullmatch(ziele[0]) if len(ziele) == 1 else None
+        koerper = lokal[int(koerper.group(1))] if koerper else None
+        if woerter != ["cat"] or here or ausgaben or not isinstance(koerper, Heredoc):
+            return None
+        if koerper.marken and any(z in koerper.skript for z in ("$", "`", "\\", MARKE_AUF)):
+            return None
+        if koerper.strich:
+            return "\n".join(zeile.lstrip("\t") for zeile in koerper.skript.split("\n"))
+        return koerper.skript
+
     def ist_mktemp(self, roh):
         """True, wenn der Wert genau `$(mktemp …)` ist und der Pfad nach `mktemp_ohne_vorlage` feststeht."""
         m = MARKE.fullmatch(roh)
         if not m:
             return False
-        skripte = self.store[int(m.group(1))]       # `$((…))` hat keins, ein Heredoc zwei Einträge
+        skripte = self.store[int(m.group(1))]       # `$((…))` hat `[]`, ein Heredoc ist ein `Heredoc`
         return len(skripte) == 1 and mktemp_ohne_vorlage(tokens(skripte[0]))
 
     def setze(self, ctx, name, roh):
@@ -885,6 +916,7 @@ class _Lauf:
     def befehl(self, woerter, here, ziele, ausgaben, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe,
                subshell=False):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
+        cd_davor, ctx.cd_davor = ctx.cd_davor, False
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
         umleitungen = [(op, expandiere(roh, ctx), ohne_schutz(roh)) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
         self.gesetzt.update(zuw)
@@ -928,7 +960,8 @@ class _Lauf:
             name=name, args=[expandiere(a, ctx) for a in args_schutz], args_roh=args_roh,
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
-            umleitungen=umleitungen))
+            umleitungen=umleitungen, cd_fehlerzweig=name == "exit" and trenner == "||" and cd_davor))
+        ctx.cd_davor = name == "cd"
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_schutz:
@@ -1030,6 +1063,17 @@ def zerlege(befehl, cwd, env):
     sich nicht zerlegen lässt, und `Blockiert("NS-HOOK")` bei mehr als `MAX_TIEFE` Verschachtelungsebenen.
     """
     return _analysiere(befehl, cwd, env).befehle
+
+
+# `befehle` wie bei `zerlege`; `cat_heredoc(roh_wort)` liefert den Heredoc-Körper eines Worts `$(cat <<…)` (`_Lauf.cat_heredoc`).
+Zerlegung = namedtuple("Zerlegung", "befehle cat_heredoc")
+
+
+def zerlege_mit_text(befehl, cwd, env):
+    """Wie `zerlege`, dazu `Zerlegung.cat_heredoc` für Wörter, die der Befehl als `"$(cat <<'EOF' … EOF)"` übergibt
+    (`Befehl.args_roh`). Wirft wie `zerlege`."""
+    lauf = _analysiere(befehl, cwd, env)
+    return Zerlegung(lauf.befehle, lauf.cat_heredoc)
 
 
 def gesetzte_variablen(befehl):

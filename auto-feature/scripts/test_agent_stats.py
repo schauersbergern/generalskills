@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests für agent-stats.py. Aufruf: python3 auto-feature/scripts/test_agent_stats.py"""
+import ast
 import json
 import os
 import re
@@ -1735,6 +1736,177 @@ class TestsImDiff(Basis):
         daten = {"konten": konten, "owner": {"beispiel-a": dict(mit(body=None), konto="konto-a")}}
         r = self.tid("--owner", "beispiel-a:konto-a", daten=daten)
         self.assertEqual(self.tabelle(r)[-1][:3], ["gesamt", "alle", "1"])
+
+
+def rollen_aus_skript():
+    """`ROLLEN` aus agent-stats.py, per `ast` gelesen wie der Hook `NS-ROLLE` (nicht per Import)."""
+    with open(SKRIPT, encoding="utf-8") as f:
+        baum = ast.parse(f.read())
+    for knoten in baum.body:
+        if isinstance(knoten, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "ROLLEN"
+                                                  for t in knoten.targets):
+            return ast.literal_eval(knoten.value)
+    raise AssertionError("ROLLEN steht nicht als Literal in agent-stats.py")
+
+
+TYP_ZEILE = re.compile(r'typ=(\S+) model=(\S+) rolle="([^"]*)" beschreibung="([^"]*)"'
+                       r'(?: weg=(\S+) danach=(\S+))?(?: hinweis="([^"]*)")?')
+
+# Erwartungen aus der heutigen Prosa abgeschrieben (SKILL.md, Messphase Opus-Effort und Effort-Regel mit Messphase
+# Implementierer und Fix-Runden), nicht aus dem Code von `typ`:
+# (Fall, Rolle, Argumente, Typ, Rolle im Namen, weg, danach, Hinweis)
+OHNE = None
+HINWEIS_M = "Impl-M-Zeile auf abgebrochen setzen"
+TYP_FAELLE = [
+    # Messphase Opus-Effort: gerade TF-Nummer (erste Ziffernfolge, TF2a zählt als 2) opus-high mit -H-Rolle
+    ("Spec gerade", "spec-review", "--tf TF2 --runde 1", "opus-high", "Spec-Review-H R1", OHNE, OHNE, OHNE),
+    ("Plan gerade, Buchstabe", "plan-review", "--tf TF2a --runde 2", "opus-high", "Plan-Review-H R2", OHNE, OHNE, OHNE),
+    ("Spec ungerade", "spec-review", "--tf TF1 --runde 2", "opus-xhigh", "Spec-Review R2", OHNE, OHNE, OHNE),
+    ("Plan ungerade", "plan-review", "--tf TF3 --runde 1", "opus-xhigh", "Plan-Review R1", OHNE, OHNE, OHNE),
+    ("TF10 ist gerade (Ziffernfolge, nicht erste Ziffer)", "spec-review", "--tf TF10 --runde 1", "opus-high",
+     "Spec-Review-H R1", OHNE, OHNE, OHNE),
+    # Implementierung: mechanisch sonnet-high, Rolle Impl, auch bei ungerader Nummer
+    ("mechanisch ungerade", "impl", "--tf TF3 --task T5 --mechanisch", "sonnet-high", "Impl T5", OHNE, OHNE, OHNE),
+    ("mechanisch gerade", "impl", "--tf TF3 --task T2 --mechanisch", "sonnet-high", "Impl T2", OHNE, OHNE, OHNE),
+    # Sperren, Migrationen, Zustandsautomaten: sonnet-xhigh und Rolle Impl, auch bei gerader Nummer
+    ("Sperre gerade", "impl", "--tf TF3 --task T2 --bereiche sperre", "sonnet-xhigh", "Impl T2", OHNE, OHNE, OHNE),
+    ("Migration ungerade", "impl", "--tf TF3 --task T3 --bereiche db,migration", "sonnet-xhigh", "Impl T3",
+     OHNE, OHNE, OHNE),
+    ("Zustandsautomat gerade", "impl", "--tf TF3 --task T4 --bereiche zustandsautomat", "sonnet-xhigh", "Impl T4",
+     OHNE, OHNE, OHNE),
+    # übrige nicht mechanische Tasks: gerade Impl-M sonnet-high, ungerade Impl-V sonnet-xhigh
+    ("DB gerade", "impl", "--tf TF3 --task T2 --bereiche db", "sonnet-high", "Impl-M T2", OHNE, OHNE, OHNE),
+    ("Job ungerade", "impl", "--tf TF3 --task T3 --bereiche job", "sonnet-xhigh", "Impl-V T3", OHNE, OHNE, OHNE),
+    ("Raw SQL gerade", "impl", "--tf TF3 --task T6 --bereiche rawsql", "sonnet-high", "Impl-M T6", OHNE, OHNE, OHNE),
+    ("Zweifel gerade", "impl", "--tf TF3 --task T2", "sonnet-high", "Impl-M T2", OHNE, OHNE, OHNE),
+    ("Zweifel ungerade", "impl", "--tf TF3 --task T1", "sonnet-xhigh", "Impl-V T1", OHNE, OHNE, OHNE),
+    ("Task-ID mit Buchstabe unverändert", "impl", "--tf TF3 --task T2a", "sonnet-high", "Impl-M T2a", OHNE, OHNE, OHNE),
+    ("T1+T2 zählt als 1", "impl", "--tf TF3 --task T1+T2 --bereiche db", "sonnet-xhigh", "Impl-V T1+T2",
+     OHNE, OHNE, OHNE),
+    ("Task 9a zählt als 9", "impl", "--tf TF3 --task Task 9a", "sonnet-xhigh", "Impl-V Task 9a", OHNE, OHNE, OHNE),
+    ("T10 ist gerade", "impl", "--tf TF3 --task T10 --bereiche db", "sonnet-high", "Impl-M T10", OHNE, OHNE, OHNE),
+    # Task-Review: xhigh nur bei Sperren oder Migrationen (nicht bei Zustandsautomaten)
+    ("Task-Review Sperre", "task-review", "--tf TF3 --task T2 --bereiche sperre", "sonnet-xhigh", "Task-Review T2",
+     OHNE, OHNE, OHNE),
+    ("Task-Review Migration", "task-review", "--tf TF3 --task T3 --bereiche db,migration", "sonnet-xhigh",
+     "Task-Review T3", OHNE, OHNE, OHNE),
+    ("Task-Review übrige Bereiche", "task-review", "--tf TF3 --task T2 --bereiche db,job,zustandsautomat,rawsql",
+     "sonnet-high", "Task-Review T2", OHNE, OHNE, OHNE),
+    ("Task-Review ohne Bereich", "task-review", "--tf TF3 --task T2a", "sonnet-high", "Task-Review T2a",
+     OHNE, OHNE, OHNE),
+    # Re-Review: immer sonnet-high
+    ("Re-Review R1", "re-review", "--tf TF3 --task T2 --korrektur 1", "sonnet-high", "Re-Review T2 R1", OHNE, OHNE, OHNE),
+    ("Re-Review R2", "re-review", "--tf TF3 --task T3a --korrektur 2", "sonnet-high", "Re-Review T3a R2",
+     OHNE, OHNE, OHNE),
+    # Fix: bis 250k Fortsetzung in der Zeile des Implementierers, darüber frischer Fixer mit dessen Typ
+    ("Fix Impl-V 250000", "fix", "--tf TF3 --task T3 --kontext 250000 --impl Impl-V", "sonnet-xhigh", "Impl-V T3",
+     "fortsetzung", "re-review", OHNE),
+    ("Fix Impl-V 250001", "fix", "--tf TF3 --task T3 --kontext 250001 --impl Impl-V", "sonnet-xhigh", "Fix T3",
+     "frisch", "re-review", OHNE),
+    ("Fix Impl-V mit neuer Logik, kein Ausnahmefall", "fix",
+     "--tf TF3 --task T3 --kontext 100000 --impl Impl-V --neue-logik --bereiche job", "sonnet-xhigh", "Impl-V T3",
+     "fortsetzung", "re-review", OHNE),
+    ("Fix Impl-M 250000", "fix", "--tf TF3 --task T2a --kontext 250000 --impl Impl-M", "sonnet-high", "Impl-M T2a",
+     "fortsetzung", "re-review", OHNE),
+    ("Fix Impl-M 250001", "fix", "--tf TF3 --task T2a --kontext 250001 --impl Impl-M", "sonnet-high", "Fix T2a",
+     "frisch", "re-review", OHNE),
+    ("Fix Impl-M mit neuer Logik und DB: keine Ausnahme", "fix",
+     "--tf TF3 --task T2 --kontext 100000 --impl Impl-M --neue-logik --bereiche db", "sonnet-high", "Impl-M T2",
+     "fortsetzung", "re-review", OHNE),
+    ("Fix Impl-M mit Sperre", "fix", "--tf TF3 --task T2 --kontext 100000 --impl Impl-M --bereiche sperre",
+     "sonnet-xhigh", "Fix T2", "frisch", "task-review", HINWEIS_M),
+    ("Fix Impl-M mit Migration, großer Kontext", "fix",
+     "--tf TF3 --task T2 --kontext 300000 --impl Impl-M --bereiche db,migration", "sonnet-xhigh", "Fix T2",
+     "frisch", "task-review", HINWEIS_M),
+    ("Fix Impl-M mit Zustandsautomat", "fix",
+     "--tf TF3 --task T2 --kontext 100000 --impl Impl-M --bereiche zustandsautomat", "sonnet-xhigh", "Fix T2",
+     "frisch", "task-review", HINWEIS_M),
+    ("Fix sonnet-high mit neuer Logik", "fix", "--tf TF3 --task T2 --kontext 100000 --impl-typ sonnet-high --neue-logik",
+     "sonnet-xhigh", "Fix T2", "frisch", "task-review", OHNE),
+    ("Fix sonnet-high mit xhigh-Bereich", "fix", "--tf TF3 --task T2 --kontext 100000 --impl-typ sonnet-high --bereiche job",
+     "sonnet-xhigh", "Fix T2", "frisch", "task-review", OHNE),
+    ("Fix sonnet-high ohne Ausnahme 250000", "fix", "--tf TF3 --task T2 --kontext 250000 --impl-typ sonnet-high",
+     "sonnet-high", "Impl T2", "fortsetzung", "re-review", OHNE),
+    ("Fix sonnet-high ohne Ausnahme 250001", "fix", "--tf TF3 --task T2 --kontext 250001 --impl-typ sonnet-high",
+     "sonnet-high", "Fix T2", "frisch", "re-review", OHNE),
+    ("Fix sonnet-xhigh mit neuer Logik, kein Ausnahmefall", "fix",
+     "--tf TF3 --task T3 --kontext 100000 --impl-typ sonnet-xhigh --neue-logik --bereiche rawsql", "sonnet-xhigh",
+     "Impl T3", "fortsetzung", "re-review", OHNE),
+    # Härtung, Fix der Härtung, Design-Pass: immer sonnet-xhigh
+    ("Härtung", "haertung", "--tf TF3", "sonnet-xhigh", "Härtung", OHNE, OHNE, OHNE),
+    ("Fix Härtung", "fix-haertung", "--tf TF3", "sonnet-xhigh", "Fix Härtung", OHNE, OHNE, OHNE),
+    ("Design-Pass", "design-pass", "--tf TF3", "sonnet-xhigh", "Design-Pass", OHNE, OHNE, OHNE),
+]
+
+
+class Typ(Basis):
+    """`agent-stats.py typ` als Kindprozess, ohne Mock (TF3-D4)."""
+
+    def lauf_typ(self, rolle, argumente):
+        # Aufteilung an Leerzeichen, nur der Wert von --task darf eines enthalten („Task 9a“)
+        teile = re.split(r" (?=--)", argumente)
+        args = []
+        for teil in teile:
+            name, _, wert = teil.partition(" ")
+            args.extend([name, wert] if wert else [name])
+        return lauf("typ", rolle, *args)
+
+    @staticmethod
+    def meldung(r):
+        """Die Fehlerzeile: die „usage“-Zeilen von argparse nennen jede Option, beweisen also nichts."""
+        return r.stderr.strip().splitlines()[-1]
+
+    def test_typ_gleich_prosa_tabelle(self):
+        rollen = rollen_aus_skript()
+        for fall, rolle, argumente, typ, name, weg, danach, hinweis in TYP_FAELLE:
+            with self.subTest(fall=fall):
+                r = self.lauf_typ(rolle, argumente)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr, "")
+                self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+                m = TYP_ZEILE.fullmatch(r.stdout.rstrip("\n"))
+                self.assertIsNotNone(m, r.stdout)
+                tf = re.search(r"--tf (\S+)", argumente).group(1)
+                modell = "opus" if typ.startswith("opus-") else "sonnet"
+                self.assertEqual(m.groups(), (typ, modell, name, f"{tf} {name}", weg, danach, hinweis))
+                # NS-ROLLE sperrte den Agent-Aufruf, wenn das erste Wort der Rolle nicht in ROLLEN steht
+                self.assertIn(name.split()[0], rollen)
+
+    def test_typ_widerspruch_exit_2(self):
+        faelle = {
+            "mechanisch mit Bereich": ("impl", "--tf TF3 --task T1 --mechanisch --bereiche db",
+                                       ("--mechanisch", "--bereiche")),
+            "impl mit impl-typ": ("fix", "--tf TF3 --task T2 --kontext 1000 --impl Impl-M --impl-typ sonnet-high",
+                                  ("--impl", "--impl-typ")),
+        }
+        for fall, (rolle, argumente, worte) in faelle.items():
+            with self.subTest(fall=fall):
+                r = self.lauf_typ(rolle, argumente)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(r.stdout, "")
+                for wort in worte:  # die Meldung nennt beide Seiten
+                    self.assertIn(wort, self.meldung(r))
+
+    def test_typ_pflichtargumente_und_ungueltige_werte_exit_2(self):
+        # Fall: (Rolle, Argumente, Wort in der Meldung) mit dem Fehler, den ein stiller Durchlass im Betrieb auslöste
+        faelle = {
+            # Name `Impl-M T<n>` ohne TF: NS-ROLLE sperrt den Agent-Aufruf (Präfix fehlt)
+            "tf fehlt": ("impl", "--task T2", "--tf"),
+            "task fehlt": ("task-review", "--tf TF3", "--task"),
+            # Name `Spec-Review R` ohne Runde: `bewerte` findet die Zeile nicht
+            "runde fehlt": ("spec-review", "--tf TF3", "--runde"),
+            "korrektur fehlt": ("re-review", "--tf TF3 --task T2", "--korrektur"),
+            # ein Tippfehler im Bereich ließe den xhigh-Zwang still fallen (Impl ohne xhigh)
+            "Bereich unbekannt": ("impl", "--tf TF3 --task T2 --bereiche datenbank", "datenbank"),
+            # Anführungszeichen zerbrächen die Zeile rolle="…"
+            "task mit Anführungszeichen": ("impl", '--tf TF3 --task T2"x', "--task"),
+        }
+        for fall, (rolle, argumente, wort) in faelle.items():
+            with self.subTest(fall=fall):
+                r = self.lauf_typ(rolle, argumente)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual(r.stdout, "")
+                self.assertIn(wort, self.meldung(r))
 
 
 if __name__ == "__main__":

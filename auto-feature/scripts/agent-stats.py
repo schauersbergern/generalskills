@@ -17,6 +17,13 @@ Lesen geändert hat (Abbruch mit Meldung, Befehl wiederholen); Skripte aus der Z
   agent-stats.py stamp <datei> [--stand "generalskills@abc1234 (…)"] [--hinweis "…"] [--ersetzen]
   agent-stats.py threads <local_…|cli-uuid|self> … [--subagents] [--md]
   agent-stats.py tests-im-diff --owner <owner>[:<konto>] [--owner …] [--stichtag YYYY-MM-DD]
+  agent-stats.py typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche db,sperre,…]
+      [--mechanisch] [--impl Impl-M|Impl-V | --impl-typ sonnet-high|sonnet-xhigh] [--kontext <tokens>] [--neue-logik]
+
+typ liefert Agent-Typ und Rolle nach der Effort-Regel des Skills auto-feature (Spec TF3 § 4.6) in einer Zeile:
+`typ=<agent-typ> model=<opus|sonnet> rolle="<Rolle>" beschreibung="<TF> <Rolle>"`, bei fix zusätzlich `weg=` und
+`danach=` (und `hinweis=`). `<rolle>`: spec-review, plan-review, impl, task-review, re-review, fix, haertung,
+fix-haertung, design-pass. Fehlende Pflichtargumente und Widersprüche enden mit Exit 2 und Meldung.
 
 Umgebung: AGENT_STATS_GIT_TIMEOUT (Sekunden je git-Aufruf, Standard 10; gültig 0 < t <= 86400, sonst gilt git als
 nicht verfügbar); AGENT_STATS_REPOS (Ordner für summarize-all wie --repos, mit : getrennt); AGENT_STATS_GH
@@ -1289,6 +1296,147 @@ def cmd_tests_im_diff(a):
     print("\n".join(zeilen))
 
 
+# ---- typ: Agent-Typ und Rolle nach der Effort-Regel (Spec TF3 § 4.6) -------------------------------------------------
+
+TYP_ROLLEN = ("spec-review", "plan-review", "impl", "task-review", "re-review", "fix", "haertung", "fix-haertung",
+              "design-pass")
+TYP_BEREICHE = ("db", "sperre", "job", "zustandsautomat", "migration", "rawsql")
+# Pflichtargumente je Rolle (`--tf` steht in der Beschreibung jeder Rolle)
+TYP_PFLICHT = {"spec-review": ("tf", "runde"), "plan-review": ("tf", "runde"), "impl": ("tf", "task"),
+               "task-review": ("tf", "task"), "re-review": ("tf", "task", "korrektur"),
+               "fix": ("tf", "task", "kontext"), "haertung": ("tf",), "fix-haertung": ("tf",),
+               "design-pass": ("tf",)}
+# Impl in diesen Bereichen bleibt `Impl` auf sonnet-xhigh, außerhalb der Messphase Implementierer; derselbe Satz
+# entscheidet, ob ein Fix die Messfähigkeit eines `Impl-M`-Tasks bricht.
+BEREICHE_OHNE_MESSUNG = {"sperre", "migration", "zustandsautomat"}
+BEREICHE_TASK_REVIEW_XHIGH = {"sperre", "migration"}
+FIX_KONTEXT_GRENZE = 250000  # „etwa 250k“ der Effort-Regel; darüber schreibt ein frischer Fixer
+TYP_ID = re.compile(r"[A-Za-z0-9+._-]+(?: [A-Za-z0-9+._-]+)*")  # ohne Anführungszeichen: die Ausgabezeile quotet
+
+
+class TypFehler(Exception):
+    """Pflichtargument fehlt oder Widerspruch: Exit 2 mit Meldung."""
+
+
+def typ_tf(text):
+    if not re.fullmatch(r"TF\d+[A-Za-z0-9_]*", text):
+        raise argparse.ArgumentTypeError(f"{text!r}: TF<n> mit Ziffer erwartet (z. B. TF3, TF2a)")
+    return text
+
+
+def typ_task(text):
+    if not TYP_ID.fullmatch(text) or not re.search(r"\d", text):
+        raise argparse.ArgumentTypeError(f"{text!r}: Task-ID mit Ziffer ohne Sonderzeichen erwartet "
+                                         "(z. B. T2, T2a, T1+T2)")
+    return text
+
+
+def typ_zahl(minimum, maximum=None):
+    """Ganzzahl-Typ für argparse mit Grenzen; außerhalb endet `typ` mit Exit 2."""
+    def pruefe(text):
+        try:
+            wert = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r}: Ganzzahl erwartet") from None
+        if wert < minimum or (maximum is not None and wert > maximum):
+            bereich = f"mindestens {minimum}" if maximum is None else f"{minimum} bis {maximum}"
+            raise argparse.ArgumentTypeError(f"{wert}: {bereich} erwartet")
+        return wert
+    return pruefe
+
+
+def typ_bereiche(text):
+    liste = [b for b in text.split(",") if b]
+    unbekannt = [b for b in liste if b not in TYP_BEREICHE]
+    if unbekannt:
+        raise argparse.ArgumentTypeError(f"{', '.join(unbekannt)}: unbekannter Bereich "
+                                         f"(erlaubt: {', '.join(TYP_BEREICHE)})")
+    return liste
+
+
+def erste_zahl(text):
+    """Erste Ziffernfolge („TF2a“ → 2, „T1+T2“ → 1, „TF10“ → 10), die Parität der Messphasen."""
+    return int(re.search(r"\d+", text).group())
+
+
+def typ_fuer(a):
+    """Agent-Typ und Rolle nach der Effort-Regel; `a` trägt die Argumente von `typ`. Wirft `TypFehler`."""
+    for name in TYP_PFLICHT[a.rolle]:
+        if getattr(a, name) is None:
+            raise TypFehler(f"typ {a.rolle}: --{name.replace('_', '-')} fehlt")
+    bereiche = set(a.bereiche or ())
+    if a.mechanisch and bereiche:
+        raise TypFehler("--mechanisch widerspricht --bereiche: ein Task mit Bereich ist nicht mechanisch "
+                        "(Zweifelsregel der Effort-Regel); --mechanisch oder --bereiche weglassen")
+    if a.impl and a.impl_typ:
+        raise TypFehler("--impl widerspricht --impl-typ: Messphasen-Rolle (--impl) oder Typ außerhalb der "
+                        "Messphase (--impl-typ) angeben, nicht beides")
+    ergebnis = {}
+    if a.rolle in ("spec-review", "plan-review"):
+        gerade = erste_zahl(a.tf) % 2 == 0  # Messphase Opus-Effort: gerade TF-Nummer opus-high mit Rolle …-H
+        titel = "Spec-Review" if a.rolle == "spec-review" else "Plan-Review"
+        typ = "opus-high" if gerade else "opus-xhigh"
+        name = f"{titel}{'-H' if gerade else ''} R{a.runde}"
+    elif a.rolle == "impl":
+        if a.mechanisch:
+            typ, name = "sonnet-high", f"Impl {a.task}"
+        elif bereiche & BEREICHE_OHNE_MESSUNG:
+            typ, name = "sonnet-xhigh", f"Impl {a.task}"
+        elif erste_zahl(a.task) % 2 == 0:  # Messphase Implementierer: gerade Impl-M auf sonnet-high
+            typ, name = "sonnet-high", f"Impl-M {a.task}"
+        else:
+            typ, name = "sonnet-xhigh", f"Impl-V {a.task}"
+    elif a.rolle == "task-review":
+        typ = "sonnet-xhigh" if bereiche & BEREICHE_TASK_REVIEW_XHIGH else "sonnet-high"
+        name = f"Task-Review {a.task}"
+    elif a.rolle == "re-review":
+        typ, name = "sonnet-high", f"Re-Review {a.task} R{a.korrektur}"
+    elif a.rolle == "fix":
+        typ, name, ergebnis = typ_fuer_fix(a, bereiche)
+    else:  # haertung, fix-haertung, design-pass: immer sonnet-xhigh
+        typ, name = "sonnet-xhigh", {"haertung": "Härtung", "fix-haertung": "Fix Härtung",
+                                     "design-pass": "Design-Pass"}[a.rolle]
+    return {"typ": typ, "model": TYPEN[typ][0], "rolle": name, "beschreibung": f"{a.tf} {name}", **ergebnis}
+
+
+def typ_fuer_fix(a, bereiche):
+    """(Typ, Rolle, weg/danach/hinweis) eines Fixes: Fortsetzung des Implementierers bis 250k Kontext, sonst frischer
+    Fixer mit dessen Typ; Ausnahme mit frischem sonnet-xhigh-Fixer und vollem Task-Review."""
+    if a.impl is None and a.impl_typ is None:
+        raise TypFehler("typ fix: --impl Impl-M|Impl-V oder --impl-typ sonnet-high|sonnet-xhigh fehlt")
+    if a.impl == "Impl":
+        raise TypFehler("typ fix: --impl Impl nennt keinen Typ; --impl-typ sonnet-high|sonnet-xhigh angeben")
+    impl_rolle, impl_typ = ({"Impl-M": ("Impl-M", "sonnet-high"), "Impl-V": ("Impl-V", "sonnet-xhigh")}[a.impl]
+                            if a.impl else ("Impl", a.impl_typ))
+    if impl_rolle == "Impl-M":  # in der Messphase gilt die Ausnahme nur bei Sperren, Migrationen, Zustandsautomaten
+        ausnahme = bool(bereiche & BEREICHE_OHNE_MESSUNG)
+    else:  # nur ein sonnet-high-Implementierer wird für neue Logik oder einen xhigh-Bereich ersetzt
+        ausnahme = impl_typ == "sonnet-high" and (a.neue_logik or bool(bereiche))
+    if ausnahme:
+        ergebnis = {"weg": "frisch", "danach": "task-review"}
+        if impl_rolle == "Impl-M":
+            ergebnis["hinweis"] = "Impl-M-Zeile auf abgebrochen setzen"
+        return "sonnet-xhigh", f"Fix {a.task}", ergebnis
+    if a.kontext <= FIX_KONTEXT_GRENZE:
+        return impl_typ, f"{impl_rolle} {a.task}", {"weg": "fortsetzung", "danach": "re-review"}
+    return impl_typ, f"Fix {a.task}", {"weg": "frisch", "danach": "re-review"}
+
+
+def cmd_typ(a):
+    try:
+        t = typ_fuer(a)
+    except TypFehler as e:
+        print(f"agent-stats.py: {e}", file=sys.stderr)
+        sys.exit(2)
+    zeile = [f"typ={t['typ']}", f"model={t['model']}", f'rolle="{t["rolle"]}"', f'beschreibung="{t["beschreibung"]}"']
+    for schluessel in ("weg", "danach"):
+        if schluessel in t:
+            zeile.append(f"{schluessel}={t[schluessel]}")
+    if "hinweis" in t:
+        zeile.append(f'hinweis="{t["hinweis"]}"')
+    print(" ".join(zeile))
+
+
 def main():
     # Ein- und Ausgabe immer UTF-8, nicht nach Locale: Tabellen und Meldungen tragen „–“, „Σ“ und „Δ“, und `bewerte`
     # liest UTF-8 von stdin. Unter einer Nicht-UTF-8-Locale bräche die Ausgabe sonst mit UnicodeEncodeError ab, und
@@ -1363,6 +1511,21 @@ def main():
                    help="GitHub-Owner, optional mit gh-Konto (Token aus `gh auth token --user`); mehrfach")
     s.add_argument("--stichtag", type=stichtag_datum, metavar="YYYY-MM-DD", help="getrennt nach Erstellung vor und ab diesem Datum (UTC)")
     s.set_defaults(fn=cmd_tests_im_diff)
+
+    s = sub.add_parser("typ", help="Agent-Typ und Rolle nach der Effort-Regel (eine Zeile, Spec TF3 § 4.6)")
+    s.add_argument("rolle", choices=TYP_ROLLEN)
+    s.add_argument("--tf", type=typ_tf, metavar="TF<n>")
+    s.add_argument("--task", type=typ_task, metavar="T<n>", help="Task-ID unverändert (T2a, T1+T2); die Parität gilt für die erste Ziffernfolge")
+    s.add_argument("--runde", type=typ_zahl(1), help="Review-Runde (spec-review, plan-review)")
+    s.add_argument("--korrektur", type=typ_zahl(1, 2), help="Korrekturdurchlauf 1 oder 2 (re-review)")
+    s.add_argument("--bereiche", type=typ_bereiche, metavar=",".join(TYP_BEREICHE),
+                   help="Bereiche des Tasks, bei fix die des Fixes (mit , getrennt)")
+    s.add_argument("--mechanisch", action="store_true", help="Task ohne neue Verzweigung, Invariante oder Abfrage")
+    s.add_argument("--impl", choices=("Impl", "Impl-M", "Impl-V"), help="Messphasen-Rolle des Implementierers (fix)")
+    s.add_argument("--impl-typ", choices=("sonnet-high", "sonnet-xhigh"), help="Typ des Implementierers außerhalb der Messphase (fix)")
+    s.add_argument("--kontext", type=typ_zahl(0), help="subagent_tokens der letzten Notification des Implementierers (fix)")
+    s.add_argument("--neue-logik", action="store_true", help="der Fix bringt eine neue Verzweigung, Invariante oder Abfrage")
+    s.set_defaults(fn=cmd_typ)
 
     a = p.parse_args()
     a.fn(a)
