@@ -155,6 +155,23 @@ class Probe(FixerTestBasis):
         self.git("commit", "-q", "-m", "alles")
         self.assertFrei(self.bash("git clean -fd"))
 
+    def test_branch_mit_namen_eines_geaenderten_pfads_frei(self):
+        """`git checkout docs` wechselt auf den Branch `docs`, auch wenn `docs/` uncommittete Änderungen hat (git löst ein Argument
+        ohne `--` zuerst als Branch auf); ein Fehlblock hielte den Fixer beim Branch-Wechsel an."""
+        os.makedirs(os.path.join(self.echt, "docs"))
+        self.schreibe("docs/x.md", "x\n")
+        self.git("add", "docs")
+        self.git("commit", "-q", "-m", "docs")
+        self.git("branch", "docs")
+        self.schreibe("docs/x.md", "fix\n")
+        for befehl in ("git checkout docs", "git checkout -b neu docs", "git checkout -q docs"):
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        # Mit `--` ist es ein Pfad, und neben dem Branch bleibt ein weiterer Pfad ein Pfad.
+        for befehl in ("git checkout -- docs", "git checkout docs -- docs/x.md", "git checkout docs docs/x.md"):
+            with self.subTest(gesperrt=befehl):
+                self.assertRegel(self.bash(befehl), "NS-PROBE", "docs/x.md")
+
     def test_unversioniertes_und_ignoriertes(self):
         """Reset, Stash, `checkout -f` und `clean` lassen nicht Gemeintes liegen: ein Fehlblock auf Unversioniertem hielte den
         Fixer an, ein Durchlass bei `stash -u`, `clean -x` verlöre es."""

@@ -684,8 +684,9 @@ def _probe_umfang(sub: str, rest: list):
     `stash -u`, `stash -a`).
 
     `checkout <x>` ohne `--` (auch `-b <neu> <start>`) gilt als Pfad-Rücknahme, wenn `<x>` bei `git status -- <x>` eine
-    Änderung zeigt; ein Branchname zeigt keine (git selbst verweigert ein Argument, das Datei und Branch zugleich ist).
-    Ein nicht bestimmbares Argument ohne `--` gilt als Branch."""
+    Änderung zeigt. Ein Argument, das als lokaler Branch existiert, nimmt `_ohne_branches` wieder heraus (git löst es ohne `--`
+    zuerst als Branch auf, auch wenn ein Pfad gleichen Namens geändert ist). Ein nicht bestimmbares Argument ohne `--` gilt als
+    Branch."""
     optionen = subagent._vor_doppelstrich(rest)
     kurz_mit_wert = KURZ_MIT_WERT.get(sub, "")
     kurz = "".join(_buendel(a, kurz_mit_wert)[0] for a in optionen)           # die Kurzoptionen, ohne Werte von Optionen
@@ -720,6 +721,16 @@ def _probe_umfang(sub: str, rest: list):
         zaehlung = NUR_IGNORIERT if "X" in kurz else UNVERSIONIERT_UND_IGNORIERT if "x" in kurz else NUR_UNVERSIONIERT
         return _ohne_unbestimmt(_positionale(rest, kurz_mit_wert, ("--exclude",))), zaehlung
     return None
+
+
+def _ohne_branches(git, sub: str, rest: list, probe: tuple):
+    """`probe` von `_probe_umfang` ohne die Argumente von `checkout` (ohne `--`), die ein lokaler Branch sind
+    (`git rev-parse --verify --quiet refs/heads/<x>`); bleibt kein Pfad übrig, None."""
+    pfade, zaehlung = probe
+    if sub != "checkout" or "--" in rest or not pfade:
+        return probe
+    pfade = [p for p in pfade if git(["rev-parse", "--verify", "--quiet", f"refs/heads/{p}"]).returncode != 0]
+    return (pfade, zaehlung) if pfade else None
 
 
 def _push_erzwingt(rest: list) -> bool:
@@ -784,8 +795,9 @@ def _fixer_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
                 return laeufer.git([*git_opts, *args], wo_git, env_extra)
 
             befunde = []
-            if probe is not None:
-                zeilen = _aenderungen(git, probe[0], probe[1], ort)
+            umfang = _ohne_branches(git, sub, rest, probe) if probe is not None else None
+            if umfang is not None:
+                zeilen = _aenderungen(git, umfang[0], umfang[1], ort)
                 if zeilen:
                     befunde.append(("NS-PROBE", f"git {sub} verwürfe uncommittete Änderungen (z. B. `{zeilen[0]}`)",
                                     ERSATZ_PROBE))
