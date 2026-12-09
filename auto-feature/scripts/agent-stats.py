@@ -18,11 +18,11 @@ Lesen geändert hat (Abbruch mit Meldung, Befehl wiederholen); Skripte aus der Z
   agent-stats.py threads <local_…|cli-uuid|self> … [--subagents] [--md]
   agent-stats.py tests-im-diff --owner <owner>[:<konto>] [--owner …] [--stichtag YYYY-MM-DD]
   agent-stats.py typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche db,sperre,…]
-      [--mechanisch] [--impl Impl-M|Impl-V | --impl-typ sonnet-high|sonnet-xhigh] [--kontext <tokens>] [--neue-logik]
+      [--mechanisch] [--impl-typ sonnet-high|sonnet-xhigh] [--kontext <tokens>]
 
 typ liefert Agent-Typ und Rolle nach der Effort-Regel des Skills auto-feature (Spec TF3 § 4.6) in einer Zeile:
 `typ=<agent-typ> model=<opus|sonnet> rolle="<Rolle>" beschreibung="<TF> <Rolle>"`, bei fix zusätzlich `weg=` und
-`danach=` (und `hinweis=`). `<rolle>`: spec-review, plan-review, impl, task-review, re-review, fix, haertung,
+`danach=`. `<rolle>`: spec-review, plan-review, impl, task-review, re-review, fix, haertung,
 fix-haertung, design-pass, abnahme (--runde 1 oder 2), fix-abnahme. Fehlende Pflichtargumente und Widersprüche
 enden mit Exit 2 und Meldung.
 
@@ -64,15 +64,19 @@ SPALTEN_ALT = SPALTEN[:16]
 SPALTEN_17 = SPALTEN[:17]
 TYPEN = {"opus-xhigh": ("opus", "xhigh"), "opus-high": ("opus", "high"),
          "sonnet-xhigh": ("sonnet", "xhigh"), "sonnet-high": ("sonnet", "high")}
-# Laufende Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes
-# Wort) und Agent-Typ, gezählt ab „seit“ (Zeitpunkt der Zeile). Ziel = bewertete Zeilen je Gruppe bzw.
-# bei art „impl“ Tasks mit bewertetem Task-Review. Danach entscheidet der User über die Regel.
+# Messphasen (Skill auto-feature): Gruppe A gegen Vergleichsgruppe B, je Gruppe Rolle (erstes Wort) und
+# Agent-Typ, gezählt ab „seit“ (Zeitpunkt der Zeile) und, bei einer abgeschlossenen Messphase, bis „ende“
+# (Tag der Entscheidung, einschließlich). Ziel = bewertete Zeilen je Gruppe bzw. bei art „impl“ Tasks mit
+# bewertetem Task-Review. Danach entscheidet der User über die Regel und trägt „ende“ ein. Auch dann wird die Phase
+# bei jedem Aufruf neu gerechnet (kein Schnappschuss): „Zeitpunkt“ ist das Ende des Transkripts, und `import` schreibt
+# es bei einer Fix-Runde per SendMessage fort. Ein Implementierer, der nach „ende“ weiterläuft, verlässt die Phase,
+# n sinkt unter den im Skill festgehaltenen Stand.
 MESSPHASEN = [
-    {"name": "Opus-Effort Spec-Review", "seit": "2026-12-01", "ziel": 20, "art": "review",
+    {"name": "Opus-Effort Spec-Review", "seit": "2026-12-01", "ende": "2026-12-09", "ziel": 20, "art": "review",
      "a": ("Spec-Review-H", "opus-high"), "b": ("Spec-Review", "opus-xhigh")},
-    {"name": "Opus-Effort Plan-Review", "seit": "2026-12-01", "ziel": 20, "art": "review",
+    {"name": "Opus-Effort Plan-Review", "seit": "2026-12-01", "ende": "2026-12-09", "ziel": 20, "art": "review",
      "a": ("Plan-Review-H", "opus-high"), "b": ("Plan-Review", "opus-xhigh")},
-    {"name": "Implementierer", "seit": "2026-12-01", "ziel": 20, "art": "impl",
+    {"name": "Implementierer", "seit": "2026-12-01", "ende": "2026-12-09", "ziel": 20, "art": "impl",
      "a": ("Impl-M", "sonnet-high"), "b": ("Impl-V", "sonnet-xhigh")},
 ]
 # Ordner, die die Suche nach Statistik-Dateien in Repos überspringt (Abhängigkeiten, Build). Worktree-Kopien
@@ -708,7 +712,7 @@ def je_lauf(n, nenner):
 
 
 def messphasen(rows):
-    """Stand der laufenden Messphasen aus MESSPHASEN."""
+    """Stand der Messphasen aus MESSPHASEN, laufende und abgeschlossene."""
     def tasknr(rolle):
         """Identität des Tasks aus der vollen Kennung: T6a und T6b sind zwei Tasks, T1+2 und T1+T2 einer."""
         m = re.search(r"\bT(\d+[a-z]*(?:\+T?\d+[a-z]*)*)", rolle, re.I)
@@ -725,7 +729,8 @@ def messphasen(rows):
         ns = []
         for g, t in (m["a"], m["b"]):
             v = [r for r in rows if r["gruppe"] == g and r["typ"] == t and not r["abgebrochen"]
-                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", r["zeit"]) and r["zeit"] >= m["seit"]]
+                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", r["zeit"]) and r["zeit"] >= m["seit"]
+                 and (m.get("ende") is None or r["zeit"] <= m["ende"])]
             if m["art"] == "review":
                 bew = [r for r in v if r["bwk"]]
                 betr = [r for r in v if r["betr"] is not None]
@@ -759,7 +764,10 @@ def messphasen(rows):
             out.append(zeile_md([m["name"], g, t, f"{n} ({m['ziel']})", *werte,
                                  median_text([r["delta"] for r in basis]),
                                  median_text([r.get("ie") for r in basis])]))
-        if min(ns) >= m["ziel"]:
+        if m.get("ende"):
+            status.append(f"{m['name']}: abgeschlossen am {m['ende']} ({ns[0]} und {ns[1]}), "
+                          f"Regel festgeschrieben (Skill auto-feature, Effort-Regel).")
+        elif min(ns) >= m["ziel"]:
             status.append(f"**{m['name']}: Abbruchkriterium erreicht ({ns[0]} und {ns[1]}), "
                           f"Entscheidung des Users fällig.**")
         else:
@@ -1481,9 +1489,9 @@ TYP_PFLICHT = {"spec-review": ("tf", "runde"), "plan-review": ("tf", "runde"), "
                "fix": ("tf", "task", "kontext"), "haertung": ("tf",), "fix-haertung": ("tf",),
                "design-pass": ("tf",), "abnahme": ("tf",), "fix-abnahme": ("tf",)}
 ABNAHME_MAX_RUNDE = 2  # eine Abnahme und höchstens eine erneute (Spec TF6 § 4.8)
-# Impl in diesen Bereichen bleibt `Impl` auf sonnet-xhigh, außerhalb der Messphase Implementierer; derselbe Satz
-# entscheidet, ob ein Fix die Messfähigkeit eines `Impl-M`-Tasks bricht.
-BEREICHE_OHNE_MESSUNG = {"sperre", "migration", "zustandsautomat"}
+# Implementierungen in diesen Bereichen laufen auf sonnet-xhigh, alle übrigen auf sonnet-high (Ergebnis der Messphase
+# Implementierer, 2026-12-09); derselbe Satz entscheidet, ob ein Fix einen frischen sonnet-xhigh-Fixer braucht.
+BEREICHE_IMPL_XHIGH = {"sperre", "migration", "zustandsautomat"}
 BEREICHE_TASK_REVIEW_XHIGH = {"sperre", "migration"}
 FIX_KONTEXT_GRENZE = 250000  # „etwa 250k“ der Effort-Regel; darüber schreibt ein frischer Fixer
 TYP_ID = re.compile(r"[A-Za-z0-9+._-]+(?: [A-Za-z0-9+._-]+)*")  # ohne Anführungszeichen: die Ausgabezeile quotet
@@ -1529,11 +1537,6 @@ def typ_bereiche(text):
     return liste
 
 
-def erste_zahl(text):
-    """Erste Ziffernfolge („TF2a“ → 2, „T1+T2“ → 1, „TF10“ → 10), die Parität der Messphasen."""
-    return int(re.search(r"\d+", text).group())
-
-
 def typ_fuer(a):
     """Agent-Typ und Rolle nach der Effort-Regel; `a` trägt die Argumente von `typ`. Wirft `TypFehler`."""
     for name in TYP_PFLICHT[a.rolle]:
@@ -1543,24 +1546,14 @@ def typ_fuer(a):
     if a.mechanisch and bereiche:
         raise TypFehler("--mechanisch widerspricht --bereiche: ein Task mit Bereich ist nicht mechanisch "
                         "(Zweifelsregel der Effort-Regel); --mechanisch oder --bereiche weglassen")
-    if a.impl and a.impl_typ:
-        raise TypFehler("--impl widerspricht --impl-typ: Messphasen-Rolle (--impl) oder Typ außerhalb der "
-                        "Messphase (--impl-typ) angeben, nicht beides")
     ergebnis = {}
     if a.rolle in ("spec-review", "plan-review"):
-        gerade = erste_zahl(a.tf) % 2 == 0  # Messphase Opus-Effort: gerade TF-Nummer opus-high mit Rolle …-H
+        # Ergebnis der Messphase Opus-Effort (2026-12-09): opus-high findet gleich viel bei etwa halben Kosten
         titel = "Spec-Review" if a.rolle == "spec-review" else "Plan-Review"
-        typ = "opus-high" if gerade else "opus-xhigh"
-        name = f"{titel}{'-H' if gerade else ''} R{a.runde}"
+        typ, name = "opus-high", f"{titel} R{a.runde}"
     elif a.rolle == "impl":
-        if a.mechanisch:
-            typ, name = "sonnet-high", f"Impl {a.task}"
-        elif bereiche & BEREICHE_OHNE_MESSUNG:
-            typ, name = "sonnet-xhigh", f"Impl {a.task}"
-        elif erste_zahl(a.task) % 2 == 0:  # Messphase Implementierer: gerade Impl-M auf sonnet-high
-            typ, name = "sonnet-high", f"Impl-M {a.task}"
-        else:
-            typ, name = "sonnet-xhigh", f"Impl-V {a.task}"
+        typ = "sonnet-xhigh" if bereiche & BEREICHE_IMPL_XHIGH else "sonnet-high"
+        name = f"Impl {a.task}"
     elif a.rolle == "task-review":
         typ = "sonnet-xhigh" if bereiche & BEREICHE_TASK_REVIEW_XHIGH else "sonnet-high"
         name = f"Task-Review {a.task}"
@@ -1580,26 +1573,16 @@ def typ_fuer(a):
 
 
 def typ_fuer_fix(a, bereiche):
-    """(Typ, Rolle, weg/danach/hinweis) eines Fixes: Fortsetzung des Implementierers bis 250k Kontext, sonst frischer
-    Fixer mit dessen Typ; Ausnahme mit frischem sonnet-xhigh-Fixer und vollem Task-Review."""
-    if a.impl is None and a.impl_typ is None:
-        raise TypFehler("typ fix: --impl Impl-M|Impl-V oder --impl-typ sonnet-high|sonnet-xhigh fehlt")
-    if a.impl == "Impl":
-        raise TypFehler("typ fix: --impl Impl nennt keinen Typ; --impl-typ sonnet-high|sonnet-xhigh angeben")
-    impl_rolle, impl_typ = ({"Impl-M": ("Impl-M", "sonnet-high"), "Impl-V": ("Impl-V", "sonnet-xhigh")}[a.impl]
-                            if a.impl else ("Impl", a.impl_typ))
-    if impl_rolle == "Impl-M":  # in der Messphase gilt die Ausnahme nur bei Sperren, Migrationen, Zustandsautomaten
-        ausnahme = bool(bereiche & BEREICHE_OHNE_MESSUNG)
-    else:  # nur ein sonnet-high-Implementierer wird für neue Logik oder einen xhigh-Bereich ersetzt
-        ausnahme = impl_typ == "sonnet-high" and (a.neue_logik or bool(bereiche))
-    if ausnahme:
-        ergebnis = {"weg": "frisch", "danach": "task-review"}
-        if impl_rolle == "Impl-M":
-            ergebnis["hinweis"] = "Impl-M-Zeile auf abgebrochen setzen"
-        return "sonnet-xhigh", f"Fix {a.task}", ergebnis
+    """(Typ, Rolle, weg/danach) eines Fixes: Fortsetzung des Implementierers bis 250k Kontext, sonst frischer Fixer
+    mit dessen Typ; Ausnahme mit frischem sonnet-xhigh-Fixer und vollem Task-Review, wenn der Fix Sperren, Migrationen
+    oder Zustandsautomaten in einen sonnet-high-Task bringt."""
+    if a.impl_typ is None:
+        raise TypFehler("typ fix: --impl-typ sonnet-high|sonnet-xhigh fehlt")
+    if a.impl_typ == "sonnet-high" and bereiche & BEREICHE_IMPL_XHIGH:
+        return "sonnet-xhigh", f"Fix {a.task}", {"weg": "frisch", "danach": "task-review"}
     if a.kontext <= FIX_KONTEXT_GRENZE:
-        return impl_typ, f"{impl_rolle} {a.task}", {"weg": "fortsetzung", "danach": "re-review"}
-    return impl_typ, f"Fix {a.task}", {"weg": "frisch", "danach": "re-review"}
+        return a.impl_typ, f"Impl {a.task}", {"weg": "fortsetzung", "danach": "re-review"}
+    return a.impl_typ, f"Fix {a.task}", {"weg": "frisch", "danach": "re-review"}
 
 
 def cmd_typ(a):
@@ -1612,8 +1595,6 @@ def cmd_typ(a):
     for schluessel in ("weg", "danach"):
         if schluessel in t:
             zeile.append(f"{schluessel}={t[schluessel]}")
-    if "hinweis" in t:
-        zeile.append(f'hinweis="{t["hinweis"]}"')
     print(" ".join(zeile))
 
 
@@ -1695,16 +1676,14 @@ def main():
     s = sub.add_parser("typ", help="Agent-Typ und Rolle nach der Effort-Regel (eine Zeile, Spec TF3 § 4.6)")
     s.add_argument("rolle", choices=TYP_ROLLEN)
     s.add_argument("--tf", type=typ_tf, metavar="TF<n>")
-    s.add_argument("--task", type=typ_task, metavar="T<n>", help="Task-ID unverändert (T2a, T1+T2); die Parität gilt für die erste Ziffernfolge")
+    s.add_argument("--task", type=typ_task, metavar="T<n>", help="Task-ID unverändert (T2a, T1+T2)")
     s.add_argument("--runde", type=typ_zahl(1), help="Review-Runde (spec-review, plan-review); Abnahme-Runde 1 oder 2 (abnahme, ab 2 mit R<r>)")
     s.add_argument("--korrektur", type=typ_zahl(1, 2), help="Korrekturdurchlauf 1 oder 2 (re-review)")
     s.add_argument("--bereiche", type=typ_bereiche, metavar=",".join(TYP_BEREICHE),
                    help="Bereiche des Tasks, bei fix die des Fixes (mit , getrennt)")
     s.add_argument("--mechanisch", action="store_true", help="Task ohne neue Verzweigung, Invariante oder Abfrage")
-    s.add_argument("--impl", choices=("Impl", "Impl-M", "Impl-V"), help="Messphasen-Rolle des Implementierers (fix)")
-    s.add_argument("--impl-typ", choices=("sonnet-high", "sonnet-xhigh"), help="Typ des Implementierers außerhalb der Messphase (fix)")
+    s.add_argument("--impl-typ", choices=("sonnet-high", "sonnet-xhigh"), help="Typ des Implementierers (fix)")
     s.add_argument("--kontext", type=typ_zahl(0), help="subagent_tokens der letzten Notification des Implementierers (fix)")
-    s.add_argument("--neue-logik", action="store_true", help="der Fix bringt eine neue Verzweigung, Invariante oder Abfrage")
     s.set_defaults(fn=cmd_typ)
 
     a = p.parse_args()

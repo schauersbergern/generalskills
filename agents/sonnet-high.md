@@ -1,6 +1,6 @@
 ---
 name: sonnet-high
-description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature für Implementierungen ohne Sperren, Migrationen und Zustandsautomaten (auch mit DB, Jobs oder Raw SQL), Task-Reviews (außer bei Sperren oder Migrationen) und Re-Reviews von Fix-Diffs. Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort high. Für Delta-Reviews in pr-review-loop; im Skill auto-feature, wo `agent-stats.py typ` ihn nennt (Implementierungen ohne Sperren, Migrationen und Zustandsautomaten, Task-Reviews, Re-Reviews, Abnahme). Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: high
 hooks:

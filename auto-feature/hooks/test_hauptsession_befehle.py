@@ -91,7 +91,7 @@ ZAEHLE = PRC + " zaehle --basis <basis>"
 PR_ANLEGEN = "gh pr create --base <basis> --title '<Titel>' --body-file <datei>"
 PR_PRUEFE = PRC + " pruefe --basis <basis> --body-file <datei> --feature-file <feature-file>"
 TYP = (f"{STAT} typ <rolle> --tf TF<n> [--task T<n>] [--runde <r>] [--korrektur <k>] [--bereiche <liste>] [--mechanisch] "
-       "[--impl <Impl-M|Impl-V> | --impl-typ <typ>] [--kontext <tokens>] [--neue-logik]")
+       "[--impl-typ <typ>] [--kontext <tokens>]")
 
 # Statistik-Rezept `f=…; mkdir -p "${f%/*}" && { …; } > "$f"`: das Ziel steht nur in der Variablen.
 REZEPT_PRL = ("f=…; mkdir -p \"${f%/*}\" && { printf '# Agent-Statistik · <anlass> Koordinator\\n\\n- Repo: <repo>\\n\\n## Threads\\n\\n'; "
@@ -127,7 +127,7 @@ EINSTUFUNG: dict = {
         PR_ANLEGEN: frei("gh pr create --base main --title 'Titel' --body-file docs/body.md"),
         PR_PRUEFE: frei(f"{PRC} pruefe --basis main --body-file docs/body.md --feature-file {{FEATURE}}"),
         # Agent-Typ je Aufruf (Effort-Regel): ein Fix mit allen Optionen, die der Text nennt.
-        TYP: frei(f"{STAT} typ fix --tf TF1 --task T2 --bereiche sperre,db --impl Impl-M --kontext 120000 --neue-logik"),
+        TYP: frei(f"{STAT} typ fix --tf TF1 --task T2 --bereiche sperre,db --impl-typ sonnet-high --kontext 120000"),
         "agent-stats.py import <datei> <alte-ID> --tf TF<n>": frei(
             f"{STAT} import {STAT_AF} 99999999-aaaa-bbbb-cccc-000000000000 --tf TF1"),
         f"{STAT} import <datei> self [--tf TF<n>] [--kopf \"Repo: …\"]": frei(
