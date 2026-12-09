@@ -282,6 +282,20 @@ class NsGitBasis(unittest.TestCase):
         self.assertEqual((code, out, err), (0, "", ""), befehl)
 
 
+class NsGitTildeImKindskript(NsGitBasis):
+    def test_tilde_im_skript_von_bash_c_und_eval_wird_expandiert(self):
+        """Das Kind-Skript expandiert `~` selbst (Review R2-1): `bash -c 'cd ~/echt && git reset --hard'` aus einem Wegwerf-Repo
+        trifft das echte Repo unter `$HOME`; eine Tilde, die der Parser in Quotes für wörtlich hielte, ließe es durch."""
+        env = {"HOME": self.basis}
+        for befehl in ("bash -c 'cd ~/echt && git reset --hard'", "eval 'cd ~/echt && git reset --hard'",
+                       "bash -c 'git -C ~/echt reset --hard'", 'bash -c "cd ~/echt && git reset --hard"',
+                       "bash -c $'cd ~/echt && git reset --hard'"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, cwd=self.wegwerf, env=env)
+        self.frei("git -C ~/wegwerf status", cwd=self.wegwerf, env=env)
+        self.frei("bash -c 'cd ~/wegwerf && git reset --hard'", cwd=self.wegwerf, env=env)
+
+
 class NsGitGesperrt(NsGitBasis):
     """Die Sperrtabelle (Spec § 4.4) und die Formen, in denen ein Befehl ankommt: Eine Lücke in der Tabelle, eine falsche
     Unterbefehl-Erkennung oder ein verlorenes Verzeichnis lässt den Befehl durch. Ein Parser-Absturz endet ebenfalls

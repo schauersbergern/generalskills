@@ -114,7 +114,21 @@ VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A
 
 
 def expandiere(wort, ctx):
-    """Expandiert ~ und $VAR. None, wenn etwas nicht statisch bestimmbar ist."""
+    """Expandiert ~ und $VAR. None, wenn etwas nicht statisch bestimmbar ist. Eine geschützte Tilde (`SCHUTZ_TILDE`: in Quotes
+    oder nach Backslash geschrieben) wird nicht expandiert: am Wortanfang ist das Wort der relative Pfad `./~…`, sonst `~`."""
+    wert = _expandiere(wort, ctx)
+    if wert is not None and SCHUTZ_TILDE in wert:
+        wert = ("./~" + wert[1:] if wert.startswith(SCHUTZ_TILDE) else wert).replace(SCHUTZ_TILDE, "~")
+    return wert
+
+
+def ohne_schutz(wort):
+    """Der Text eines Worts mit der Tilde statt `SCHUTZ_TILDE`: für `args_roh`, Umleitungsziele und Skripte (`bash -c`, `eval`),
+    die ein Kindprozess selbst expandiert."""
+    return wort.replace(SCHUTZ_TILDE, "~")
+
+
+def _expandiere(wort, ctx):
     if MARKE_AUF in wort or "`" in wort or "$(" in wort:
         return None
     if wort == "~" or wort.startswith("~/"):
@@ -245,8 +259,7 @@ def in_arithmetik(text, i):
 SCHUTZ_ZEICHEN = ";&|()<>"
 SCHUTZ = {c: chr(0xE010 + k) for k, c in enumerate(SCHUTZ_ZEICHEN)}
 SCHUTZ_TILDE = chr(0xE018)
-ENTSCHUETZT = {ord(v): k for k, v in SCHUTZ.items()}
-ENTSCHUETZT[ord(SCHUTZ_TILDE)] = "./~"      # ein Wort `~/x` aus Quotes ist der relative Pfad `./~/x`, expandiert wird es nicht
+ENTSCHUETZT = {ord(v): k for k, v in SCHUTZ.items()}      # `SCHUTZ_TILDE` bleibt im Wort, bis `expandiere` oder `ohne_schutz` es liest
 WORTANFANG = " \t\r\n;&|(){="
 
 
@@ -269,6 +282,19 @@ def schuetze_text(text):
     for c in text:
         aus.append(schuetze(c, aus))
     return "".join(aus)
+
+
+BEFEHLSWORTE_DAVOR = frozenset({"!", "then", "do", "else", "elif", "if", "while", "until", "time"})
+
+
+def befehlsposition(text, i):
+    """True, wenn bei `i` ein Befehl beginnen kann: Textanfang, nach Trenner, `{` oder `(` oder nach `!`, `then`, `do`, `else`,
+    `elif`, `if`, `while`, `until`, `time`. Sonst ist `[[ ` bzw. `((` ein gewöhnliches Argument (`echo [[ a > f ]]`)."""
+    vorn = text[:i].rstrip(" \t")
+    if not vorn or vorn[-1] in ";&|({\r\n":
+        return True
+    wort = re.search(r"(\S+)$", vorn)
+    return wort is not None and wort.group(1) in BEFEHLSWORTE_DAVOR
 
 
 def klammer_ende(text, i):
@@ -380,7 +406,7 @@ def zerlege_roh(text, store, anfang="T"):
                 aus.append(SCHUTZ[c])
                 i += 1
                 continue
-        elif art == "T" and (i == 0 or text[i - 1] in " \t\r\n;&|{") and text.startswith(("[[", "(("), i):
+        elif art == "T" and text.startswith(("[[", "(("), i) and befehlsposition(text, i):
             if text.startswith("[[", i) and text[i + 2:i + 3] in (" ", "\t") and klammer_ende(text, i) is not None:
                 region = ["[[", 0]
             elif text.startswith("((", i) and arithmetik_region(text, i):
@@ -795,7 +821,7 @@ class _Lauf:
     def befehl(self, woerter, here, ziele, ausgaben, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
-        umleitungen = [(op, expandiere(roh, ctx), roh) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
+        umleitungen = [(op, expandiere(roh, ctx), ohne_schutz(roh)) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
         self.gesetzt.update(zuw)
         if ctx.alt is not None:
             eintritt = not ctx.alt_aktiv and trenner == "||" and ctx.nach_cd and woerter[:1] == ["{"]
@@ -823,7 +849,8 @@ class _Lauf:
                 for k, v in zuw.items():
                     self.setze(ctx, k, v)
             return
-        name, args_roh = kern[0], kern[1:]
+        name, args_schutz = ohne_schutz(kern[0]), kern[1:]
+        args_roh = [ohne_schutz(a) for a in args_schutz]
         namen = setzende_namen(name, args_roh)
         self.gesetzt.update(namen)
         for n in namen:                             # ein früherer Wert gilt nicht mehr (`d=$(mktemp -d); read d`)
@@ -831,15 +858,15 @@ class _Lauf:
         env_zuw = {}
         for k, v in zuw.items():                    # nur die Umgebung des Kindprozesses, nicht die Expansion
             wert = expandiere(v, ctx)               # seiner Argumente: X=a cmd "$X" sieht das alte X
-            env_zuw[k] = v if wert is None else wert
+            env_zuw[k] = ohne_schutz(v) if wert is None else wert
         self.befehle.append(Befehl(
-            name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
+            name=name, args=[expandiere(a, ctx) for a in args_schutz], args_roh=args_roh,
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
             umleitungen=umleitungen))
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
-            for a in args_roh:
+            for a in args_schutz:
                 m = ZUWEISUNG.match(a)
                 if m:
                     self.setze(ctx, m.group(1), zuweisungswert(m))
@@ -847,7 +874,7 @@ class _Lauf:
                 elif BEZEICHNER.fullmatch(a):       # `export NAME` exportiert den bisherigen Wert
                     ctx.exportiert[a] = ctx.vars.get(a)
         elif name in ("cd", "pushd"):
-            self.wechsle_verzeichnis(args_roh, trenner, ctx)
+            self.wechsle_verzeichnis(args_schutz, trenner, ctx)
         elif name == "popd":
             ctx.vars["OLDPWD"] = ctx.cwd            # das Verzeichnis vor `popd`
             ctx.cwd, ctx.alt = None, None

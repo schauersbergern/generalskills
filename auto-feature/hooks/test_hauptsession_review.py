@@ -89,13 +89,16 @@ class Schreiben(ReviewTestBasis):
         den Reviewer beim Lesen an; ein Durchlass echter Umleitungen daneben verlöre den Schutz."""
         frei = ("grep -n '>' m.ts", 'grep -n ">" m.ts', "grep -n \\> m.ts", "grep -n '>>' m.ts", "grep -c ';' m.ts",
                 "[[ $a > $b ]] && echo y", "if [[ $a > $b ]]; then echo y; fi", "(( a > 1 ))", "(( m = 1 << n ))",
+                "! [[ $a > $b ]]", "{ [[ $a > $b ]]; }", "x=1; [[ $a > $b ]]", "while (( a > 1 )); do :; done",
+                "if ! (( a > 1 )); then :; fi",
                 '[ "$a" \\> "$b" ]', "find . -name x -exec grep y {} \\;", "echo 'a > b' | wc -c", "echo $'>'")
         for befehl in frei:
             with self.subTest(frei=befehl):
                 self.assertFrei(self.bash(befehl))
         gesperrt = (("echo a > m.ts", "m.ts"), ("grep '>' m.ts > out.txt", "out.txt"), ("echo a > '>'", "'>'"),
                     ("echo a > \\>", "'>'"), ("[[ $a > $b ]]; echo x > o.txt", "o.txt"), ("(( a > 1 )); echo x > o.txt", "o.txt"),
-                    ("echo '>' > o.txt", "o.txt"), ("((echo a > o.txt; echo b) | wc)", "o.txt"))
+                    ("echo '>' > o.txt", "o.txt"),
+                    ("echo [[ a > f.ts ]]", "f.ts"), ("printf x [[ > f.ts ]]", "f.ts"), ("echo [[ a ]] > f.ts", "f.ts"), ("((echo a > o.txt; echo b) | wc)", "o.txt"))
         for befehl, ziel in gesperrt:
             with self.subTest(gesperrt=befehl):
                 self.assertNurlesen(self.bash(befehl), ziel)
@@ -109,8 +112,10 @@ class Schreiben(ReviewTestBasis):
         for befehl in gesperrt:
             with self.subTest(gesperrt=befehl):
                 self.assertNurlesen(self.bash(befehl), "~/.claude/agent-stats")
+        # Ein Kind-Skript (`bash -c`, `eval`) expandiert die Tilde selbst: dort ist sie nicht wörtlich.
         for befehl in ("echo a > ~/.claude/agent-stats/x.md", 'f=~/.claude/agent-stats/x.md; echo a > "$f"',
-                       'echo a > "$HOME/.claude/agent-stats/x.md"'):
+                       'echo a > "$HOME/.claude/agent-stats/x.md"', "bash -c 'echo a > ~/.claude/agent-stats/x.md'",
+                       "eval 'echo a > ~/.claude/agent-stats/x.md'", 'bash -c "echo a > ~/.claude/agent-stats/x.md"'):
             with self.subTest(frei=befehl):
                 self.assertFrei(self.bash(befehl))
 
