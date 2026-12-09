@@ -115,6 +115,7 @@ Jeder PR bekommt seine **eigene Schleife, parallel**. Ein PR wartet nie auf die 
    - **Mutationsproben gezielt:** nur gegen die Testdateien, die den mutierten Code abdecken (z. B. `pnpm vitest run <pfade>`, `pytest <pfade>`), **nie die ganze Suite**.
    - **Fehlende Abhängigkeiten:** Lassen sich im Worktree keine Tests ausführen, meldet der Reviewer die Mutationsprobe als Verdacht. Er baut keine Umgebung auf.
 3. **Befunde selbst reproduzieren**, bevor irgendetwas weitergeht:
+   - Endet ein Reviewer ohne Bericht (Hinweis der CLI; NS-ENDSTAND lehnt die Übergabe mit uncommitteten eigenen Änderungen ab), gilt er als abgebrochen. Seinen Worktree prüfst du per `git status`, bevor du reproduzierst oder ihn weiterverwendest.
    - die Stelle bei Head-SHA lesen und das Szenario nachvollziehen
    - bei Test-Befunden die Mutation nachstellen, wenn das billig ist (in einem eigenen, danach entfernten Worktree, nie im Arbeitsverzeichnis; Wegwerf-Repos und Messskripte nur nach der Temp-Verzeichnis-Regel aus dem Reviewer-Briefing, Punkt 4)
      - bei „Test gekoppelt“ zusätzlich prüfen, dass nur dieser Test den Fehler fängt und dass die genannte auslösende Eingabe auf der Ebene existiert
@@ -201,8 +202,8 @@ Jeder PR bekommt seine **eigene Schleife, parallel**. Ein PR wartet nie auf die 
    - Gibt es Konsumenten außerhalb des Diffs?
 4. **Verbote:**
    - keine Edits außerhalb deines Worktrees, außer im eigenen Wegwerf-Repo (Punkt „Wegwerf-Repos“)
-   - keine schreibenden git-Befehle (`checkout`, `switch`, `stash`, `reset`, `commit`, `push`) in Repo und Worktrees; im eigenen Wegwerf-Repo sind sie erlaubt
-   - keine Subagenten, kein Docker, keine GitHub-Kommentare
+   - keine Commits in Repo und Worktrees; NS-GIT sperrt in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push`, `merge`, `pull`, `cherry-pick`, `clean`, Worktree- und Branch-Verwaltung, NS-CD und NS-RM `cd` und `rm` mit ungesetzter Variable und `rm -r` am Kettenanfang, NS-AGENT Subagenten; im eigenen Wegwerf-Repo sind git-Befehle und Commits erlaubt. `general-purpose` hat keine Hooks, das Briefing nennt diese Verbote dann selbst
+   - kein Docker, keine GitHub-Kommentare
    - Wegwerf-Repos und Messskripte nur in einem frischen Temp-Verzeichnis: `d=$(mktemp -d) && cd "$d" || exit 1`, alle weiteren Befehle in derselben `&&`-Kette oder mit absoluten Pfaden unter `$d`. `$d` gilt nur im selben Bash-Aufruf, in Folgeaufrufen den ausgegebenen Pfad wörtlich einsetzen (`git -C /…/tmp.XXXX …`), nie `$d` (`cd ""` gelingt und bleibt im Repo). Nie `rm` als ersten Schritt einer Kette, nie ein Skript ohne geprüftes `cd`.
    - Was du nicht durch Lesen oder Messen belegen kannst, ist ein Verdacht, kein Befund.
 5. **Ausgabe:**
