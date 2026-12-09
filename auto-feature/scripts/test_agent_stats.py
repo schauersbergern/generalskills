@@ -181,7 +181,8 @@ class Auswertung(Basis):
 
     def test_warnt_vor_jeder_pruefrolle(self):  # R1-9
         rollen = ["Spec-Review R1", "Plan-Review R1", "Task-Review T1", "Task-Review-M T2", "Re-Review T1 R1",
-                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check", "Druckprobe T1"]
+                  "Review R1 Korrektheit", "Delta-Review R2", "Härtung", "Builder-Check", "Druckprobe T1",
+                  "Abnahme R2"]
         for rolle in rollen:
             self.add(rolle, 1000)
         self.add("Impl T1", 1000)
@@ -1836,6 +1837,11 @@ TYP_FAELLE = [
     ("Härtung", "haertung", "--tf TF3", "sonnet-xhigh", "Härtung", OHNE, OHNE, OHNE),
     ("Fix Härtung", "fix-haertung", "--tf TF3", "sonnet-xhigh", "Fix Härtung", OHNE, OHNE, OHNE),
     ("Design-Pass", "design-pass", "--tf TF3", "sonnet-xhigh", "Design-Pass", OHNE, OHNE, OHNE),
+    # Abnahme (TF6): sonnet-high, ohne Runde und in Runde 1 ohne R1, erst die erneute Abnahme trägt R2; Fix Abnahme xhigh
+    ("Abnahme ohne Runde", "abnahme", "--tf TF6", "sonnet-high", "Abnahme", OHNE, OHNE, OHNE),
+    ("Abnahme Runde 1 ohne R1", "abnahme", "--tf TF6 --runde 1", "sonnet-high", "Abnahme", OHNE, OHNE, OHNE),
+    ("Abnahme Runde 2", "abnahme", "--tf TF6 --runde 2", "sonnet-high", "Abnahme R2", OHNE, OHNE, OHNE),
+    ("Fix Abnahme", "fix-abnahme", "--tf TF6", "sonnet-xhigh", "Fix Abnahme", OHNE, OHNE, OHNE),
 ]
 
 
@@ -1900,6 +1906,9 @@ class Typ(Basis):
             "Bereich unbekannt": ("impl", "--tf TF3 --task T2 --bereiche datenbank", "datenbank"),
             # Anführungszeichen zerbrächen die Zeile rolle="…"
             "task mit Anführungszeichen": ("impl", '--tf TF3 --task T2"x', "--task"),
+            # eine dritte Abnahme gibt es nicht (Spec TF6 § 4.8: höchstens eine erneute); mit --tf, damit nicht
+            # dessen Fehlen den Exit 2 auslöst
+            "Abnahme Runde 3": ("abnahme", "--tf TF6 --runde 3", "--runde"),
         }
         for fall, (rolle, argumente, wort) in faelle.items():
             with self.subTest(fall=fall):

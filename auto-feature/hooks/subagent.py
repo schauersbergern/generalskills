@@ -1,6 +1,6 @@
 """Einstieg der PreToolUse-/Stop-Hooks der Workflow-Subagenten: `subagent.py <modus>`, Hook-JSON auf stdin.
 
-Modi: `bash`, `agent`, `edit`, `handback`, `stop`, dazu `lesen` und `werkzeug` (nur Audit-Regeln, TF4 Spec § 4.4). Exit 2 +
+Modi: `bash`, `agent`, `browser` (TF6 Spec § 4.10), `edit`, `handback`, `stop`, dazu `lesen` und `werkzeug` (nur Audit-Regeln, TF4 Spec § 4.4). Exit 2 +
 stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine Entscheidung. Nur Standardbibliothek, läuft unter
 `/usr/bin/python3` 3.9.
 
@@ -9,7 +9,7 @@ Audit-Regeln von `security-audit` (TF4): Sie greifen nur mit `agent_id` und akti
 aktiven Marke importiert. Mit aktiver Marke sperrt jeder eigene Fehler (`NS-HOOK`, fail-closed), auch in `edit` und den neuen Modi
 `lesen` und `werkzeug`; der Audit-Block in `edit` läuft vor der schonenden Behandlung, die jede andere Ausnahme verschluckt.
 
-`bash` und `agent` sperren auch bei jedem eigenen Fehler (`NS-HOOK`, TF1-D6): Ein kaputter Hook ließe sonst
+`bash`, `agent` und `browser` sperren auch bei jedem eigenen Fehler (`NS-HOOK`, TF1-D6): Ein kaputter Hook ließe sonst
 still alles durch, denn jeder andere Exit-Code ist für Claude Code kein Block. `edit`, `handback` und `stop`
 (NS-ENDSTAND) sperren nie wegen eines eigenen Fehlers (Spec § 9 W4; einzige Ausnahme der Audit-Block von `edit`, siehe oben): Edit und
 Übergabe sind vorgeschriebene Schritte, ein deterministischer Fehler kostete sonst jedes Edit oder jeden Bericht. Sie fangen darum jede Ausnahme
@@ -846,7 +846,22 @@ def _modus_audit(modus: str) -> int:
     return _audit_tor(modus, eingabe)
 
 
-SPERRENDE_MODI = {"bash": _modus_bash, "agent": _modus_agent}
+# ---- NS-BROWSER (TF6 Spec § 4.10) --------------------------------------------------------------------------------
+
+def _modus_browser(eingabe: dict) -> int:
+    """`browser`: nur lokale Ursprünge in `browser_navigate` und `browser_tabs` (`new`), kein `browser_run_code_unsafe`.
+    Unabhängig von `agent_id`: Ein Agent-Typ als Hauptthread (`claude --agent`) ist ebenso ein Workflow-Agent. Die Regeln
+    (`browserregel`) werden erst hier importiert, damit ein Importfehler nicht über `bash` jeden Bash-Aufruf sperrt."""
+    if "tool_input" not in eingabe:
+        raise EingabeFehler("tool_input fehlt")
+    if not isinstance(eingabe.get("tool_name"), str):
+        raise EingabeFehler("tool_name fehlt")
+    import browserregel
+    browserregel.pruefe(eingabe["tool_name"], eingabe["tool_input"])
+    return 0
+
+
+SPERRENDE_MODI = {"bash": _modus_bash, "agent": _modus_agent, "browser": _modus_browser}
 SCHONENDE_MODI = {"edit": _modus_edit, "handback": _modus_handback, "stop": _modus_stop}
 
 

@@ -34,6 +34,7 @@ PRE_TOOL_USE = {
     "Edit|Write|MultiEdit|NotebookEdit": ("edit", "continue"),
     "SubagentHandback": ("handback", "continue"),
     "Read|Grep|Glob": ("lesen", "continue"),       # TF4 Spec § 4.4: Audit-Regeln der Subagenten, ohne aktive Marke wirkungslos
+    "^mcp__.*__browser_(navigate|tabs|run_code_unsafe)$": ("browser", "block"),   # TF6 Spec § 4.10: verankerte Regex, vor `*`
     "*": ("werkzeug", "continue"),
 }
 

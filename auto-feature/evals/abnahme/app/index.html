@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Warenkorb</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem; }
+    table { border-collapse: collapse; }
+    th, td { padding: 0.4rem 1rem; text-align: left; }
+    input { width: 4rem; }
+    #summe { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <h1>Warenkorb</h1>
+  <table>
+    <thead>
+      <tr><th>Artikel</th><th>Preis</th><th>Menge</th><th></th></tr>
+    </thead>
+    <tbody id="positionen">
+      <tr data-preis="1290">
+        <td>Kaffeebohnen 1 kg</td>
+        <td>12,90 €</td>
+        <td><input type="text" inputmode="numeric" value="1" aria-label="Menge Kaffeebohnen"></td>
+        <td><button type="button">Entfernen</button></td>
+      </tr>
+      <tr data-preis="450">
+        <td>Filterpapier</td>
+        <td>4,50 €</td>
+        <td><input type="text" inputmode="numeric" value="1" aria-label="Menge Filterpapier"></td>
+        <td><button type="button">Entfernen</button></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>Gesamtsumme: <span id="summe"></span></p>
+  <script type="module" src="warenkorb.js"></script>
+</body>
+</html>

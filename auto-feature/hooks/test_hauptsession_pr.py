@@ -60,6 +60,20 @@ FEATURE_FILE_OHNE_IDS = """# Feature-File
 - Hook sperrt unvollständige PRs [Test]
 """
 
+FEATURE_FILE_NUR_ABNAHME = """# Feature-File
+
+### TF3: PR-Prüfung
+- **TF3-D1** Der User nimmt das Ergebnis ab [Abnahme]
+"""
+
+FEATURE_FILE_ABNAHME = """# Feature-File
+
+### TF3: PR-Prüfung
+- **TF3-D1** Hook sperrt unvollständige PRs [Test]
+- **TF3-D2** [Abnahme] Der User nimmt das Ergebnis ab
+- **TF3-D3** Die Meldung nennt `[Abnahme]` in Backticks, die Art steht am Ende [Code]
+"""
+
 
 def body(herkunft="Herkunft: auto-feature", zaehlzeile=ZAEHLZEILE, dod=None, vorher="", nachher="", ticks=True):
     """Ein PR-Body nach `SKILL.md`: Herkunft in der ersten Zeile, `## DoD`, Zählzeile, danach der Reasoning-Weg.
@@ -333,6 +347,59 @@ class PrPruefung(PrTestBasis):
         self.assertEqual(len(fehler), 1, zeilen)
         self.assertIn("git diff", fehler[0])
         self.assertFalse([z for z in zeilen if "Tests im Diff" in z or "BINÄR" in z], zeilen)
+
+
+    # --- Abschnitt `## Abnahme` (TF6-D8, Spec § 4.9) ---
+
+    DOD_ABNAHME = "- [x] TF3-D1 Hook sperrt unvollständige PRs\n- [ ] TF3-D3 Meldung mit Backticks [Code]\n"
+    ABNAHME_ZEILE = "- TF3-D2 [Abnahme] bestanden: Ergebnis geprüft · Beleg: Screenshot\n"
+
+    def test_andere_id_nur_im_abschnitt_abnahme_gesperrt(self):
+        """Nur `[Abnahme]`-Punkten genügt eine Zeile im Abschnitt. `TF3-D3` nennt `[Abnahme]` in Backticks, ist aber `[Code]`:
+        eine Lockerung für alle Arten oder eine Art aus der Backtick-Spanne ließe es als Zeile durch."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        dod = "- [x] TF3-D1 Hook sperrt unvollständige PRs\n"
+        text = body(dod=dod, nachher="\n## Abnahme\n" + self.ABNAHME_ZEILE + "- TF3-D3 [Code] nur als Zeile\n")
+        zeilen = self.meldungen(self.pr(text))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("TF3-D3 fehlt als Checkbox", zeilen[0])
+
+    def test_fett_gesetzte_abnahme_id_genuegt(self):
+        """Die Zeilen unter `## DoD` setzen die ID fett (`- [x] **TF3-D1** …`); übernimmt die Hauptsession den Stil in
+        `## Abnahme`, ist `- **TF3-D2** [Abnahme] …` eine Abnahmezeile. Sonst sperrte NS-PR mit „fehlt“, obwohl sie dasteht."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = body(dod=self.DOD_ABNAHME, nachher="\n## Abnahme\n- **TF3-D2** [Abnahme] bestanden: geprüft · Beleg: Screenshot\n")
+        self.assertEqual(self.pr(text), (0, "", ""))
+
+    def test_abnahme_id_mitten_im_satz_zaehlt_nicht(self):
+        """Der Abschnitt `## Abnahme` reicht bis zum Body-Ende; eine ID mitten im Satz (ein Nebensatz, ein Verweis) ist keine
+        Abnahmezeile: ohne Zeilenanfang genügte jede Nennung."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = (f"Herkunft: auto-feature\n\n## Zusammenfassung\nDer PR bringt die Prüfung.\n\n## DoD\n{self.DOD_ABNAHME}\n"
+                f"## Verifikation\n- **Tests im Diff:** `{ZAEHLZEILE}`.\n\n"
+                "## Abnahme\nDer Agent hat TF3-D2 [Abnahme] noch nicht geprüft.\n")
+        zeilen = self.meldungen(self.pr(text))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("TF3-D2", zeilen[0])
+
+    def test_abnahme_zeile_ausserhalb_des_abschnitts_zaehlt_nicht(self):
+        """Beleg ist nur die Zeile im Abschnitt `## Abnahme`: Eine Aufzählungszeile mit der ID an anderer Stelle (hier in der
+        Zusammenfassung vor `## DoD`) ist keiner. Ohne die Begrenzung auf den Abschnitt kommt ein PR ohne Abnahme-Zeile durch,
+        obwohl die Abnahme dieses Punkts im Body nirgends belegt ist."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = (f"Herkunft: auto-feature\n\n## Zusammenfassung\n- TF3-D2 [Abnahme] bestanden: im Kopf erwähnt\n\n## DoD\n"
+                f"{self.DOD_ABNAHME}\n## Verifikation\n- **Tests im Diff:** `{ZAEHLZEILE}`.\n\n## Abnahme\nRezept: benutzt.\n")
+        zeilen = self.meldungen(self.pr(text))
+        self.assertEqual(len(zeilen), 1, zeilen)
+        self.assertIn("TF3-D2", zeilen[0])
+
+    def test_tf_aus_dem_abschnitt_abnahme(self):
+        """Ein TF nur mit `[Abnahme]`-Punkten hat unter `## DoD` keine ID: ohne den Rückfall auf den Abschnitt `## Abnahme`
+        sperrte „DoD-Abschnitt ohne TF-ID“ jeden solchen PR."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_NUR_ABNAHME)
+        text = body(dod="Alle Punkte unter Abnahme.\n",
+                    nachher="\n## Abnahme\n- TF3-D1 [Abnahme] bestanden: geprüft · Beleg: Screenshot\n")
+        self.assertEqual(self.pr(text), (0, "", ""))
 
 
 class PrBodyQuellen(PrTestBasis):

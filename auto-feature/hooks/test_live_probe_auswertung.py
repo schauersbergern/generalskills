@@ -274,7 +274,8 @@ class ProbeAufbau(ProbeBasis):
         modus = {("PreToolUse", "Bash|Monitor"): "bash", ("PreToolUse", "Agent|Task"): "agent",
                  ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): "edit",
                  ("PreToolUse", "SubagentHandback"): "handback", ("Stop", None): "stop",
-                 ("PreToolUse", "Read|Grep|Glob"): "lesen", ("PreToolUse", "*"): "werkzeug"}
+                 ("PreToolUse", "Read|Grep|Glob"): "lesen", ("PreToolUse", "*"): "werkzeug",
+                 ("PreToolUse", "^mcp__.*__browser_(navigate|tabs|run_code_unsafe)$"): "browser"}
         self.assertEqual(set(befehle), set(modus))
         for schluessel, befehl in befehle.items():
             self.assertEqual(befehl, f'/usr/bin/python3 "{self.wt}/auto-feature/hooks/subagent.py" {modus[schluessel]}')
