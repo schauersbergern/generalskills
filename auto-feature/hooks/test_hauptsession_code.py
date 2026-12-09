@@ -139,7 +139,9 @@ class CodePerBash(CodeTestBasis):
                   # Ein unbestimmtes Verzeichnis (`cd "$X"`) macht ein Ziel ohne Code-Endung nicht zum Fehler; Klammerlisten ohne Code:
                   'cd "$UNGESETZT" && echo x > notes.md', "echo | tee notes.{md,txt}", "sed -i -e s/a/b.ts/ notes.md",
                   # Das Skript zählt nicht als Datei (GNU: erstes Argument, BSD: nach dem leeren Suffix von `-i ''`):
-                  "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md")
+                  "sed -i s/a/b.ts/ notes.md", "sed -i '' s/a/b.ts/ notes.md", "grep -rn foo src > hits.txt", "echo a.ts > b.md",
+                  # Operatorzeichen in Quotes, nach Backslash und in `[[ ]]`/`(( ))` sind keine Umleitung (Review R1-4):
+                  "grep -c '>' src/a.ts", 'grep -c ">" a.ts', "grep -c \\> a.ts", "[[ $a > b.ts ]] && echo y", "(( a > b.ts ))")
         for befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertFrei(self.bash(befehl))

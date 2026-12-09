@@ -84,6 +84,36 @@ class Schreiben(ReviewTestBasis):
             with self.subTest(befehl=befehl):
                 self.assertNurlesen(self.bash(befehl), ziel, "(command)")
 
+    def test_operatorzeichen_in_quotes_und_tests_sind_keine_umleitung(self):
+        """`>` in Quotes, nach Backslash und in `[[ ]]`/`(( ))` ist keine Ausgabe-Umleitung (Review R1-4): Ein Fehlblock hielte
+        den Reviewer beim Lesen an; ein Durchlass echter Umleitungen daneben verlöre den Schutz."""
+        frei = ("grep -n '>' m.ts", 'grep -n ">" m.ts', "grep -n \\> m.ts", "grep -n '>>' m.ts", "grep -c ';' m.ts",
+                "[[ $a > $b ]] && echo y", "if [[ $a > $b ]]; then echo y; fi", "(( a > 1 ))", "(( m = 1 << n ))",
+                '[ "$a" \\> "$b" ]', "find . -name x -exec grep y {} \\;", "echo 'a > b' | wc -c", "echo $'>'")
+        for befehl in frei:
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
+        gesperrt = (("echo a > m.ts", "m.ts"), ("grep '>' m.ts > out.txt", "out.txt"), ("echo a > '>'", "'>'"),
+                    ("echo a > \\>", "'>'"), ("[[ $a > $b ]]; echo x > o.txt", "o.txt"), ("(( a > 1 )); echo x > o.txt", "o.txt"),
+                    ("echo '>' > o.txt", "o.txt"), ("((echo a > o.txt; echo b) | wc)", "o.txt"))
+        for befehl, ziel in gesperrt:
+            with self.subTest(gesperrt=befehl):
+                self.assertNurlesen(self.bash(befehl), ziel)
+
+    def test_tilde_in_quotes_ist_ein_relativer_pfad(self):
+        """Bash expandiert `~` in Quotes und nach Backslash nicht: `> "$f"` mit `f="~/.claude/agent-stats/x.md"` schreibt nach
+        `<repo>/~/.claude/…` (Review R1-5), nicht in die Statistik."""
+        gesperrt = ('f="~/.claude/agent-stats/demo/x.md"; { echo a; } > "$f"', "echo a > '~/.claude/agent-stats/x.md'",
+                    'echo a > "~/.claude/agent-stats/x.md"', "echo a > \\~/.claude/agent-stats/x.md",
+                    "f='~/.claude/agent-stats/x.md'; echo a > $f")
+        for befehl in gesperrt:
+            with self.subTest(gesperrt=befehl):
+                self.assertNurlesen(self.bash(befehl), "~/.claude/agent-stats")
+        for befehl in ("echo a > ~/.claude/agent-stats/x.md", 'f=~/.claude/agent-stats/x.md; echo a > "$f"',
+                       'echo a > "$HOME/.claude/agent-stats/x.md"'):
+            with self.subTest(frei=befehl):
+                self.assertFrei(self.bash(befehl))
+
     def test_statistik_scratchpad_und_memory_frei(self):
         """Ein Fehlblock auf diese Ziele hielte den Reviewer an (Statistik, Wegwerf-Dateien, Memory vorgeschrieben)."""
         self.assertFrei(self.werkzeug("Write", file_path=os.path.join(self.statistik, "r", "f.md")))

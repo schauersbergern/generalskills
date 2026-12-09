@@ -239,6 +239,54 @@ def in_arithmetik(text, i):
     return zeile.count("((") > zeile.count("))")
 
 
+# Operatorzeichen, die in Quotes, nach Backslash und in `[[ ]]`/`(( ))` keine Operatoren sind, ersetzt `zerlege_roh` durch
+# Zeichen des Privatbereichs; `tokens` setzt sie zurück. Sonst hielte `tokens` (shlex entfernt die Quotes vor der Operatorerkennung)
+# `grep '>' f` für eine Umleitung nach `f`. Ebenso die Tilde am Wortanfang: Bash expandiert sie in Quotes nicht.
+SCHUTZ_ZEICHEN = ";&|()<>"
+SCHUTZ = {c: chr(0xE010 + k) for k, c in enumerate(SCHUTZ_ZEICHEN)}
+SCHUTZ_TILDE = chr(0xE018)
+ENTSCHUETZT = {ord(v): k for k, v in SCHUTZ.items()}
+ENTSCHUETZT[ord(SCHUTZ_TILDE)] = "./~"      # ein Wort `~/x` aus Quotes ist der relative Pfad `./~/x`, expandiert wird es nicht
+WORTANFANG = " \t\r\n;&|(){="
+
+
+def schuetze(c, aus):
+    """Das Zeichen `c` in Quotes oder nach Backslash: Operatorzeichen und Tilde am Wortanfang (der Text davor in `aus`
+    endet in Wortgrenze, Zuweisungs-`=` und/oder der öffnenden Quote) als Schutzzeichen, sonst unverändert."""
+    if c in SCHUTZ:
+        return SCHUTZ[c]
+    if c == "~":
+        j = len(aus) - 1
+        while j >= 0 and aus[j] in ("'", '"', "\\"):
+            j -= 1
+        if j < 0 or aus[j] in WORTANFANG:
+            return SCHUTZ_TILDE
+    return c
+
+
+def schuetze_text(text):
+    aus = []
+    for c in text:
+        aus.append(schuetze(c, aus))
+    return "".join(aus)
+
+
+def klammer_ende(text, i):
+    """Index von `]]`, das ein `[[` ab `i` schließt (vor ihm Leerraum), sonst None."""
+    m = re.compile(r"\s\]\]").search(text, i + 2)
+    return None if m is None else m.start() + 1
+
+
+def arithmetik_region(text, i):
+    """True, wenn `((` bei `i` eine Arithmetik-Auswertung beginnt: sie endet mit `))` und enthält kein `;` und kein
+    einzelnes `|` (sonst sind es verschachtelte Subshells `((cd x; ls) | wc)`)."""
+    ende = arithmetik_ende(text, i + 2)
+    if ende is None:
+        return False
+    inhalt = text[i + 2:ende]
+    return ";" not in inhalt and "|" not in inhalt.replace("||", "")
+
+
 def zerlege_roh(text, store, anfang="T"):
     """Ein Durchlauf mit Quote-Zustand, wie die Shell ihn sieht.
 
@@ -253,6 +301,7 @@ def zerlege_roh(text, store, anfang="T"):
     stapel = [anfang]        # T oben, S '…', D "…", C $(…), P ( in C, B `…`, H Heredoc-Körper
     starts = []              # Startindex in aus je C/B
     offen = []               # wartende Heredocs: (Ende, Index im store, mit <<-, gequotet)
+    region = None            # `["[[", 0]` bzw. `["((", Klammertiefe]` zwischen `[[ ` und ` ]]` bzw. `((` und `))`
     i, n = 0, len(text)
 
     def schliessen():
@@ -271,7 +320,7 @@ def zerlege_roh(text, store, anfang="T"):
         c = text[i]
         art = stapel[-1]
         if art == "S":
-            aus.append(c)
+            aus.append(c if c == "'" else schuetze(c, aus))
             i += 1
             if c == "'":
                 stapel.pop()
@@ -279,6 +328,8 @@ def zerlege_roh(text, store, anfang="T"):
         if c == "\\" and i + 1 < n:
             if art in ("D", "H") and text[i + 1] in "$`":
                 aus.append(text[i + 1])     # in "…" entfernt bash den Backslash vor $ und ` (wie vor
+            elif art != "H" and (text[i + 1] in SCHUTZ or text[i + 1] == "~"):
+                aus.append(c + schuetze(text[i + 1], aus))      # `\>`, `\~`: wörtlich, kein Operator, keine Tilde-Expansion
             else:                           # " und \, das shlex schon kann): das Kind-Skript von
                 aus.append(text[i:i + 2])   # bash -c "…" enthält dann das $ bzw. ` wirklich
             i += 2
@@ -314,13 +365,32 @@ def zerlege_roh(text, store, anfang="T"):
         if art in ("D", "H"):
             if art == "D" and c == '"':
                 stapel.pop()
-            aus.append(c)
+            aus.append(schuetze(c, aus) if art == "D" and c != '"' else c)
             i += 1
             continue
         # T, C, P, B
+        if region is not None:                   # in `[[ … ]]` oder `(( … ))` (nur im Zustand T, Review R1-4)
+            if region[0] == "[[" and text.startswith("]]", i) and text[i - 1] in " \t\n":
+                region = None
+            elif region[0] == "((" and c in "()" and art == "T":
+                region[1] += 1 if c == "(" else -1
+                if region[1] == 0:
+                    region = None
+            elif c in "<>" and art == "T":
+                aus.append(SCHUTZ[c])
+                i += 1
+                continue
+        elif art == "T" and (i == 0 or text[i - 1] in " \t\r\n;&|{") and text.startswith(("[[", "(("), i):
+            if text.startswith("[[", i) and text[i + 2:i + 3] in (" ", "\t") and klammer_ende(text, i) is not None:
+                region = ["[[", 0]
+            elif text.startswith("((", i) and arithmetik_region(text, i):
+                region = ["((", 1]               # das erste `(` ist hier gelesen, das zweite zählt in der nächsten Runde
+                aus.append("(")
+                i += 1
+                continue
         if text.startswith("$'", i):              # ANSI-C-Quoting: als einfach gequoteten Text weiter
             inhalt, i = ansi_c(text, i)
-            aus.append("'" + inhalt.replace("'", "'\\''") + "'")
+            aus.append("'" + schuetze_text(inhalt).replace("'", "'\\''") + "'")
             continue
         if c == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
             j = text.find("\n", i)                # Kommentar bis Zeilenende weglassen
@@ -401,6 +471,20 @@ def operatoren_teilen(tok):
     return aus
 
 
+class Zitat(str):
+    """Ein Wort aus nur Operatorzeichen, das gequotet oder mit Backslash geschrieben war (`'>'`, `\\;`): ein Argument, kein
+    Operator. Es ist keinem String gleich, so trifft es kein `t in TRENNER`, `t == ")"` usw."""
+    __slots__ = ()
+
+    def __eq__(self, andere):
+        return self is andere
+
+    def __ne__(self, andere):
+        return self is not andere
+
+    __hash__ = object.__hash__
+
+
 def tokens(text):
     text = text.replace("\\\n", " ")
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
@@ -412,7 +496,8 @@ def tokens(text):
         if t and all(c in ";&|()<>\n" for c in t):
             aus.extend(operatoren_teilen(t))
         else:
-            aus.append(t)
+            echt = t.translate(ENTSCHUETZT)
+            aus.append(Zitat(echt) if echt != t and all(c in ";&|()<>\n" for c in echt) else echt)
     return aus
 
 
@@ -488,7 +573,7 @@ def einfache_befehle(toks):
                 else:
                     ziele.append(toks[i + 1])
                     if t in AUSGABE and not (t == ">&" and DESKRIPTOR.match(toks[i + 1])) \
-                            and not all(c in ";&|()<>\n" for c in toks[i + 1]):
+                            and (isinstance(toks[i + 1], Zitat) or not all(c in ";&|()<>\n" for c in toks[i + 1])):
                         ausgaben.append((t, toks[i + 1]))
                 i += 1                             # Ziel der Umleitung überspringen
         else:
