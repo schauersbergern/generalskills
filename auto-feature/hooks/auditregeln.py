@@ -180,7 +180,8 @@ def pruefe_werkzeug(tool_name, tool_input: dict, rolle: str):
     if frei:
         return None
     # Aus den Konstanten statt von Hand: Eine Liste, der `Agent` oder `SubagentHandback` fehlt, hielte die Session von ihrem Auftrag ab.
-    erlaubt = ", ".join(sorted(WERKZEUGE_HAUPT if rolle == "haupt" else WERKZEUGE_SUB))
+    # `Monitor` bleibt aus der Liste: Es passiert diesen Modus, `audit-bash` sperrt es aber immer (NS-SKRIPT).
+    erlaubt = ", ".join(sorted((WERKZEUGE_HAUPT - {"Monitor"}) if rolle == "haupt" else WERKZEUGE_SUB))
     if rolle == "haupt":
         erlaubt += " (Skill nur mit den Workflow-Skills, Agent nur `opus-xhigh`) und die Aufgabenliste der App"
     return "NS-WERKZEUG", f"Werkzeug {tool_name!r} (tool_name). Stattdessen: im Audit nur {erlaubt}."

@@ -198,6 +198,15 @@ class SchreibenWerkzeug(AuditBasis):
         self.gesperrt("NS-AUSGABE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.kopie}/app.ts"}))
         self.gesperrt("NS-AUSGABE", self.haupt("audit-schreiben", "Write", {"file_path": f"{self.ausgabe}/x.json"}))
 
+    def test_meldung_ns_werkzeug_nennt_kein_werkzeug_das_audit_bash_immer_sperrt(self):
+        """`Monitor` passiert `audit-werkzeug`, `audit-bash` sperrt es aber immer mit NS-SKRIPT: Die Liste der erlaubten Werkzeuge
+        in der NS-WERKZEUG-Meldung führte das Modell zu einem Aufruf, der wieder blockt."""
+        self.aktiv()
+        erg = self.haupt("audit-werkzeug", "mcp__terminal__run_in_terminal", {"command": "ls"})
+        self.gesperrt("NS-WERKZEUG", erg)
+        self.assertNotIn("Monitor", erg[2])
+        self.assertIn("Bash", erg[2])
+
     def test_ns_werkzeug(self):
         """Ein Terminal- oder Session-Werkzeug oder ein fremder Skill führte Befehle oder Agenten außerhalb der Hooks aus;
         die Aufgabenliste und die Workflow-Skills müssen frei bleiben."""
