@@ -81,7 +81,7 @@ _STATISTIK_WERTE: dict = {}
 
 def _statistik_werte() -> tuple:
     """`(PRAEFIX, ROLLEN)` aus `agent-stats.py`, per `ast` gelesen (die Datei muss unter `/usr/bin/python3` 3.9 nicht
-    lauffähig sein). `PRAEFIX` ist ein `re.compile("<muster>", …)`-Aufruf; `re.I` setzt der Hook fest."""
+    lauffähig, aber parsebar sein: eine 3.10+-Syntax darin wirft `SyntaxError` und sperrt jeden Agent-Aufruf). `PRAEFIX` ist ein `re.compile("<muster>", …)`-Aufruf; `re.I` setzt der Hook fest."""
     if not _STATISTIK_WERTE:
         with open(STATISTIK, encoding="utf-8") as datei:
             baum = ast.parse(datei.read())
