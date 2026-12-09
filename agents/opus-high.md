@@ -1,6 +1,6 @@
 ---
 name: opus-high
-description: Opus mit Reasoning-Effort high. Nur für die Messphase Opus-Effort im Skill auto-feature (Spec- und Plan-Reviews gerader TFs; den Typ nennt `agent-stats.py typ`); alle übrigen Opus-Reviews laufen auf opus-xhigh. Auftrag und Verbote kommen vollständig aus dem Briefing.
+description: Opus mit Reasoning-Effort high. Für Spec- und Plan-Reviews im Skill auto-feature (den Typ nennt `agent-stats.py typ`); die übrigen Opus-Reviews laufen auf opus-xhigh. Auftrag und Verbote kommen vollständig aus dem Briefing.
 model: opus
 effort: high
 hooks:

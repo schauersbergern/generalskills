@@ -1,6 +1,6 @@
 ---
 name: sonnet-xhigh
-description: Sonnet mit Reasoning-Effort xhigh. Im Skill auto-feature, wo `agent-stats.py typ` ihn nennt (nicht-mechanische Implementierungen, frische Fixer mit neuer Logik, Task-Reviews bei Sperren oder Migrationen, Härtung); Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort xhigh. Im Skill auto-feature, wo `agent-stats.py typ` ihn nennt (Implementierungen mit Sperren, Migrationen oder Zustandsautomaten, frische Fixer, die einen dieser Bereiche bringen, Task-Reviews bei Sperren oder Migrationen, Härtung, Design-Pass, Fixer nach Härtung und Abnahme); Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: xhigh
 hooks:
