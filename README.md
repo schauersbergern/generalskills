@@ -449,7 +449,7 @@ Die vier Agent-Typen in `agents/*.md` tragen im Frontmatter Hooks, die `auto-fea
 
 | Regel-ID | Gesperrt | Ersatz |
 |---|---|---|
-| `NS-GIT` | in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push` (auch `--dry-run`), `merge`, `pull`, `cherry-pick`, `clean`, `worktree add/remove/move/prune`, `branch` mit Löschen, Umbenennen oder `--force`. Frei sind `add`, `commit`, lesende Befehle, `stash list`/`stash show`, `restore --staged`, `reset -- <pfad>`, `worktree list` sowie jedes Wegwerf-Repo unter einer Temp-Wurzel | von Hand zurücknehmen (Edit), alten Stand per `git show HEAD:<pfad>` nur lesen; Verlauf mit neuem Commit korrigieren; Push, Merge und Worktrees macht die Hauptsession |
+| `NS-GIT` | in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push` (auch `--dry-run`), `merge`, `pull`, `cherry-pick`, `clean`, `worktree add/remove/move/prune`, `branch` mit Löschen, Umbenennen oder `--force`, `bisect` (außer `log`, `visualize`, `view`, `terms`), `sparse-checkout` (außer `list`), `filter-branch`, `symbolic-ref` mit Ziel oder `-d`. Frei sind `add`, `commit`, lesende Befehle, `stash list`/`stash show`, `restore --staged`, `reset -- <pfad>`, `worktree list` sowie jedes Wegwerf-Repo unter einer Temp-Wurzel | von Hand zurücknehmen (Edit), alten Stand per `git show HEAD:<pfad>` nur lesen; Verlauf mit neuem Commit korrigieren; Push, Merge und Worktrees macht die Hauptsession |
 | `NS-CD` | `cd`/`pushd` mit leerem Ziel oder ungesetzter Variable im Ziel | Pfad wörtlich einsetzen (Variablen gelten nur im selben Bash-Aufruf) |
 | `NS-RM` | `rm` mit ungesetzter Variable im Ziel; `rm -r` als erster Befehl einer Kette | Pfad wörtlich, erst `cd <absoluter Pfad> &&` oder `/bin/rm -r` als eigener Aufruf mit absolutem Pfad |
 | `NS-AGENT` | jeder `Agent`-/`Task`-Aufruf | Aufgabe selbst erledigen oder im Bericht als offen melden |
@@ -461,12 +461,13 @@ Wegwerf-Repos und Messskripte laufen in `d=$(mktemp -d) && cd "$d" || exit 1`, i
 Grenzen, die Betreiber und Agenten kennen müssen:
 
 - Nicht erkannt: Schreiben per Bash (`sed -i`, Umleitung, Skripte; zählt für `NS-ENDSTAND` nie), git-Aliasse, `xargs git`, `find -exec git`, git in Skriptdateien, `python -c` oder `… | bash`, Agentenstart per `claude -p` in Bash, `git apply -R`, `checkout-index`, `read-tree -u`, `update-ref -d`, `gh pr checkout`, ein Push aus einem Wegwerf-Klon des echten Repos und ein unbestimmter Kommandoname (`$(echo git) stash`).
+- `env -S '<Zeichenkette>'` zerlegt der Hook wie `env` selbst in Wörter; `${VAR}` in der Zeichenkette expandiert `env`, der Hook sieht den Rohtext. Der Matcher `Bash|Monitor` prüft auch den `command` des Werkzeugs `Monitor` (laut Programmtext der CLI 2.1.337 gelesen, nicht live gemessen); ein Monitor ohne `command` bleibt frei.
 - `general-purpose` als Ersatztyp hat keine Hooks. Dort gelten die Regeln nur als Prosa im Briefing, das deshalb die Befehle nennt.
 - Ein Subagent, der ohne Bericht endet (Hinweis der CLI), gilt als abgebrochen; vor jeder Weiterarbeit in seinem Worktree `git status` prüfen. Ein Auftrag „ändern, aber nicht committen“ endet mit Zurücknehmen oder ohne Bericht.
 - Prüfer, deren `SECURITY_AUDIT_AUSGABE` in einem git-Repo liegt, bekommen `NS-ENDSTAND`: den Ausgabeordner außerhalb von Repos legen.
-- Allgemein: Berichts- und Arbeitsdateien von Subagenten gehören in einen ignorierten Pfad (etwa den SDD-Ordner `.superpowers/`, dessen Ausschluss `sdd-workspace` prüft) oder außerhalb des Repos, sonst sperrt `NS-ENDSTAND` die Übergabe.
+- Allgemein: Berichts- und Arbeitsdateien von Subagenten gehören in einen ignorierten Pfad (etwa den SDD-Ordner `.superpowers/sdd/`: `sdd-workspace` legt dort eine eigene `.gitignore` mit `*` an; es prüft nichts, und andere Ordner unter `.superpowers/` bleiben sichtbar) oder außerhalb des Repos, sonst sperrt `NS-ENDSTAND` die Übergabe.
 - Repos mit inhaltsändernden Filtern (git-lfs, git-crypt) können `NS-ENDSTAND` fälschlich auslösen; der Agent führt dann einmal `git status` aus.
-- Alles unter `$TMPDIR` gilt als Wegwerf; ein breites `$TMPDIR` öffnet die Sperren. Die Hook-Umgebung verantwortet der Betreiber. git vor 2.31 ist ungeprüft (die Annahme lautet sperren); ein lokalisiertes git erkennt „not a git repository“ nicht.
+- Alles unter `$TMPDIR` gilt als Wegwerf; ein breites `$TMPDIR` öffnet die Sperren. Die Hook-Umgebung verantwortet der Betreiber. git vor 2.31 ist ungeprüft (die Annahme lautet sperren).
 
 Tests und Live-Probe:
 
