@@ -1205,12 +1205,13 @@ def _pr_body(b, optionen: dict) -> tuple:
 
 
 def _weitere_teilbefehle(zerlegung, pr_befehle: list) -> list:
-    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` und dem `cat` eines Heredoc-Bodys (`--body
-    "$(cat <<'EOF' …)"`: es gehört zum Body und schreibt nichts)."""
-    heredocs = sum(1 for b in pr_befehle for roh in b.args_roh if zerlegung.cat_heredoc(roh) is not None)
+    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` samt `|| exit [n]` und dem `cat` eines
+    Heredoc-Bodys (`--body "$(cat <<'EOF' …)"`, auch `--body="$(…)"` und `-b"$(…)"`: es gehört zum Body und schreibt nichts)."""
+    heredocs = sum(1 for b in pr_befehle for _, roh, _ in _pr_optionswoerter(b.args, b.args_roh)[0]
+                   if zerlegung.cat_heredoc(roh) is not None)
     weitere = []
     for x in zerlegung.befehle:
-        if any(x is b for b in pr_befehle) or x.name == "cd":
+        if any(x is b for b in pr_befehle) or x.name == "cd" or x.cd_fehlerzweig:
             continue
         if x.name == "cat" and not x.args and not x.kette_mehrere and heredocs:
             heredocs -= 1

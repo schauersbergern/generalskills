@@ -320,7 +320,7 @@ class PrPruefung(PrTestBasis):
 class PrBodyQuellen(PrTestBasis):
     def test_body_quellen_frei(self):
         """Jede Quelle, die der Hook nicht liest, blockte jeden korrekten PR (Body „nicht lesbar“): `--body`, `-b<text>`,
-        `--body=<text>`, der Heredoc in `$(cat <<'EOF' …)`, `-F<pfad>` und `--body-file=<pfad>` gehören dazu, ebenso
+        `--body=<text>`, der Heredoc in `$(cat <<'EOF' …)` (auch als `--body="$(…)"` und `-b"$(…)"`), `-F<pfad>` und `--body-file=<pfad>` gehören dazu, ebenso
         `cd <repo> && gh pr create --body-file body.md` aus einem Verzeichnis außerhalb des Repos (der Pfad gilt relativ zum
         Repo, nicht zum `cwd` des Hooks). Der ungequotete Heredoc ohne Expansion ist wörtlich lesbar; bei `<<-` entfernt
         bash die führenden Tabs: mit ihnen stünde `## DoD` nicht am Zeilenanfang."""
@@ -333,6 +333,8 @@ class PrBodyQuellen(PrTestBasis):
             "-b<text>": (f"gh pr create -b{text}", None),
             "--body=<text>": (f"gh pr create --body={text}", None),
             "--body \"$(cat <<'EOF' …)\"": (f"gh pr create --body \"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
+            "--body=\"$(cat <<'EOF' …)\"": (f"gh pr create --body=\"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
+            "-b\"$(cat <<'EOF' …)\"": (f"gh pr create -b\"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
             "--body \"$(cat <<EOF …)\" ohne Expansion": (
                 f"gh pr create --body \"$(cat <<EOF\n{body(ticks=False)}\nEOF\n)\"", None),
             "--body \"$(cat <<-'EOF' …)\" mit Tabs": (
@@ -398,10 +400,12 @@ class PrBodyQuellen(PrTestBasis):
         """Der Hook rechnet mit dem Stand vor dem Aufruf: `git commit --allow-empty -m x && gh pr create …` legt den PR gegen
         einen anderen Stand an (neuer Commit, neuer Branch) als den geprüften, und `cat > body.md <<EOF && gh pr create
         --body-file body.md` liest die Datei vor dem Schreiben. Das gilt für jede Body-Quelle, nicht nur `--body-file`;
-        nur `cd` davor ist frei (der Hook folgt ihm), ebenso der `cat` des Heredoc-Bodys und ein zweiter `gh pr create`."""
+        nur `cd` davor ist frei (der Hook folgt ihm), ebenso `cd … || exit [n]` (der Ersatz, den die Meldungen für ein scheiterndes
+        `cd` empfehlen), der `cat` des Heredoc-Bodys und ein zweiter `gh pr create`."""
         voll = body()
         text = shlex.quote(body(ticks=False))
         datei = self.body_datei(voll)
+        self.body_datei(voll, self.repo)                       # `body.md` im Repo für den relativen Pfad
         heredoc = f"gh pr create --body \"$(cat <<'EOF'\n{voll}\nEOF\n)\""
         faelle = {
             "--body nach git commit": f"git commit --allow-empty -m x && gh pr create --body {text}",
@@ -415,6 +419,8 @@ class PrBodyQuellen(PrTestBasis):
             "Pipe": f"gh pr create --body {text} | cat",
             "cd und git commit": f"cd {self.repo} && git commit --allow-empty -m x && gh pr create --body {text}",
             "Substitution im Titel": f"gh pr create --title \"$(git log -1 --format=%s)\" --body {text}",
+            "exit hinter einem anderen Befehl als cd": f"git status -q || exit 1; gh pr create --body {text}",
+            "exit hinter cd ohne ||": f"cd {self.repo}; exit 1; gh pr create --body {text}",
         }
         for name, befehl in faelle.items():
             with self.subTest(fall=name):
@@ -424,6 +430,8 @@ class PrBodyQuellen(PrTestBasis):
                 self.assertIn("weitere Teilbefehle", zeilen[0])
         for name, befehl, cwd in (("cd davor", f"cd {self.repo} && gh pr create --body {text}", self.aussen),
                                   ("cd, Heredoc", f"cd {self.repo} && {heredoc}", self.aussen),
+                                  ("cd || exit 1", f"cd {self.repo} || exit 1; gh pr create --body {text}", self.aussen),
+                                  ("cd || exit", f"cd {self.repo} || exit; gh pr create --body-file body.md", self.aussen),
                                   ("zwei gh pr create", f"gh pr create --body {text}; gh pr create --body {text}", None)):
             with self.subTest(frei=name):
                 self.assertEqual(self.lauf(befehl, cwd=cwd), (0, "", ""))

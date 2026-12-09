@@ -84,6 +84,9 @@ class Befehl:
     # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
     # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
     umleitungen: list = field(default_factory=list)
+    # `exit [n]` unmittelbar hinter `cd … ||`: der Fehlerzweig des `cd`; das Skript endet dort, später folgende Befehle
+    # laufen nur nach einem gelungenen `cd`.
+    cd_fehlerzweig: bool = False
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -101,6 +104,7 @@ class Kontext:
         self.nach_cd = False        # der vorige Befehl war dieses `cd`
         self.alt_tiefe = 0          # Klammertiefe in `cd … || { … }` (Befehle, die nur nach einem gescheiterten cd laufen)
         self.exportiert = {}        # per `export` ausgeführte Variablen (für Kindprozesse); None = Wert unbestimmbar
+        self.cd_davor = False       # der vorige einfache Befehl war ein `cd` (auch auf ein vorhandenes Ziel)
 
     def kopie(self):
         k = Kontext(self.cwd, self.home, dict(self.env))
@@ -736,6 +740,7 @@ class _Lauf:
 
     def befehl(self, woerter, here, ziele, ausgaben, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
+        cd_davor, ctx.cd_davor = ctx.cd_davor, False
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
         umleitungen = [(op, expandiere(roh, ctx), roh) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
         self.gesetzt.update(zuw)
@@ -778,7 +783,8 @@ class _Lauf:
             name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
             kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
-            umleitungen=umleitungen))
+            umleitungen=umleitungen, cd_fehlerzweig=name == "exit" and trenner == "||" and cd_davor))
+        ctx.cd_davor = name == "cd"
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
             for a in args_roh:

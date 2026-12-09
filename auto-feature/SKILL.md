@@ -331,7 +331,7 @@ Vor dem PR den gebauten Code systematisch durchgehen und diese neun Fragen **sch
   - lauf-spezifische Zusätze aus dem Feature-File
   - Merge-Hinweise: Überschneidungen, Basis, Reihenfolge
   - „Reasoning-Weg“: der TF-Teil des Abschlussberichts (siehe unten), damit er auch nach dem Chat erhalten bleibt
-- **PR anlegen:** Den Body vorher in eine Datei schreiben (Write, oder Heredoc mit gequotetem Begrenzer, etwa `'EOF'`) und per `--body-file` übergeben; ein `--body` mit `$` oder Backtick ist unlesbar. `gh pr create` steht in einem eigenen Aufruf, davor höchstens `cd`:
+- **PR anlegen:** Den Body vorher in eine Datei schreiben (Write, oder Heredoc mit gequotetem Begrenzer, etwa `'EOF'`) und per `--body-file` übergeben; ein `--body` mit `$` oder Backtick ist unlesbar. `gh pr create` steht in einem eigenen Aufruf, davor höchstens `cd` (auch `cd <pfad> || exit 1`):
 
   ```
   gh pr create --base <basis> --title '<Titel>' --body-file <datei>
