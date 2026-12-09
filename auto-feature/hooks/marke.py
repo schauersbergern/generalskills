@@ -208,9 +208,29 @@ def _beende_datei(skill: str, sitzung: str, nur_schwache: bool = False) -> bool:
     return True
 
 
+def _ausgabe_wurzel() -> str:
+    """realpath der Wurzel der Ausgabeordner: `$SECURITY_AUDIT_AUSGABE` (gesetzt und nicht leer, wie in `bericht.py`), sonst
+    `~/.claude/security-reviews/`."""
+    basis = os.environ.get("SECURITY_AUDIT_AUSGABE")
+    return os.path.realpath(basis if basis else os.path.join(os.path.expanduser("~"), ".claude", "security-reviews"))
+
+
+def _beschreibbarer_bereich(ordner: str):
+    """Der Grund (Text), wenn `ordner` (realpath) dort liegt, wo das Modell oder das geprüfte Repo Dateien anlegt, sonst `None`:
+    unter der Ausgabe-Wurzel (Write des Modells), unter `~/.claude/agent-stats/` (`agent-stats.py add`) oder unter einem Ordner
+    `security-audit-<8 hex>` (Arbeitskopie, Inhalt des geprüften Repos). `SKILL.md` und `scripts/poc.py` weisen nichts aus."""
+    for name, wurzel in (("dem Ausgabeordner", _ausgabe_wurzel()),
+                         ("~/.claude/agent-stats/", os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude", "agent-stats")))):
+        if _echt_unter(ordner, wurzel):
+            return name
+    if any(LAUF_ORDNER.fullmatch(teil) for teil in ordner.split(os.sep)):
+        return "einer Arbeitskopie (security-audit-<lauf>)"
+    return None
+
+
 def _audit_startdaten(argumente: str, cwd: str) -> dict:
-    """Startdaten von `security-audit`: erste Zeile = Skill-Ordner (realpath; muss `SKILL.md` und `scripts/poc.py` enthalten,
-    sonst `Abgelehnt`), die zweite Zeile = Argumente des Aufrufs; `dynamisch`, wenn eines ihrer Wörter genau so heißt (weitere Zeilen zählen nicht)."""
+    """Startdaten von `security-audit`: erste Zeile = Skill-Ordner (realpath; muss `SKILL.md` und `scripts/poc.py` enthalten und darf nicht
+    unter einem beschreibbaren Ort liegen, sonst `Abgelehnt`), die zweite Zeile = Argumente des Aufrufs; `dynamisch`, wenn eines ihrer Wörter genau so heißt (weitere Zeilen zählen nicht)."""
     erste, _trenner, rest = argumente.partition("\n")
     erste = erste.strip()
     if not erste:
@@ -219,6 +239,9 @@ def _audit_startdaten(argumente: str, cwd: str) -> dict:
     for datei in ("SKILL.md", os.path.join("scripts", "poc.py")):
         if not os.path.isfile(os.path.join(ordner, datei)):
             raise Abgelehnt(f"Skill-Ordner {ordner} ist kein Ordner von security-audit ({datei} fehlt).")
+    ort = _beschreibbarer_bereich(ordner)
+    if ort:
+        raise Abgelehnt(f"Skill-Ordner {ordner} liegt unter {ort}: dort ist er beschreibbar, kein Ordner des Skills.")
     argumente_zeile = rest.partition("\n")[0]              # `dynamisch` gilt nur aus der zweiten Zeile (Spec § 4.1)
     try:
         woerter = shlex.split(argumente_zeile)
@@ -242,12 +265,28 @@ def _startdaten(skill: str, argumente: str, cwd: str):
     return {"feature_file": pfad}, warnung
 
 
+def _lehne_neustart_ab(skill: str, sitzung: str) -> None:
+    """`Abgelehnt`, solange in der Sitzung eine Startmarke von `skill` läuft (`quelle` `start`, nicht beendet, höchstens 48 h
+    alt). Der Startbefehl ist frei vor jeder Hook-Prüfung; ein zweiter Start überschriebe sonst mitten im Audit die Startdaten
+    (`skill_ordner`, `dynamisch`). Weiter geht es nach dem Endbefehl, einem erneuten Skill-Aufruf (`beende_eigene`), nach 48 h
+    oder über eine schwache Marke (`quelle` `once`)."""
+    try:
+        laufend = aktive_marke(skill, sitzung)
+    except ValueError:
+        return                              # unlesbare Marke gilt als kein Lauf (wie `_beende_datei`)
+    if laufend is not None and laufend["quelle"] == "start":
+        raise Abgelehnt(f"Lauf-Marke {skill} läuft schon in dieser Session (Start {laufend['start']}): kein zweiter Start mitten im "
+                        f"Audit. Der laufende Audit endet mit seinem Endbefehl, auf Anweisung des Users.")
+
+
 def starte(skill: str, sitzung: str, argumente: str, cwd: str) -> str:
     """Startbefehl: schreibt die Marke neu (`quelle` `start`, `ende` `null`) und beendet die Marken aller anderen
     Workflow-Skills der Sitzung, auch die schwachen. Liefert den Ausgabetext. Ein abgelehnter Start (`Abgelehnt`, nur
     `security-audit`) schreibt keine neue Marke und beendet nur eine schwache (`quelle` `once`), nie eine laufende Startmarke."""
     _pruefe(skill, sitzung)
     try:
+        if skill == "security-audit":
+            _lehne_neustart_ab(skill, sitzung)
         daten, warnung = _startdaten(skill, argumente, cwd)
     except Abgelehnt:
         # Der `once`-Hook hat auf demselben Aufruf schon eine schwache Marke angelegt; der Skilltext sagt „kein Start, keine Marke“,
@@ -274,8 +313,7 @@ def _echt_unter(pfad: str, wurzel: str) -> bool:
 def _pruefe_ausgabe(wert: str) -> str:
     """realpath eines vorhandenen Ordners echt unter `$SECURITY_AUDIT_AUSGABE` (gesetzt und nicht leer, wie in `bericht.py`)
     bzw. `~/.claude/security-reviews/`; sonst `Abgelehnt`."""
-    basis = os.environ.get("SECURITY_AUDIT_AUSGABE")
-    wurzel = os.path.realpath(basis if basis else os.path.join(os.path.expanduser("~"), ".claude", "security-reviews"))
+    wurzel = _ausgabe_wurzel()
     echt = os.path.realpath(wert)
     if not os.path.isdir(echt) or not _echt_unter(echt, wurzel):
         raise Abgelehnt(f"ausgabe {wert!r} ist kein vorhandener Ordner echt unter {wurzel}.")
