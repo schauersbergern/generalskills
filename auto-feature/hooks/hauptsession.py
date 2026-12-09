@@ -84,7 +84,7 @@ _STATISTIK_WERTE: dict = {}
 
 def _statistik_werte() -> tuple:
     """`(PRAEFIX, ROLLEN)` aus `agent-stats.py`, per `ast` gelesen (die Datei muss unter `/usr/bin/python3` 3.9 nicht
-    lauffähig sein). `PRAEFIX` ist ein `re.compile("<muster>", …)`-Aufruf; `re.I` setzt der Hook fest."""
+    lauffähig, aber parsebar sein: eine 3.10+-Syntax darin wirft `SyntaxError` und sperrt jeden Agent-Aufruf). `PRAEFIX` ist ein `re.compile("<muster>", …)`-Aufruf; `re.I` setzt der Hook fest."""
     if not _STATISTIK_WERTE:
         with open(STATISTIK, encoding="utf-8") as datei:
             baum = ast.parse(datei.read())
@@ -356,7 +356,7 @@ GH_FREI = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "l
                      ("run", "list"), ("run", "watch"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
                      ("auth", "status"), ("release", "view"), ("release", "list")})
 GH_FRAGE = frozenset({("pr", "review"), ("pr", "comment")})
-AUSGABE_GIT = frozenset({"diff", "log", "show", "diff-tree", "range-diff"})      # nehmen `--output=<datei>`
+AUSGABE_GIT = frozenset({"diff", "log", "show", "diff-tree", "range-diff", "shortlog", "rev-list"})   # nehmen `--output=<datei>`
 BRANCH_LANG = frozenset({"--all", "--remotes", "--verbose", "--list", "--show-current", "--contains", "--no-contains",
                          "--merged", "--no-merged", "--points-at"})
 BRANCH_LISTE = frozenset({"--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"})
@@ -445,15 +445,16 @@ def _worktree_liest(rest: list, ort, eingabe: dict) -> bool:
 
 
 def _ausgabe_nach_datei(sub: str, rest: list) -> bool:
-    """Schreibt `git <sub> <rest>` per `--output` eine Datei? `stash show` nimmt wie `diff` die Diff-Optionen."""
+    """Schreibt `git <sub> <rest>` per `--output` eine Datei? `stash show` nimmt wie `diff`, `stash list` wie `log` deren
+    Optionen."""
     if sub == "stash":
-        return rest[:1] == ["show"] and _schreibt_ausgabe(rest[1:])
+        return rest[:1] in (["show"], ["list"]) and _schreibt_ausgabe(rest[1:])
     return sub in AUSGABE_GIT and _schreibt_ausgabe(rest)
 
 
 def _schreibt_ausgabe(rest: list) -> bool:
-    """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log` und `show` schrieben
-    eine Datei. `--output-indicator-*` ist eine andere Option."""
+    """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log`, `show`, `shortlog`,
+    `rev-list` und Verwandte schrieben eine Datei. `--output-indicator-*` ist eine andere Option."""
     for arg in subagent._vor_doppelstrich(rest):
         name = arg.split("=", 1)[0]
         if arg.startswith("--") and len(name) >= 5 and "--output".startswith(name):
@@ -650,7 +651,7 @@ def _positionale(rest: list, kurz_mit_wert: str = "", lang_mit_wert: tuple = ())
 
 # ---- NS-PROBE, NS-PUSH, NS-BASIS, NS-MERGE: fix-findings (Spec § 4.8) -------------------------------------------------
 
-ERSATZ_PROBE = "Probe von Hand zurücknehmen (Edit) oder erst den Fix committen"
+ERSATZ_PROBE = "Probe von Hand zurücknehmen (Edit)"
 ERSATZ_FORCE = ("normaler `git push` ohne force und ohne Lease; wird er abgelehnt, den Remote-Stand mit `git pull --ff-only` "
                 "hereinholen und erneut pushen")
 ERSATZ_BASIS = "auf den PR-Branch wechseln bzw. den Worktree des Audit-Wegs nutzen"
@@ -689,9 +690,11 @@ def _probe_umfang(sub: str, rest: list):
     die betroffenen Pfade (leer = das ganze Repo) und was als Verlust zählt (VERSIONIERT usw.; Unversioniertes nur bei `clean`,
     `stash -u`, `stash -a`).
 
-    `checkout <x>` ohne `--` (auch `-b <neu> <start>`) gilt als Pfad-Rücknahme, wenn `<x>` bei `git status -- <x>` eine
-    Änderung zeigt; ein Branchname zeigt keine (git selbst verweigert ein Argument, das Datei und Branch zugleich ist).
-    Ein nicht bestimmbares Argument ohne `--` gilt als Branch."""
+    `checkout <x>…` ohne `--` gilt als Pfad-Rücknahme, wenn ein Argument bei `git status -- <x>` eine Änderung zeigt. Nur das
+    erste Argument kann ein Ref (Branch, Tag, Commit) sein, alle weiteren sind Pfade (`checkout HEAD a.txt` stellt `a.txt` wieder
+    her); ist das erste ein Ref, nimmt `_ohne_refs` es wieder heraus (git löst es ohne `--` zuerst als Ref auf, auch wenn ein
+    Pfad gleichen Namens geändert ist). Ein nicht bestimmbares erstes Argument gilt als Ref. `-b`, `-B` und `--orphan` nehmen
+    keine Pfade (neuer Name und Start-Ref), sie verwerfen nichts, solange `-f` fehlt."""
     optionen = subagent._vor_doppelstrich(rest)
     kurz_mit_wert = KURZ_MIT_WERT.get(sub, "")
     kurz = "".join(_buendel(a, kurz_mit_wert)[0] for a in optionen)           # die Kurzoptionen, ohne Werte von Optionen
@@ -701,6 +704,8 @@ def _probe_umfang(sub: str, rest: list):
             return [], VERSIONIERT
         if "--" in rest:
             return _ohne_unbestimmt(rest[rest.index("--") + 1:]), VERSIONIERT
+        if "b" in kurz or "B" in kurz or any(a.split("=", 1)[0] == "--orphan" for a in optionen):
+            return None
         pfade = [p for p in _pfade_formen(_positionale(rest)) if subagent.UNBESTIMMT_WORT not in p]
         return (pfade, VERSIONIERT) if pfade else None
     if sub == "switch":
@@ -726,6 +731,21 @@ def _probe_umfang(sub: str, rest: list):
         zaehlung = NUR_IGNORIERT if "X" in kurz else UNVERSIONIERT_UND_IGNORIERT if "x" in kurz else NUR_UNVERSIONIERT
         return _ohne_unbestimmt(_positionale(rest, kurz_mit_wert, ("--exclude",))), zaehlung
     return None
+
+
+def _ohne_refs(git, sub: str, rest: list, probe: tuple):
+    """`probe` von `_probe_umfang` ohne das erste Argument von `checkout` (ohne `--`), wenn es ein Commit-Ref ist (Branch, Tag,
+    Commit: `git rev-parse --verify --quiet <x>^{commit}`); die weiteren Argumente bleiben Pfade. Bleibt kein Pfad übrig,
+    None."""
+    pfade, zaehlung = probe
+    if sub != "checkout" or "--" in rest or not pfade:
+        return probe
+    erste = _pfade_formen(_positionale(rest)[:1])[0]          # das erste Wort nach der Brace-Expansion
+    if subagent.UNBESTIMMT_WORT in erste:                     # gilt als Ref und steht schon nicht in `pfade`
+        return probe
+    if git(["rev-parse", "--verify", "--quiet", f"{erste}^{{commit}}"]).returncode == 0:
+        pfade = pfade[1:]
+    return (pfade, zaehlung) if pfade else None
 
 
 def _push_erzwingt(rest: list) -> bool:
@@ -790,8 +810,9 @@ def _fixer_git(b, eingabe: dict, laeufer: GitLaeufer) -> list:
                 return laeufer.git([*git_opts, *args], wo_git, env_extra)
 
             befunde = []
-            if probe is not None:
-                zeilen = _aenderungen(git, probe[0], probe[1], ort)
+            umfang = _ohne_refs(git, sub, rest, probe) if probe is not None else None
+            if umfang is not None:
+                zeilen = _aenderungen(git, umfang[0], umfang[1], ort)
                 if zeilen:
                     befunde.append(("NS-PROBE", f"git {sub} verwürfe uncommittete Änderungen (z. B. `{zeilen[0]}`)",
                                     ERSATZ_PROBE))
