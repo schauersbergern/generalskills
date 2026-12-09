@@ -457,6 +457,32 @@ class AuditBash(AuditBasis):
         with self.subTest("in einfachen Anführungszeichen wörtlich"):
             self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$((PATH=0)).json'"))
 
+    def test_umlaute_im_repo_pfad_in_einfachen_anfuehrungszeichen(self):
+        """Der Repo-Pfad kommt aus `kontext`, das Modell wählt ihn nicht, und `pentest.py`/`replay.py` verlangen ein absolutes
+        `--repo`: Ein Ordner `Kunden/Müller` sperrte sonst jeden vorgeschriebenen Aufruf mit NS-SKRIPT, und ohne Arbeitskopie gibt
+        es keinen Audit. Nicht-ASCII-Buchstaben (auch zerlegt: `u` + Trema) sind in `'…'` Text; Steuer- und Formatzeichen
+        (Zeilenumbruch, Null-Breite, Bidi, geschütztes Leerzeichen) und Zeichen, die Unicode zu ASCII faltet (Vollbreite), bleiben
+        gesperrt, ebenso Nicht-ASCII außerhalb von `'…'`."""
+        s, k = self.skill, self.kopie
+        for pfad_name, pfad in (("Umlaut", "/Users/x/Kunden/Müller"), ("zerlegter Umlaut", "/Users/x/Kunden/Mu\u0308ller"),
+                                ("Eszett und Akzent", "/Users/x/Café Straße"), ("CJK", "/Users/x/客户/项目")):
+            for skript, unterbefehl in (("poc", "vorbereiten --lauf 0123abcd --repo {p} --sha abc"),
+                                        ("lieferkette", "secrets --lauf 0123abcd --repo {p} --quelle " + k + " --sha abc"),
+                                        ("replay", "starten --lauf 0123abcd --repo {p}"),
+                                        ("pentest", "starten --lauf 0123abcd --repo {p}")):
+                with self.subTest(f"{skript} mit {pfad_name}"):
+                    befehl = f"python3 -I {s}/scripts/{skript}.py " + unterbefehl.format(p=f"'{pfad}'")
+                    self.frei(self.bash(befehl, sitzung="s-dyn"))
+        basis = f"python3 -I {s}/scripts/poc.py vorbereiten --lauf 0123abcd --sha abc --repo "
+        for name, wert in (("außerhalb der Anführungszeichen", "/Users/x/Müller"),
+                           ("in doppelten Anführungszeichen", '"/Users/x/Müller"'),
+                           ("Vollbreite in einfachen", "'/Users/x/\uff41pp'"), ("Null-Breite", "'/Users/x/a\u200bb'"),
+                           ("Bidi-Umschaltung", "'/Users/x/\u202eabc'"), ("geschütztes Leerzeichen", "'/Users/x/a\u00a0b'"),
+                           ("Zeilenumbruch", "'/Users/x/a\nls'"), ("Zeilentrenner", "'/Users/x/a\u2028b'"),
+                           ("Steuerzeichen", "'/Users/x/a\x07b'")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(basis + wert))
+
     def test_abkuerzung_von_dynamisch(self):
         """argparse nimmt `--dyn` als `--dynamisch`: die Sperre darf nicht nur den vollen Schalter erkennen."""
         for kurz in ("--dyn", "--d"):

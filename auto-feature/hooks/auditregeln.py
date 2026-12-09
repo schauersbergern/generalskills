@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import unicodedata
 from urllib.parse import unquote
 
 import marke
@@ -246,9 +247,20 @@ def pruefe_netz_bash(befehl: str, skriptaufruf):
                        "127.0.0.1, ::1, 0.0.0.0; keine echte Modell-API.")
 
 
+def _text_zeichen(zeichen: str) -> bool:
+    """Darf `zeichen` (nicht druckbares ASCII) in `'…'` stehen? Buchstaben, Zahlen, Marken (zerlegte Umlaute), Satz- und
+    Sonderzeichen aller Schriften (`Kunden/Müller`): ja. Steuer- und Formatzeichen (Zeilenumbruch, Null-Breite, Bidi-Umschaltung),
+    Leerzeichen anderer Art und Zeichen, die Unicode (NFKC) zu ASCII faltet (Vollbreite `ａ`, `²`): nein, denn ein Werkzeug, das
+    normalisiert, läse dort ASCII-Operatoren oder Hosts, die die Netzregel nicht sieht. In `'…'` gibt es sonst keine Syntax."""
+    if ord(zeichen) <= 0x7F or unicodedata.category(zeichen)[0] not in "LMNPS":
+        return False
+    return not unicodedata.normalize("NFKC", zeichen).isascii()
+
+
 def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
     """Name des Skripts (aus `skripte`), wenn `befehl` ganz ein einfacher Aufruf `python3 -I <skill_ordner>/scripts/<s>.py …`
-    ist, sonst `None`. Einfach heißt: nur druckbares ASCII und außerhalb von `'…'` keines der Zeichen `; & | < > $ ` ( ) { } #
+    ist, sonst `None`. Einfach heißt: nur druckbares ASCII (in `'…'` zusätzlich Nicht-ASCII-Text, siehe `_text_zeichen`) und
+    außerhalb von `'…'` keines der Zeichen `; & | < > $ ` ( ) { } #
     \\ " ! *` (Zeichenregel von `netzregel.ist_poc_aufruf`, also kein `&&`, `|`, `;`, keine Umleitung, `$(…)`, Backtick). Der
     Skriptpfad ist absolut (oder `~/`) und gleicht nach realpath dem Skript unter `<skill_ordner>/scripts/` (kein `_POC_ANFANG`:
     der Ordner heißt nicht zwingend `security-audit`)."""
@@ -256,7 +268,7 @@ def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
         return None
     in_einfach = False
     for zeichen in befehl:
-        if not 0x20 <= ord(zeichen) <= 0x7E:
+        if not 0x20 <= ord(zeichen) <= 0x7E and not (in_einfach and _text_zeichen(zeichen)):
             return None
         if zeichen == "'":
             in_einfach = not in_einfach
@@ -395,7 +407,7 @@ def _python_pruefen(b, befehl: str, daten: dict):
         return _skript("`bericht.py kontext --dynamisch` ohne den Schalter `dynamisch` (Argument des Skills)")
     if skript in EINZEL_SKRIPTE and einfacher_skriptaufruf(befehl, skill, (skript,)) != skript:
         return _skript(f"`{skript}.py` nur als einzelner einfacher Befehl (ohne `&&`, `||`, `|`, `;`, Umleitung, `$(…)`, "
-                       "Backtick, Nicht-ASCII; Pfad absolut)")
+                       "Backtick, Nicht-ASCII außerhalb von '…'; Pfad absolut)")
     return None
 
 
