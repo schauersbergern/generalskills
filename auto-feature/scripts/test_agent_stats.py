@@ -1746,11 +1746,14 @@ class Messphasen(Basis):
 class Selbstbewertung(Basis):
     """Block „Selbstbewertung“ von summarize-all (Spec TF7 § 4.6): das CLI mit Dateien unter --root, ohne Mocks."""
 
-    def pr_datei(self, repo, name, zeilen, herkunft="auto-feature"):
-        """<root>/<repo>/<name> im 18-Spalten-Format; zeilen: (TF, Rolle, angenommen, frueher) je Datenzeile."""
+    def pr_datei(self, repo, name, zeilen, herkunft="auto-feature", repo_kopf=None):
+        """<root>/<repo>/<name> im 18-Spalten-Format; zeilen: (TF, Rolle, angenommen, frueher) je Datenzeile.
+        repo_kopf: Wert der Kopfzeile „- Repo:“ (Standard „beispiel/<repo>“, „“ = keine Zeile)."""
         ordner = os.path.join(self.d, repo)
         os.makedirs(ordner, exist_ok=True)
-        text = [f"# Agent-Statistik · {name}", "", f"- Repo: beispiel/{repo}", f"- Herkunft: {herkunft}", "",
+        repo_kopf = f"beispiel/{repo}" if repo_kopf is None else repo_kopf
+        text = [f"# Agent-Statistik · {name}", ""] + ([f"- Repo: {repo_kopf}"] if repo_kopf else []) + [
+                f"- Herkunft: {herkunft}", "",
                 "## Agenten", "", "| " + " | ".join(KOPF18) + " |", "|" + "---|" * 18]
         for nr, (tf, rolle, angenommen, frueher) in enumerate(zeilen, 1):
             werte = [nr, "2026-12-02 10:00", tf, rolle, "sonnet-high", "sonnet", "high", 1000, 1000, "n/a", "n/a",
@@ -1826,17 +1829,30 @@ class Selbstbewertung(Basis):
         self.assertEqual(self.status(self.ausgabe()),
                          "**Selbstbewertung: Abbruchkriterium erreicht (21 PRs), Entscheidung des Users fällig.**")
 
-    def test_repo_in_anderer_schreibweise_ist_ein_repo(self):
-        # Fängt: ein PR, den die Ablage als „App“ und der Checkout als „app“ liefert, zählt doppelt, weil das Repo
-        # nicht klein verglichen wird (je_repo und die Dublettenwahl tun es) (TF7-D4).
-        self.pr_datei("ablage/App", "2026-12-02-pr5.md", [("PR5", "Review R1 Korrektheit", 3, 1)])
-        self.pr_datei("proj/app/docs/runs", "2026-12-03-pr5-nachtrag-agent-stats.md",
-                      [("5", "Review R1 Korrektheit", 2, 0)])
-        subprocess.run(["git", "init", "-q", os.path.join(self.d, "proj", "app")], check=True)
-        r = lauf("summarize-all", "--root", os.path.join(self.d, "ablage"), "--repos", os.path.join(self.d, "proj"))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("2 Dateien, 2 Läufe", r.stdout)
-        self.assertEqual(self.block(r.stdout)[4], "| 1 | 5 | 1 | 20,0 % |")
+    def test_repo_unter_zwei_ablagenamen_ist_ein_repo(self):
+        # Fängt: dasselbe GitHub-Repo unter zwei Ordnernamen der Ablage (generalskills/ und nikskills/) zählt einen PR
+        # doppelt, wenn das Repo am Ordnernamen statt an der Kopfzeile „- Repo:“ erkannt wird (Review R1-3).
+        zeilen = [("PR11", "Review R1 Korrektheit", 3, 1)]
+        self.pr_datei("generalskills", "2026-11-10-pr11-review.md", zeilen, repo_kopf="schauersbergern/generalskills")
+        self.pr_datei("nikskills", "2026-11-10-pr11-review.md", zeilen,
+                      repo_kopf="schauersbergern/generalskills (nikskills)")
+        out = self.ausgabe()
+        self.assertEqual(self.block(out)[4], "| 1 | 3 | 1 | 33,3 % |")  # n=1, Dublette nicht doppelt summiert
+
+    def test_repo_schreibweisen_der_kopfzeile(self):
+        # Fängt: eine Schreibweise der Kopfzeile, die als eigenes Repo zählt (nur Name, mit Owner, Backticks, Alias in
+        # Klammern, Name hinter dem Alias, Groß-/Kleinschreibung) oder fehlende Kopfzeile ohne Rückfall auf den
+        # Ordnernamen. Die Dateien haben verschiedene Namen, ihre Zeilen addieren sich (Review R1-3).
+        for i, kopf in enumerate(["generalskills", "schauersbergern/generalskills", "`schauersbergern/Generalskills`",
+                                  "generalskills (nikskills)", "nikskills (schauersbergern/generalskills)",
+                                  "generalskills, PR #33, Basis skills/abnahme",  # Slash hinter dem ersten Token (R2-1)
+                                  "generalskills (lokal ~/Projects/skillz/nikskills)",
+                                  "schauersbergern/generalskills · Lauf x, Branch skills/retro", "generalskills,"]):
+            self.pr_datei(f"ordner{i}", f"2026-11-1{i}-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf=kopf)
+        self.assertEqual(self.block(self.ausgabe())[4], "| 1 | 9 | 0 | 0,0 % |")
+        self.pr_datei("ohne-a", "2026-11-20-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf="")
+        self.pr_datei("ohne-b", "2026-11-21-pr7.md", [("PR7", "Review R1 Korrektheit", 1, 0)], repo_kopf="")
+        self.assertEqual(self.block(self.ausgabe())[4], "| 3 | 11 | 0 | 0,0 % |")  # ohne Kopfzeile: Ordnername
 
 class RepoSuche(Basis):
     def git(self, *args, cwd):

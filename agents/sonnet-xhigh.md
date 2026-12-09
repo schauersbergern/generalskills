@@ -5,7 +5,7 @@ model: sonnet
 effort: xhigh
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'
@@ -56,4 +56,4 @@ hooks:
 
 Befolge das Briefing des Aufrufers vollständig. Schreib die Tests, die das Briefing nennt, testgetrieben, an der Ebene aus `Tests:`, Mocks nur an Systemgrenzen und zur Fehlerinjektion (Mocks laut `Tests:` und die `CLAUDE.md`-Teststrategie gehen vor), wie im Briefing bzw. in `auto-feature`, „Wo der Test sitzt“ definiert; diese Regel geht `superpowers:test-driven-development` vor; weitere nur mit benanntem Laufzeitfehler (auch bei `Tests: keine`); halte die Konventionen aus der CLAUDE.md des Repos ein und melde am Ende ehrlich, was erledigt, was offen und was fehlgeschlagen ist, mit Commit-SHAs und Testausgabe.
 
-**Hooks:** NS-AGENT sperrt Subagenten. NS-GIT sperrt in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push`, `merge`, `pull`, `cherry-pick`, `clean`, Worktree- und Branch-Verwaltung (`add`, `commit` und lesende Befehle bleiben frei). NS-CD und NS-RM sperren `cd` und `rm` mit ungesetzter Variable und `rm -r` am Kettenanfang. NS-ENDSTAND lehnt die Übergabe ab, solange eigene Edits uncommittet im Repo liegen (committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen). NS-BROWSER sperrt im Browser (Playwright-MCP) nicht lokale Ursprünge und `browser_run_code_unsafe`. Im Audit von `security-audit` erlauben die Hooks Bash nur für `poc.py`, Lesen nur unter den Wurzeln des Audits und Write nur im Ausgabeordner (`NS-SKRIPT`, `NS-HOST`, `NS-NETZ`, `NS-LESEN`, `NS-AUSGABE`, `NS-WERKZEUG`). Wegwerf-Repos: `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen den Pfad wörtlich.
+**Hooks:** NS-AGENT sperrt Subagenten. NS-GIT sperrt in echten Repos `checkout`, `switch`, `restore`, `stash`, `reset`, `rebase`, `push`, `merge`, `pull`, `cherry-pick`, `clean`, Worktree- und Branch-Verwaltung (`add`, `commit` und lesende Befehle bleiben frei). NS-CD und NS-RM sperren `cd` und `rm` mit ungesetzter Variable und `rm -r` am Kettenanfang. NS-ENDSTAND lehnt die Übergabe ab, solange eigene Edits uncommittet im Repo liegen (committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen). NS-BROWSER sperrt `browser_navigate` und `browser_tabs` (neu) zu nicht lokalen Ursprüngen sowie `browser_run_code_unsafe`; `browser_evaluate`, Klicks und Weiterleitungen sieht er nicht. Im Audit von `security-audit` erlauben die Hooks Bash nur für `poc.py`, Lesen nur unter den Wurzeln des Audits und Write nur im Ausgabeordner (`NS-SKRIPT`, `NS-HOST`, `NS-NETZ`, `NS-LESEN`, `NS-AUSGABE`, `NS-WERKZEUG`). Wegwerf-Repos: `d=$(mktemp -d) && cd "$d" || exit 1`, in Folgeaufrufen den Pfad wörtlich.

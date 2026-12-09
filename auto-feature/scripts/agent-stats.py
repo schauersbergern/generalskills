@@ -483,7 +483,10 @@ PRUEFROLLEN = ("Spec-Review", "Plan-Review", "Task-Review", "Re-Review", "Review
                "Härtung", "Builder-Check", "Druckprobe", "Abnahme")
 
 # Erlaubte Rollen im Agent-Aufruf (erstes Wort nach dem Präfix). Einzige Quelle: Der Hook `hauptsession.py` (NS-ROLLE)
-# liest dieses Tupel per `ast`; es muss ein Literal aus Strings bleiben.
+# liest dieses Tupel per `ast`; es muss ein Literal aus Strings bleiben. Vertrag mit dem Hook: Die ganze Datei muss unter
+# `/usr/bin/python3` (3.9) parsebar bleiben (keine 3.10+-Syntax wie `match`, sonst sperrt der Hook jeden Agent-Aufruf). Nach jeder Änderung an
+# dieser Datei laufen die Hook-Tests `auto-feature/hooks/test_hauptsession_rolle.py` unter `/usr/bin/python3`; `test_agent_stats.py`
+# (neueres `python3`) merkt es nicht.
 ROLLEN = ("Spec-Review", "Plan-Review", "Spec-Review-H", "Plan-Review-H", "Impl", "Impl-M", "Impl-V",
           "Task-Review", "Task-Review-M", "Re-Review", "Fix", "Härtung", "Design-Pass", "Builder-Check",
           "Druckprobe", "Druckprobe-alt", "Review", "Delta-Review", "Repro", "Audit-Review", "Audit-Prüfer",
@@ -560,6 +563,25 @@ def herkunft_auto_feature(pfad):
         if z.strip() == "- Herkunft: auto-feature":
             return True
     return False
+
+
+def kopf_repo(pfad):
+    """Repo aus der Kopfzeile „- Repo: …“ vor der ersten Tabelle, klein und ohne Owner; None ohne Zeile. Der Ordnername
+    der Ablage taugt nicht: dasselbe GitHub-Repo liegt unter mehreren (generalskills/, nikskills/). Es gilt das erste
+    Token der Zeile (bis Leerzeichen, „(“, „,“ oder „·“) ohne `owner/`. Hat das Token keinen Owner und steht dahinter
+    in Klammern genau „owner/name“, gilt der Name aus der Klammer („nikskills (schauersbergern/generalskills)“). Pfade,
+    Branches und Anlass hinter dem ersten Token zählen nie (Review R2-1)."""
+    for z in open(pfad, encoding="utf-8"):
+        if z.lstrip().startswith("|"):
+            return None
+        m = re.match(r"\s*-\s*Repo:\s*(.+?)\s*$", z)
+        if m:
+            wert = m.group(1).replace("`", "")
+            token = (re.match(r"[^\s(,·]+", wert) or re.match("", ""))[0]
+            klammer = re.search(r"\(\s*[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)\s*\)", wert)
+            name = klammer.group(1) if klammer and "/" not in token else token.rsplit("/", 1)[-1]
+            return name.lower() or None
+    return None
 
 
 def ist_review_r1(r):
@@ -758,7 +780,7 @@ SELBST_ZIEL = 20  # Abbruchkriterium: geprüfte auto-feature-PRs (Spec TF7 Entsc
 
 def selbstbewertung(rows):
     """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen „Review R1 …“ mit
-    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo klein, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
+    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo aus der Kopfzeile, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
     zeilen = [r for r in rows if r["auto"] and ist_review_r1(r) and r["frueher"] is not None
               and r["angenommen"] is not None]
     kopf = ["## Selbstbewertung", ""]
@@ -794,7 +816,7 @@ def cmd_summarize_all(a):
         betrachtet += 1
         uebersprungen = []
         r = lies_zeilen(pfad, uebersprungen)
-        schluessel = (repo.lower(), name)
+        schluessel = (kopf_repo(pfad) or repo.lower(), name)  # Kopfzeile vor Ordnername (siehe kopf_repo)
         alt = gewaehlt.get(schluessel)
         with open(pfad, encoding="utf-8") as f:
             inhalt = f.read()
@@ -817,7 +839,7 @@ def cmd_summarize_all(a):
         for x in r:
             x["stand"] = next((t for ab, t in reversed(st) if x["nr"] >= ab), "unbekannt")
             x["datei"] = pfad
-            x["repo"], x["auto"] = repo.lower(), auto  # für selbstbewertung(); Repo klein wie je_repo
+            x["repo"], x["auto"] = kopf_repo(pfad) or repo.lower(), auto  # für selbstbewertung(); Kopfzeile, sonst Ordner
             x["ie"] = ies.get(f"{x['tf']} {x['rolle']}" if x["tf"] not in ("", "–", "-") else x["rolle"])
         if r:
             dateien += 1
@@ -983,6 +1005,9 @@ def cmd_threads(a):
 
 IMPORTIERT = re.compile(r"^<!-- agent-stats:importiert(.*?)-->$")
 # Präfix der Agent-Beschreibung: „TF2 Spec-Review R1“, „FF Builder-Check“, „PR12 Review R1 Tests“, „audit Fix R1“.
+# Vertrag mit `hauptsession.py` (NS-ROLLE, liest dies per `ast`): ein `re.compile("<Literal>", …)`-Aufruf (`re.I` setzt der Hook
+# fest), Gruppe 1 das Präfixwort, Gruppe 2 die PR-Nummer (nur bei `PR`), Gruppe 3 der Rest, so setzt es `_praefix_art` voraus;
+# die Datei muss unter `/usr/bin/python3` (3.9) parsebar bleiben (Test: `test_hauptsession_rolle.py`).
 PRAEFIX = re.compile(r"^(TF\d+\w*|FF|audit|PR ?#?(\d+))[\s:]+(.+)$", re.I)
 # Wartezeiten über 10 min innerhalb eines Laufs (Hintergrundarbeit) und die Zeit zwischen Abschluss und
 # Fortsetzung zählen nicht zur Dauer: nur die Arbeitssegmente, wie sie auch <usage> je Aufruf meldet.

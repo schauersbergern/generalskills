@@ -143,11 +143,13 @@ def juengste_mtime(ordner: str) -> float:
 
 
 def aufraeumen(wurzel: str) -> None:
-    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links.
+    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links (auch nicht die Wurzel).
 
     Nebensache nach der Vormerkung (`subagent.py`) und dem Anlegen eines Markenordners (`marke.py`): Ein Ordner, den
     ein anderer Hook gerade abräumt oder den dieser Hook nicht löschen kann, bleibt liegen. Er meldet sich nicht als
     Fehler der Vormerkung und hält das Aufräumen der übrigen nicht auf."""
+    if os.path.islink(wurzel):                       # ein Link auf einen fremden Ordner: dort nichts löschen
+        return
     grenze = time.time() - AUFRAEUM_TAGE * 86400
     for eintrag in os.scandir(wurzel):
         try:

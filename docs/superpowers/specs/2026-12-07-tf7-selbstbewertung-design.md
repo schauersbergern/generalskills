@@ -42,7 +42,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 ### 4.1 Abgleich in Schritt 3 von `pr-review-loop`
 
 - **Wann:** nur bei PRs mit `Herkunft: auto-feature` (Erkennung wie in „Prüftiefe nach PR-Art“), nur für **bestätigte** Befunde, nicht für Verdachte und verworfene. **Erst bestätigen oder verwerfen, dann abgleichen:** Der Abgleich ändert weder das Urteil noch die Priorität (kein Anker-Effekt beim Thread). In jeder Runde gilt er für die neuen Befunde dieser Runde.
-- **Umfang: Urteile der Hauptsession in B, D und E2** (Feature-File). Die Quellen und ihre Klasse:
+- **Umfang: die Quellen dieser Tabelle, Urteile der Hauptsession zu Spec, Plan und PR-Body** (Feature-File: „in B, D oder E2“; die Phasenbuchstaben stehen nicht im Skill `pr-review-loop`, dort gilt die Tabelle). Task-Review- und Abnahme-Befunde in „Offene Review-Punkte“ zählen über diese Zeile als „offen“ (Review R1-4). Die Quellen und ihre Klasse:
 
   | Quelle | Klasse |
   |---|---|
@@ -53,7 +53,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
   | PR-Body, „Reasoning-Weg“, Review-Verlauf B/D: ein Befund „abgelehnt mit Grund“ | abgelehnt |
   | Spec und Plan „Offene Review-Punkte“, Spec „Grenzen“, PR-Body „Offene Review-Punkte“ und offene Lücken der Härtung | offen |
 
-  Nicht dazu gehören Task-Reviews, Abnahme (E3), verworfene Ansätze (Designwahl, kein Befund) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
+  Nicht dazu gehören Task-Review- und Abnahme-Ergebnisse (E3) als solche (ein Eintrag unter „Offene Review-Punkte“ zählt über diese Zeile als „offen“), verworfene Ansätze (Designwahl, kein Befund) und Befunde, die angenommen, aber nicht umgesetzt wurden. Das ist ein Umsetzungsfehler und keine Selbstbewertung.
 - **Vorrang:** Steht derselbe Punkt in einer Quelle „abgelehnt“ und in einer Quelle „offen“, gilt „offen“. Der User hat ihn dann als offen gesehen, und TF7-D6 betrifft Ablehnungen, die er nicht sieht.
 - **Treffer:** Die Quelle nennt **dasselbe Szenario (Auslöser) und denselben Schaden** wie der bestätigte Befund. Derselbe Bereich oder dieselbe Klasse allein reicht nicht. **Ausnahme für „trifft nicht zu“** (Review Focus, Härtungsfrage): Diese Quellen urteilen über eine ganze Klasse und nennen keinen Auslöser. Ein Treffer liegt vor, wenn der Befund unter den Punkt fällt und den Begründungssatz der Quelle widerlegt (Beispiel: „Sperren – trifft nicht zu: keine Sperre“ gegen einen bestätigten Deadlock).
 - **Folgezeile:** `Früher: abgelehnt <Quelle>` bzw. `Früher: offen <Quelle>`. `<Quelle>` nennt das Dokument, den Abschnitt und den Punkt selbst: seine ID (z. B. „Spec, Spec-Review R1 W3“, „Plan, Review Focus 5“) oder, ohne ID, ein kurzes Zitat. So lässt sich das Urteil nachprüfen.
@@ -69,7 +69,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 - **`frueher`:** Zahl der ausgelieferten Befunde dieses Reviewers mit `Früher: abgelehnt` (JSON-Ganzzahl ≥ 0). `Früher: offen` zählt nicht. Die Entscheidung, die TF7 vorbereitet (TF7-D6), betrifft nur Ablehnungen. Offene Punkte hat die Hauptsession dem User schon vorgelegt.
 - **`angenommen` in Zeilen mit `frueher`:** die Zahl der ausgelieferten Befunde dieses Reviewers, als Ganzzahl. Freitext wie „8/8“ oder „11 bestätigt“ ist dort nicht mehr zulässig. Der Bullet nennt das als Bruch der bisherigen, losen Bedeutung.
 - **Zählregeln für beide Felder:**
-  - **Ausgeliefert** heißt: ein bestätigter Befund mit eigener ID `R<r>-<k>`, in der Liste an den Fixer oder als User-Entscheidung verschickt. Nicht dazu gehören `Verdacht (nicht belegt)`, `Verworfen` und CI- oder Konflikt-P1 (kein Reviewer). Ein wegen Stillstand zurückgehaltener Befund zählt erst, wenn er ausgeliefert wird. Das weicht vom Default „bestätigte Befunde“ des Feature-Files ab: Ein bestätigter, aber nie ausgelieferter Befund erreicht weder Fixer noch User (Entscheidung 2).
+  - **Ausgeliefert** heißt: ein bestätigter Befund mit eigener ID `R<r>-<k>`, in der Liste an den Fixer oder als User-Entscheidung verschickt. Nicht dazu gehören `Verdacht (nicht belegt)`, `Verworfen` und CI- oder Konflikt-P1 (kein Reviewer). Ein wegen Stillstand zurückgehaltener Befund zählt nicht, auch nicht bei späterem Versand: Stillstand tritt frühestens in Runde 3 ein, die Liste enthält nur Delta-Befunde oder erneut verschickte Befunde (Review R1-2). Das weicht vom Default „bestätigte Befunde“ des Feature-Files ab: Ein bestätigter, aber nie ausgelieferter Befund erreicht weder Fixer noch User (Entscheidung 2).
   - Jeder Befund zählt höchstens einmal, bei dem Reviewer, dessen Befund ausgeliefert wird.
   - Ein erneut verschickter Befund („nicht behoben“, „Ablehnung nicht überzeugend“) zählt in der Folgerunde nicht erneut.
 - **Mit Wert:** In PR-Dateien mit `Herkunft: auto-feature` bekommen die Zeilen `Review R1 <Fokus>` einen Wert, auch 0.
@@ -114,7 +114,7 @@ Die Hauptsession von `auto-feature` schreibt Spec und Plan und urteilt dann selb
 
 - **Herkunft je Datei:** Vor der ersten Tabelle steht genau die Zeile `- Herkunft: auto-feature` (Kopfformat aus `pr-review-loop`). Andere Dateien zählen nicht.
 - **Gezählte Zeile:** eine Zeile `Review R1 …` einer solchen Datei (Härtung: andere Rollen tragen laut § 4.3 „–“, eine Zahl dort zählt nicht), deren Felder `frueher` und `angenommen` beide aus reinen Ziffern bestehen, nach der Dublettenwahl. Zeilen mit Δ „n/a“ fallen wie überall weg (Grenze).
-- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo wird klein geschrieben verglichen (wie `je_repo`), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
+- **Geprüfter PR:** ein Paar (Repo, PR-Nummer aus der Spalte TF) mit mindestens einer gezählten Zeile. Das Repo ist der Name aus der Kopfzeile `- Repo:` (erstes Token ohne Owner; ein Alias in Klammern nur, wenn er „owner/name“ ist und das Token keinen Owner hat; Pfade und Branches dahinter zählen nie), klein geschrieben (Rückfall: Ordnername der Ablage; derselbe Name gilt für die Dublettenwahl), die PR-Nummer über `tf_norm` („PR12“, „#12“ und „12“ sind gleich). Zwei Review-Dateien desselben PRs an verschiedenen Tagen ergeben also einen PR, dieselbe Nummer in zwei Repos zwei.
 - **Werte:**
   - n = Zahl der geprüften PRs
   - ausgelieferte Befunde = Σ `angenommen` der gezählten Zeilen
@@ -194,7 +194,7 @@ Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindproz
 1. **Abgleich durch den Thread, nicht durch die Reviewer** (§ 2). Der Thread bestätigt zuerst und gleicht dann ab. So zählen nur bestätigte Befunde, und der Anker-Effekt fällt bei beiden weg.
 2. **Nenner = `angenommen` als Ganzzahl.** `pr-review-loop` hatte für `angenommen` keine feste Bedeutung, in echten Dateien steht dort Freitext („8/8“, „11 bestätigt“). Für Zeilen mit `frueher` legt TF7 fest: Ganzzahl, ausgelieferte Befunde, höchstens einmal je Befund. Andere Zeilen zählen nicht (§ 4.6). Damit bleibt die Quote ≤ 100 %.
 3. **Nur „abgelehnt“ zählt** (Review R1 W2). Die Folgezeile unterscheidet weiter „abgelehnt“ und „offen“, für Fixer und Protokoll.
-4. **Umfang B, D, E2** (Feature-File „in B, D oder E2“). Task-Reviews protokollieren ihre Ablehnungen nicht, deshalb fallen sie heraus. Entscheidungen des Users und Wiedergaben aus „Entschieden“ sind keine Ablehnung der Hauptsession.
+4. **Umfang über die Quellentabelle** (Feature-File „in B, D oder E2“; Review R1-4). Task-Reviews protokollieren ihre Ablehnungen nicht, deshalb fallen sie heraus. Entscheidungen des Users und Wiedergaben aus „Entschieden“ sind keine Ablehnung der Hauptsession.
 5. **Treffer = dasselbe Szenario und derselbe Schaden.** Die Folgezeile nennt den Punkt selbst (ID oder Zitat). „Dieselbe Klasse“ allein war zu weit (Review R1 W4).
 6. **`Delta-Review R<r>` ohne Wert:** Seine Befunde betreffen fast nur Fix-Code. Ein Wert würde die Quote systematisch senken.
 7. **Herkunft nur aus dem Dateikopf.** Ältere PR-Dateien ohne die Zeile zählen nicht. Sie hätten ohnehin keinen Wert.
@@ -223,7 +223,7 @@ Es gibt eine Ebene, und sie ist vorhanden: das CLI `agent-stats.py` als Kindproz
 Blocker: keine. Alle sieben Wichtigen sind angenommen:
 - Nenner `angenommen` als Ganzzahl, beide Felder aus reinen Ziffern
 - nur „abgelehnt“ zählt
-- Umfang B/D/E2 mit Klassen je Quelle, User-Entscheidungen ausgenommen
+- Umfang über die Quellentabelle (Spec, Plan, PR-Body) mit Klassen je Quelle, User-Entscheidungen ausgenommen
 - Treffer über Szenario und Schaden, Punkt in der Folgezeile, erst bestätigen, dann abgleichen
 - 17er-Zeilen unter einem 18er-Kopf werden aufgefüllt
 - Fremdköpfe werden nie beschrieben

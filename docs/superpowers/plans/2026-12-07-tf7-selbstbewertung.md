@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `pr-review-loop` gleicht bestätigte Befunde mit früheren Urteilen der Hauptsession (B, D, E2) ab und markiert Treffer mit `Früher:`. `agent-stats.py` bekommt die 18. Spalte `frueher` samt Anhebung, Fremdkopf-Schutz, Nenner-Prüfung und Warnung, `summarize-all` den Block „Selbstbewertung“ mit Abbruchkriterium bei 20 PRs.
+**Goal:** `pr-review-loop` gleicht bestätigte Befunde mit früheren Urteilen der Hauptsession (Quellentabelle in Schritt 3: Spec, Plan, PR-Body) ab und markiert Treffer mit `Früher:`. `agent-stats.py` bekommt die 18. Spalte `frueher` samt Anhebung, Fremdkopf-Schutz, Nenner-Prüfung und Warnung, `summarize-all` den Block „Selbstbewertung“ mit Abbruchkriterium bei 20 PRs.
 
 **Architecture:** Alles Prüfbare sitzt in `auto-feature/scripts/agent-stats.py` (Spalte, Anhebung, `bewerte`, Warnung in `summarize`, Block in `summarize-all`). Der Abgleich selbst ist Prosa in `pr-review-loop/SKILL.md`; `fix-findings` und `auto-feature` bekommen Prosa.
 
@@ -126,7 +126,7 @@ Tests:
 - `test_alte_datei_zahlen_und_anhebung` über `SUMMARIZE_ALL_ALT`: Referenz bekommt den „–“-Block am Ende (Assertion-Änderung, kein neuer Test).
 
 - [ ] **Schritt 1:** Test und Referenz (rot).
-- [ ] **Schritt 2:** Block nach Spec § 4.6 (`## Selbstbewertung`, Tabelle, Statuszeile), nach dem `messphasen`-Aufruf, `--seit` gilt, `--nach-version` nicht; (Repo klein, `tf_norm`).
+- [ ] **Schritt 2:** Block nach Spec § 4.6 (`## Selbstbewertung`, Tabelle, Statuszeile), nach dem `messphasen`-Aufruf, `--seit` gilt, `--nach-version` nicht; (Repo aus der Kopfzeile `- Repo:`, Rückfall Ordnername; PR-Nummer über `tf_norm`).
 - [ ] **Schritt 3:** `python3 auto-feature/scripts/test_agent_stats.py Anhebung Messphasen SkillStand Auswertung <neue Klasse, falls eigene>` und `test_hauptsession_rolle.py` grün; Commit `feat(agent-stats): Block Selbstbewertung in summarize-all (TF7-D4)`.
 
 ### Task 4: Prosa `pr-review-loop` und `fix-findings`
@@ -138,7 +138,7 @@ Tests: keine – Prosa; die Befehls- und Skilltext-Tests laufen als Regression.
 
 - [ ] **Schritt 1:** Schritt 3: Abgleich nach Spec § 4.1 (Quellen ausdrücklich: Spec, Plan und PR-Body des PRs, bei Bedarf in Schritt 3 erneut lesen, auch nach einer Kompaktierung; Wann, Quellentabelle mit Klassen inkl. Reasoning-Weg, Ausschlüsse, Vorrang „offen“, Treffer inkl. Ausnahme „trifft nicht zu“, Folgezeile, ohne Treffer keine Zeile).
 - [ ] **Schritt 2:** Befundformat: Folgezeile `Früher:` nach `Klasse:`.
-- [ ] **Schritt 3:** Agent-Statistik: neuer Bullet „`frueher` in `bewerte`“ nach dem `gekoppelt`-Bullet (Spec § 4.3: Definition, `angenommen` als Ganzzahl als Bruch der losen Bedeutung, „ausgeliefert“, einmal je Befund, erneut verschickt zählt nicht, Rollen mit Wert/„–“, Nenner-Prüfung). Wird eine wegen Stillstand zurückgehaltene Liste später verschickt, bekommt die `Review R1`-Zeile `angenommen` und `frueher` neu per `bewerte`. Auswertung: die neue Warnung gehört zu den nachzuholenden.
+- [ ] **Schritt 3:** Agent-Statistik: neuer Bullet „`frueher` in `bewerte`“ nach dem `gekoppelt`-Bullet (Spec § 4.3: Definition, `angenommen` als Ganzzahl als Bruch der losen Bedeutung, „ausgeliefert“, einmal je Befund, erneut verschickt zählt nicht, Rollen mit Wert/„–“, Nenner-Prüfung). Ein wegen Stillstand zurückgehaltener Befund zählt nicht, auch nicht bei späterem Versand (Delta-Befunde, `frueher` dort „–“; Review R1-2). Auswertung: die neue Warnung gehört zu den nachzuholenden.
 - [ ] **Schritt 4:** `fix-findings`: `Früher:` als Teil des Befunds, frühere Ablehnung ist kein Beleg, Entscheidungstabelle nennt die Quelle.
 - [ ] **Schritt 5:** `/usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*_befehle.py'` und `cd security-audit && python3 -m pytest -q scripts/test_skill_text.py` grün; Commit `docs(pr-review-loop,fix-findings): Abgleich Früher und Zählung frueher (TF7-D1, TF7-D5)`.
 

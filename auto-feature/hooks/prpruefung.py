@@ -103,11 +103,16 @@ def binaer_dateien(laeufer: GitLaeufer, repo: str, basis: str) -> list:
 Pruefung = collections.namedtuple("Pruefung", "abweichungen hinweise")
 
 _ZAEHLZEILE = re.compile(r"Test \+\d+ · Code \+\d+ · Verhältnis (?:[0-9]+(?:\.[0-9])?|–)(?![0-9])")
+# Der Anfang, den `agent-stats.py tests-im-diff` im Body sucht (`WERT`): sein erster Treffer zählt, gleich was dahinter steht.
+_ZAEHL_ANFANG = re.compile(r"Test \+([0-9]+)\s*·\s*Code \+([0-9]+)\s*·\s*Verhältnis")
+_DOD_KOPF = re.compile(r"^##[ \t]+DoD[ \t]*$", re.M)
 _UEBERSCHRIFT = re.compile(r"^## ", re.M)
 _TF_ID = re.compile(r"\b(TF\d+[a-z]?)-D\d+\b")
 _ZEILE_ID = re.compile(r"^[ \t]*[-*] (?:\[[ xX]\] )?(TF\d+[a-z]?)-D\d+\b", re.M)
 _ART = re.compile(r"\[(Test|Code|Durchklick|Ops|Abnahme)\]")
 _BACKTICKS = re.compile(r"`[^`]*`")
+# Direkt hinter der Marke, vor dem Text des Punkts: optional das Typ-Tag der Vorlage (`[Test]`), dann „gestrichen“ oder `~~`.
+_GESTRICHEN = re.compile(r"\s*(?:\[[^\]]*\])?(?:[\s:.,;–—(\[*_~-]*gestrichen\b|\s*~~)", re.I)
 
 
 def _abw(was: str, ort: str, ersatz: str) -> str:
@@ -149,16 +154,18 @@ def _abschnitt(body: str, name: str) -> Optional[str]:
 
 
 def _feature_ids(text: str, tf: str) -> list:
-    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge als `(id, art)`, ohne gestrichene (Zeile
-    enthält `~~` vor der Marke oder das Wort „gestrichen“, `references/feature-file.md`, Regel 4). `art` ist die erste Marke aus
-    `[Test]`, `[Code]`, `[Durchklick]`, `[Ops]`, `[Abnahme]` hinter `**<ID>**` in derselben Zeile außerhalb von Backticks (bis zur
-    nächsten ID-Marke der Zeile), aus der ersten Zeile der ID; ohne Marke `None`."""
+    """Die DoD-IDs `<tf>-D<m>` (genau dieses Kürzel) des Feature-Files in Reihenfolge als `(id, art)`, ohne gestrichene. Gestrichen
+    ist die Markierung des Punkts (`references/feature-file.md`, Regel 4): `~~` unmittelbar vor der Marke oder das Wort „gestrichen“
+    bzw. `~~` unmittelbar dahinter (auch hinter dem Typ-Tag `[Test]`), nicht jedes Vorkommen in der Zeile („Wand gestrichen“ im Text
+    des Punkts streicht nichts). `art` ist die erste Marke aus `[Test]`, `[Code]`, `[Durchklick]`, `[Ops]`, `[Abnahme]` hinter
+    `**<ID>**` in derselben Zeile außerhalb von Backticks (bis zur nächsten ID-Marke der Zeile), aus der ersten Zeile der ID;
+    ohne Marke `None`."""
     marke = re.compile(r"\*\*(" + re.escape(tf) + r"-D\d+)\*\*")
     alle_marken = re.compile(r"\*\*TF\d+[a-z]?-D\d+\*\*")
     ids: list = []
     for zeile in text.splitlines():
         for treffer in marke.finditer(zeile):
-            if "~~" in zeile[:treffer.start()] or "gestrichen" in zeile:
+            if zeile[:treffer.start()].rstrip().endswith("~~") or _GESTRICHEN.match(zeile, treffer.end()):
                 continue
             if any(id_ == treffer.group(1) for id_, _ in ids):
                 continue
@@ -212,7 +219,7 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
         if re.search(r"^\s*[-*] \[[ xX]\] .*\b" + re.escape(id_) + r"\b", body, re.M):
             continue
         if art == "Abnahme":
-            if not re.search(r"^[ \t]*[-*] (?:\[[ xX]\] )?" + re.escape(id_) + r"\b", abnahme, re.M):
+            if not re.search(r"^[ \t]*[-*] (?:\[[ xX]\] )?(?:\*\*)?" + re.escape(id_) + r"\b", abnahme, re.M):
                 abweichungen.append(_abw(f"DoD-Punkt {id_} [Abnahme] fehlt im Abschnitt `## Abnahme` und als Checkbox (TF {tf})",
                                          "Body",
                                          f"`- {id_} [Abnahme] …` unter `## Abnahme` eintragen"))
@@ -222,14 +229,16 @@ def _dod_pruefung(body: str, feature_pfad: Optional[str], abweichungen: list, hi
 
 
 def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feature_pfad: Optional[str],
-           draft: bool, head: Optional[str] = None, fremdes_repo: bool = False) -> Pruefung:
+           draft: bool, head: Optional[str] = None, fremdes_repo: bool = False,
+           basis_angegeben: bool = False) -> Pruefung:
     """Prüft einen PR-Body und sein Repo gegen Spec § 4.4 Nr. 1 bis 7 und sammelt alle Abweichungen.
 
     `head` (Wert von `--head`/`-H`, `None` = nicht gesetzt) und `fremdes_repo` (`-R`/`--repo` gesetzt) kommen aus dem Aufruf
     von `gh pr create`: ein anderer Branch als der aktuelle und jedes `-R` sind eine Abweichung (Nr. 2), der Lauf rechnet
     nur gegen den Worktree des Kopf-Branchs.
 
-    `basis=None` (nicht bestimmbar) ist selbst eine Abweichung; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
+    `basis=None` (nicht bestimmbar) ist selbst eine Abweichung, mit `basis_angegeben` (ein `--base` mit unbestimmbarem Wert)
+    eine andere als bei fehlendem `origin/HEAD`; die Prüfungen gegen die Basis entfallen dann. Ein git-Fehler
     ist eine Abweichung mit seinem Text, nie eine leere Zählung. Das Feature-File wird erst nach dem TF-Fund im
     `## DoD`-Abschnitt gelesen; `feature_pfad=None` ergibt den Hinweis „DoD nicht geprüft“."""
     abweichungen: list = []
@@ -248,7 +257,10 @@ def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feat
         if fremd:
             abweichungen.append(_abw(f"Kopf und Repo des PRs nicht bestimmbar: {', '.join(fremd)}", "Option von gh pr create",
                                      "ohne `-R`/`--head` aus dem Worktree des Kopf-Branchs aufrufen"))
-        if basis is None:
+        if basis is None and basis_angegeben:
+            abweichungen.append(_abw("Wert von `--base` nicht bestimmbar", "Option von gh pr create",
+                                     "den Branch wörtlich angeben, ohne Variable oder `$(…)`"))
+        elif basis is None:
             abweichungen.append(_abw("Basis nicht bestimmbar: `origin/HEAD` fehlt", "git remote",
                                      "`--base <branch>` angeben"))
         elif not _basis_vorhanden(laeufer, repo, basis):
@@ -259,13 +271,16 @@ def pruefe(laeufer: GitLaeufer, repo: str, basis: Optional[str], body: str, feat
                 abweichungen.append(_abw(f"BINÄR: {datei} ist eine Binärdatei im Diff", "git diff --numstat",
                                          "die Datei aus dem Diff nehmen oder als Text speichern (der Review sieht sie sonst nicht)"))
             soll = diff_zaehlung(laeufer, repo, basis)
-            treffer = _ZAEHLZEILE.search(body)
-            if treffer is None:
+            anfang = _ZAEHL_ANFANG.search(body)         # der erste Treffer, den auch `tests-im-diff` liest
+            if anfang is None:
                 abweichungen.append(_abw("Tests im Diff fehlt im PR-Body", "Body",
                                          f"die Zeile `{soll}` eintragen"))
-            elif treffer.group(0) != soll:
-                abweichungen.append(_abw(f"Tests im Diff weicht ab: Body `{treffer.group(0)}`, berechnet `{soll}`", "Body",
-                                         f"die Zeile `{soll}` eintragen"))
+            else:
+                gleich = _ZAEHLZEILE.match(body, anfang.start())
+                gefunden = gleich.group(0) if gleich else body[anfang.start():].split("\n", 1)[0][:80]
+                if gefunden != soll:
+                    abweichungen.append(_abw(f"Tests im Diff weicht ab: Body `{gefunden}`, berechnet `{soll}`", "Body",
+                                             f"die Zeile `{soll}` eintragen"))
     except GitFehler as fehler:
         abweichungen.append(_abw(f"git-Prüfung nicht möglich: {fehler}", f"Verzeichnis {repo}",
                                  "das Repo und `origin` prüfen, `git fetch` nachholen"))

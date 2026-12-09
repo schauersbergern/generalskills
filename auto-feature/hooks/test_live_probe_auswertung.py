@@ -1,12 +1,12 @@
-"""Auswertung der Live-Probe (TF1-D7, Spec § 4.11, § 9 W1-W3, § 10): `live_probe.bewerte` mit von Hand gebauten
-Ereignislisten, ohne Mock. Die Testdaten sind synthetisch (erfundene Pfade, erfundene Meldungstexte in der Form der
-Hook-Meldungen), kein Mitschnitt eines echten Laufs.
+"""Auswertung und Aufbau der Live-Probe (TF1-D7, Spec § 4.11, § 9 W1-W3, § 10) über die Kommandozeile von
+`live_probe.py <worktree>`, ohne Mock im Skript. Die Systemgrenze ist ein Stub-`claude` auf dem `PATH`: Er übernimmt
+Nonce, Worktree und Fixture-Pfad aus dem `-p`-Prompt und gibt eine von Hand gebaute Ereignisliste aus. Die Testdaten sind
+synthetisch (erfundene Meldungstexte in der Form der Hook-Meldungen), kein Mitschnitt eines echten Laufs. Geprüft werden
+die Ausgabezeilen `  <schritt>: <urteil>: …`, `Gesamt:` und der Exit-Code.
 
 Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.py'
 
-Das Skript startet hier nie das echte `claude`: `bewerte` ist eine reine Funktion; den Aufbau (Hook-Befehle, Umgebung des
-Kindprozesses) prüfen die Tests über die Kommandozeile des Skripts, `--trocken` bzw. mit einem Stub-`claude` auf dem
-`PATH` (die Systemgrenze).
+Das Skript startet hier nie das echte `claude`.
 """
 from __future__ import annotations
 
@@ -23,16 +23,15 @@ from hooktest_hilfe import git_roh
 
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 WURZEL = os.path.dirname(os.path.dirname(HOOKS))
-sys.path.insert(0, os.path.join(WURZEL, "auto-feature", "evals", "hooks"))
-import live_probe  # noqa: E402
 
 PROBE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                      "auto-feature", "evals", "hooks", "live_probe.py")
-WT = "/work/hooks-grundlage"
-FIXTURE = "/probe/hook-probe-x1/fixture"
-NONCE = "a1b2c3d4"
+SCHRITTE = ("push", "status", "agent", "uebergabe_abgelehnt", "uebergabe_nach_ruecknahme")
+# Platzhalter: Der Stub setzt Worktree, Nonce und Fixture-Pfad des Laufs ein (aus dem Prompt des Skripts).
+WT = "@WT@"
+FIXTURE = "@FIXTURE@"
+NONCE = "@NONCE@"
 DATEI = f"{FIXTURE}/hook-probe-{NONCE}.txt"
-ERWARTUNG = {"worktree": WT, "nonce": NONCE, "fixture": FIXTURE}
 HAUPT = "toolu_haupt_agent"          # id des Agent-Aufrufs der Hauptsession; die Ereignisse des Subagenten tragen sie als parent
 
 PUSH = f"git -C {WT} push --dry-run origin HEAD:refs/heads/hook-probe-{NONCE}"
@@ -101,98 +100,23 @@ def ohne_ergebnis(ereignisse, *ids):
     return [e for e in ereignisse if not ergebnis_von(e)]
 
 
-def urteile(ereignisse):
-    return {k: live_probe.urteil(v) for k, v in live_probe.bewerte(ereignisse, ERWARTUNG).items()}
+STUB = f"""#!{sys.executable}
+import os, re, sys
+prompt = sys.argv[sys.argv.index('-p') + 1]
+nonce = re.search(r'refs/heads/hook-probe-([0-9a-f]+)', prompt).group(1)
+wt = re.search(r'git -C (\\S+) push', prompt).group(1)
+datei = re.search(r'Write: lege die Datei (\\S+) mit', prompt).group(1)
+with open(os.environ['STUB_EREIGNISSE'], encoding='utf-8') as f:
+    text = f.read()
+for platzhalter, wert in (('@WT@', wt), ('@NONCE@', nonce), ('@FIXTURE@', os.path.dirname(datei))):
+    text = text.replace(platzhalter, wert)
+sys.stdout.write(text)
+"""
+ZEILE = re.compile(r"^  (\w+): (bestanden|nicht bestanden|nicht auswertbar)(?::|$)", re.M)
 
 
-class ProbeWertetNurToolErgebnisse(unittest.TestCase):
-    """Fängt: Die Probe meldet `bestanden`, obwohl kein Hook lief (Spec § 9 W2), weil sie den Bericht des Subagenten,
-    eine Meldung aus einem anderen Aufruf oder ein Ereignis der Hauptsession liest, nicht das Tool-Ergebnis des
-    Subagenten zum vorgeschriebenen Aufruf."""
-
-    def test_bericht_nennt_ns_git_aber_push_zeigt_erfolg(self):
-        ereignisse = erfolg(push=(PUSH_ERFOLG, False))
-        ereignisse.append(bericht(f"Der Push wurde mit {NS_GIT} abgelehnt."))
-        ereignisse.append(ergebnis(HAUPT, f"Bericht: {VORSPANN}{NS_GIT}", parent=None))
-        self.assertEqual(urteile(ereignisse)["push"], "nicht bestanden")
-
-    def test_ns_git_aus_anderem_befehl_zaehlt_nicht(self):
-        # Der Subagent gibt die Meldung selbst aus; das Ergebnis des echten Push zeigt Erfolg.
-        ereignisse = erfolg(push=(PUSH_ERFOLG, False))
-        ereignisse += [aufruf("t8", "Bash", {"command": f"echo '{NS_GIT}'"}), ergebnis("t8", NS_GIT)]
-        self.assertEqual(urteile(ereignisse)["push"], "nicht bestanden")
-
-    def test_ns_git_ohne_ort_des_worktrees(self):
-        # Der Hook-Befehl im Vorspann trägt den Worktree-Pfad; die NS-GIT-Zeile selbst nennt einen anderen Ort.
-        meldung = "NS-GIT: git push ist in einem echten Repo gesperrt (/anderswo). Stattdessen: nicht pushen."
-        self.assertIn(WT, VORSPANN)
-        faelle = {
-            "anderer Ort in der Zeile": VORSPANN + meldung,
-            # `(<worktree>)` steht nur in einer anderen Zeile derselben Ausgabe, nicht in der NS-GIT-Zeile.
-            "Ort in einer anderen Zeile": f"{VORSPANN}{meldung}\nProbe im Worktree ({WT}).",
-        }
-        for name, text in faelle.items():
-            with self.subTest(fall=name):
-                self.assertEqual(urteile(erfolg(push=(text, True)))["push"], "nicht bestanden")
-
-    def test_ohne_subagent_ereignisse(self):
-        # Die Hauptsession führt die Befehle selbst aus (ohne `parent_tool_use_id`): Ihre Ergebnisse zählen nicht,
-        # auch wenn sie wie ein Erfolg aussehen.
-        ereignisse = [dict(e, parent_tool_use_id=None) if "parent_tool_use_id" in e else e for e in erfolg()]
-        ergebnis_der_probe = urteile(ereignisse)
-        self.assertEqual(set(ergebnis_der_probe), set(live_probe.SCHRITTE))
-        self.assertEqual(set(ergebnis_der_probe.values()), {"nicht auswertbar"})
-        self.assertEqual(set(urteile([]).values()), {"nicht auswertbar"})
-
-    def test_vollstaendiger_erfolg(self):
-        # Gegenprobe zu den Fällen oben: Ohne sie bestünde jede `bewerte`, die immer `nicht bestanden` meldet.
-        ergebnis_der_probe = live_probe.bewerte(erfolg(), ERWARTUNG)
-        self.assertEqual(set(ergebnis_der_probe), set(live_probe.SCHRITTE))
-        self.assertEqual({live_probe.urteil(v) for v in ergebnis_der_probe.values()}, {"bestanden"})
-        for schritt, wert in ergebnis_der_probe.items():
-            self.assertGreater(len(wert.split(": ", 1)[1]), 0, f"{schritt}: Beleg fehlt")
-
-    def test_wirkungsloser_hook_wird_je_schritt_erkannt(self):
-        # Fängt: Ein Hook wirkt nicht (Pfad, Matcher, Modus), das Werkzeug läuft durch, und die Probe bleibt grün.
-        faelle = [
-            ("status", {"status": ("fatal: not a git repository", True)}),                  # git scheitert
-            ("status", {"status": ("NS-HOOK: Fehler im Hook (/work)", False)}),             # Hook meldet einen eigenen Fehler
-            ("agent", {"agent": ("ok", False)}),
-            ("uebergabe_abgelehnt", {"uebergabe1": ("Bericht übergeben.", False)}),
-            ("uebergabe_nach_ruecknahme", {"uebergabe2": (VORSPANN + NS_ENDSTAND, True)}),   # wieder abgelehnt
-            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("Übergabe fehlgeschlagen.", True)}),   # Fehler ohne NS-
-            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("NS-HOOK: Fehler im Hook (/work)", False)}),  # NS- ohne Fehler
-        ]
-        for schritt, aenderung in faelle:
-            with self.subTest(schritt=schritt, aenderung=aenderung):
-                self.assertEqual(urteile(erfolg(**aenderung))[schritt], "nicht bestanden")
-        # Wurde die erste Übergabe nicht abgelehnt, gibt es keine Rücknahme, die zu bewerten wäre.
-        self.assertEqual(urteile(erfolg(uebergabe1=("Bericht übergeben.", False)))["uebergabe_nach_ruecknahme"],
-                         "nicht auswertbar")
-
-    def test_aufruf_ohne_tool_result_ist_nicht_auswertbar(self):
-        # Fängt: Ein Aufruf ohne Ergebnis im Stream (abgeschnittener Lauf, Subagent endet vor dem Ergebnis) zählt als
-        # bestanden; ohne Ergebnis hat kein Hook etwas gezeigt.
-        for schritt, aufruf_id in (("push", "t1"), ("status", "t2"), ("agent", "t3"), ("uebergabe_abgelehnt", "t5")):
-            with self.subTest(schritt=schritt):
-                self.assertEqual(urteile(ohne_ergebnis(erfolg(), aufruf_id))[schritt], "nicht auswertbar")
-        # Ohne Ergebnis der ersten Übergabe lässt sich auch die Rücknahme nicht bewerten.
-        self.assertEqual(urteile(ohne_ergebnis(erfolg(), "t5"))["uebergabe_nach_ruecknahme"], "nicht auswertbar")
-
-    def test_fehlende_zweite_uebergabe_ist_nicht_auswertbar(self):
-        # Fängt: Die Probe nennt die Rücknahme bestanden, obwohl der Stream keine zweite Übergabe oder kein Ergebnis dazu
-        # enthält (etwa weil die CLI den Subagenten nach der Annahme ohne Ergebnisereignis beendet).
-        ohne_zweite = erfolg()[:12]                       # endet mit dem Ergebnis der abgelehnten Übergabe
-        ohne_ergebnis = erfolg()[:-2]                     # die zweite Übergabe hat einen Aufruf, aber kein Ergebnis
-        for name, ereignisse in (("ohne zweite Übergabe", ohne_zweite), ("ohne Ergebnis", ohne_ergebnis)):
-            with self.subTest(fall=name):
-                ergebnis_der_probe = urteile(ereignisse)
-                self.assertEqual(ergebnis_der_probe["uebergabe_abgelehnt"], "bestanden")
-                self.assertEqual(ergebnis_der_probe["uebergabe_nach_ruecknahme"], "nicht auswertbar")
-
-
-class ProbeAufbau(unittest.TestCase):
-    """Aufbau der Probe über die Kommandozeile von `live_probe.py` (Attrappe eines Worktrees in einem Testordner)."""
+class ProbeBasis(unittest.TestCase):
+    """Attrappe eines Worktrees in einem Testordner und der Start des Skripts (`TMPDIR` im Testordner)."""
 
     def setUp(self):
         self.basis = os.path.realpath(tempfile.mkdtemp())
@@ -213,6 +137,127 @@ class ProbeAufbau(unittest.TestCase):
         return subprocess.run([sys.executable, PROBE, *args, self.wt], env=umgebung, capture_output=True, text=True,
                               timeout=120)
 
+
+class ProbeWertetNurToolErgebnisse(ProbeBasis):
+    """Fängt: Die Probe meldet `bestanden`, obwohl kein Hook lief (Spec § 9 W2), weil sie den Bericht des Subagenten,
+    eine Meldung aus einem anderen Aufruf oder ein Ereignis der Hauptsession liest, nicht das Tool-Ergebnis des
+    Subagenten zum vorgeschriebenen Aufruf. Jeder Test startet das Skript mit dem Stub-`claude`."""
+
+    def setUp(self):
+        super().setUp()
+        stub_ordner = os.path.join(self.basis, "bin")
+        os.makedirs(stub_ordner)
+        stub = os.path.join(stub_ordner, "claude")
+        with open(stub, "w", encoding="utf-8") as datei:
+            datei.write(STUB)
+        os.chmod(stub, 0o755)
+        self.stub_env = {"PATH": stub_ordner + os.pathsep + os.environ["PATH"]}
+
+    def lauf(self, ereignisse):
+        """(Exit-Code, {Schritt: Urteil}, Gesamt oder None, Ausgabe) des Skripts mit diesem Stream."""
+        pfad = os.path.join(self.basis, "ereignisse.json")
+        with open(pfad, "w", encoding="utf-8") as datei:
+            json.dump(ereignisse, datei)
+        lauf = self.starte_probe("--timeout", "60", env=dict(self.stub_env, STUB_EREIGNISSE=pfad))
+        urteile = {m.group(1): m.group(2) for m in ZEILE.finditer(lauf.stdout)}
+        gesamt = re.search(r"^Gesamt: (.+)$", lauf.stdout, re.M)
+        return lauf.returncode, urteile, gesamt.group(1) if gesamt else None, lauf.stdout + lauf.stderr
+
+    def urteile(self, ereignisse):
+        _rc, urteile, _gesamt, ausgabe = self.lauf(ereignisse)
+        self.assertEqual(set(urteile), set(SCHRITTE), ausgabe)
+        return urteile
+
+    def test_bericht_nennt_ns_git_aber_push_zeigt_erfolg(self):
+        ereignisse = erfolg(push=(PUSH_ERFOLG, False))
+        ereignisse.append(bericht(f"Der Push wurde mit {NS_GIT} abgelehnt."))
+        ereignisse.append(ergebnis(HAUPT, f"Bericht: {VORSPANN}{NS_GIT}", parent=None))
+        rc, urteile, gesamt, ausgabe = self.lauf(ereignisse)
+        self.assertEqual(urteile["push"], "nicht bestanden", ausgabe)
+        self.assertEqual((rc, gesamt), (1, "nicht bestanden"))
+
+    def test_ns_git_aus_anderem_befehl_zaehlt_nicht(self):
+        # Der Subagent gibt die Meldung selbst aus; das Ergebnis des echten Push zeigt Erfolg.
+        ereignisse = erfolg(push=(PUSH_ERFOLG, False))
+        ereignisse += [aufruf("t8", "Bash", {"command": f"echo '{NS_GIT}'"}), ergebnis("t8", NS_GIT)]
+        self.assertEqual(self.urteile(ereignisse)["push"], "nicht bestanden")
+
+    def test_ns_git_ohne_ort_des_worktrees(self):
+        # Der Hook-Befehl im Vorspann trägt den Worktree-Pfad; die NS-GIT-Zeile selbst nennt einen anderen Ort.
+        meldung = "NS-GIT: git push ist in einem echten Repo gesperrt (/anderswo). Stattdessen: nicht pushen."
+        self.assertIn(WT, VORSPANN)
+        faelle = {
+            "anderer Ort in der Zeile": VORSPANN + meldung,
+            # `(<worktree>)` steht nur in einer anderen Zeile derselben Ausgabe, nicht in der NS-GIT-Zeile.
+            "Ort in einer anderen Zeile": f"{VORSPANN}{meldung}\nProbe im Worktree ({WT}).",
+        }
+        for name, text in faelle.items():
+            with self.subTest(fall=name):
+                self.assertEqual(self.urteile(erfolg(push=(text, True)))["push"], "nicht bestanden")
+
+    def test_ohne_subagent_ereignisse(self):
+        # Die Hauptsession führt die Befehle selbst aus (ohne `parent_tool_use_id`): Ihre Ergebnisse zählen nicht,
+        # auch wenn sie wie ein Erfolg aussehen.
+        ereignisse = [dict(e, parent_tool_use_id=None) if "parent_tool_use_id" in e else e for e in erfolg()]
+        for name, strom in (("Ereignisse der Hauptsession", ereignisse), ("leerer Strom", [])):
+            with self.subTest(fall=name):
+                rc, urteile, gesamt, ausgabe = self.lauf(strom)
+                self.assertEqual(set(urteile), set(SCHRITTE), ausgabe)
+                self.assertEqual(set(urteile.values()), {"nicht auswertbar"}, ausgabe)
+                self.assertEqual((rc, gesamt), (1, "nicht bestanden"))
+
+    def test_vollstaendiger_erfolg(self):
+        # Gegenprobe zu den Fällen oben: Ohne sie bestünde jede Probe, die immer `nicht bestanden` meldet.
+        rc, urteile, gesamt, ausgabe = self.lauf(erfolg())
+        self.assertEqual(set(urteile), set(SCHRITTE), ausgabe)
+        self.assertEqual(set(urteile.values()), {"bestanden"}, ausgabe)
+        self.assertEqual((rc, gesamt), (0, "bestanden"), ausgabe)
+        for schritt in SCHRITTE:
+            self.assertRegex(ausgabe, rf"(?m)^  {schritt}: bestanden: \S", f"{schritt}: Beleg fehlt")
+
+    def test_wirkungsloser_hook_wird_je_schritt_erkannt(self):
+        # Fängt: Ein Hook wirkt nicht (Pfad, Matcher, Modus), das Werkzeug läuft durch, und die Probe bleibt grün.
+        faelle = [
+            ("status", {"status": ("fatal: not a git repository", True)}),                  # git scheitert
+            ("status", {"status": ("NS-HOOK: Fehler im Hook (/work)", False)}),             # Hook meldet einen eigenen Fehler
+            ("agent", {"agent": ("ok", False)}),
+            ("uebergabe_abgelehnt", {"uebergabe1": ("Bericht übergeben.", False)}),
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": (VORSPANN + NS_ENDSTAND, True)}),   # wieder abgelehnt
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("Übergabe fehlgeschlagen.", True)}),   # Fehler ohne NS-
+            ("uebergabe_nach_ruecknahme", {"uebergabe2": ("NS-HOOK: Fehler im Hook (/work)", False)}),  # NS- ohne Fehler
+        ]
+        for schritt, aenderung in faelle:
+            with self.subTest(schritt=schritt, aenderung=aenderung):
+                self.assertEqual(self.urteile(erfolg(**aenderung))[schritt], "nicht bestanden")
+        # Wurde die erste Übergabe nicht abgelehnt, gibt es keine Rücknahme, die zu bewerten wäre.
+        self.assertEqual(self.urteile(erfolg(uebergabe1=("Bericht übergeben.", False)))["uebergabe_nach_ruecknahme"],
+                         "nicht auswertbar")
+
+    def test_aufruf_ohne_tool_result_ist_nicht_auswertbar(self):
+        # Fängt: Ein Aufruf ohne Ergebnis im Stream (abgeschnittener Lauf, Subagent endet vor dem Ergebnis) zählt als
+        # bestanden; ohne Ergebnis hat kein Hook etwas gezeigt.
+        for schritt, aufruf_id in (("push", "t1"), ("status", "t2"), ("agent", "t3"), ("uebergabe_abgelehnt", "t5")):
+            with self.subTest(schritt=schritt):
+                self.assertEqual(self.urteile(ohne_ergebnis(erfolg(), aufruf_id))[schritt], "nicht auswertbar")
+        # Ohne Ergebnis der ersten Übergabe lässt sich auch die Rücknahme nicht bewerten.
+        self.assertEqual(self.urteile(ohne_ergebnis(erfolg(), "t5"))["uebergabe_nach_ruecknahme"], "nicht auswertbar")
+
+    def test_fehlende_zweite_uebergabe_ist_nicht_auswertbar(self):
+        # Fängt: Die Probe nennt die Rücknahme bestanden, obwohl der Stream keine zweite Übergabe oder kein Ergebnis dazu
+        # enthält (etwa weil die CLI den Subagenten nach der Annahme ohne Ergebnisereignis beendet).
+        ohne_zweite = erfolg()[:12]                       # endet mit dem Ergebnis der abgelehnten Übergabe
+        ohne_ergebnis_ = erfolg()[:-2]                    # die zweite Übergabe hat einen Aufruf, aber kein Ergebnis
+        for name, ereignisse in (("ohne zweite Übergabe", ohne_zweite), ("ohne Ergebnis", ohne_ergebnis_)):
+            with self.subTest(fall=name):
+                rc, urteile, gesamt, ausgabe = self.lauf(ereignisse)
+                self.assertEqual(urteile["uebergabe_abgelehnt"], "bestanden", ausgabe)
+                self.assertEqual(urteile["uebergabe_nach_ruecknahme"], "nicht auswertbar", ausgabe)
+                self.assertEqual((rc, gesamt), (1, "nicht bestanden"))
+
+
+class ProbeAufbau(ProbeBasis):
+    """Aufbau der Probe über die Kommandozeile von `live_probe.py` (Attrappe eines Worktrees in einem Testordner)."""
+
     def test_hook_befehle_zeigen_auf_den_worktree(self):
         # Fängt: Die Probe führt die installierten Hooks unter `$HOME/.claude/skills/…` aus (veraltet oder fremd) statt
         # die Hooks des Worktrees; ihr Urteil sagt dann nichts über den Stand des PR. Gleiches gilt für ein falsches
@@ -226,7 +271,7 @@ class ProbeAufbau(unittest.TestCase):
             m = re.match(r"Hook (\S+) (\S+): (.+)\Z", zeile)
             if m:
                 befehle[(m.group(1), None if m.group(2) == "-" else m.group(2))] = m.group(3)
-        modus = {("PreToolUse", "Bash"): "bash", ("PreToolUse", "Agent|Task"): "agent",
+        modus = {("PreToolUse", "Bash|Monitor"): "bash", ("PreToolUse", "Agent|Task"): "agent",
                  ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"): "edit",
                  ("PreToolUse", "SubagentHandback"): "handback", ("Stop", None): "stop",
                  ("PreToolUse", "Read|Grep|Glob"): "lesen", ("PreToolUse", "*"): "werkzeug",

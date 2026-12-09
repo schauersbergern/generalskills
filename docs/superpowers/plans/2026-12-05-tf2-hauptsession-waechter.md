@@ -47,7 +47,7 @@
 | DoD | Task | Nachweis |
 |---|---|---|
 | TF2-D1 | Task 2 | Tests „Agent ohne Präfix gesperrt“, „Rolle außerhalb ROLLEN gesperrt“, „Modell passt nicht“, „korrekte Aufrufe frei“ |
-| TF2-D2 | Task 2 (Task 1 Marke) | Tests „ohne Marke frei“, „nach Ende frei“, „48 h ohne Aktivität“, „lange aktiv wirkt“, „andere Session wirkungslos“, „anderer Workflow-Skill gestartet“, „Subagent unberührt“; Task 1 „Start beendet fremde, once nicht“ |
+| TF2-D2 | Task 2 (Task 1 Marke) | Tests „ohne Marke frei“, „lange aktiv wirkt“, „andere Session wirkungslos“, „anderer Workflow-Skill gestartet“, „Subagent unberührt“; Task 1 „Start beendet fremde, once nicht“, „nach Ende“ und „nach 48 h“ (`test_hauptsession_marke.py`: `test_once_nach_ende_legt_schwache_marke_an`, `test_aktivitaet_wird_hoechstens_alle_60_s_aufgefrischt`; die Dubletten am Prüfer entfielen, Review R1-3) |
 | TF2-D3 | Task 3 | Tests „Code per Edit/Write gesperrt“, „Code per Bash gesperrt“, „Doku frei“ |
 | TF2-D4 | Task 4, Task 7 (`worktree add --detach`/`remove` im Scratchpad, `fetch`) | Tests „Schreiben außerhalb gesperrt“, „ändernde git-Befehle gesperrt“, „gh gesperrt und Rückfrage“, „Lesebefehle frei“ |
 | TF2-D5 | Task 5 | Tests „Probe-Rücknahme bei Änderung gesperrt“, „Force-Push gesperrt“, „Commit auf Default-Branch gesperrt“, „Merge-Rückfrage“, „Branch-Arbeit frei“ |
@@ -115,7 +115,7 @@
 - „Modell passt nicht“ – `opus-xhigh` ohne `model`/mit `sonnet`, `sonnet-high` mit `opus`, `general-purpose` und fehlender `subagent_type` ohne `model` laufen auf dem falschen Modell.
 - „Fehler mit Marke gesperrt“ (`description` als Zahl löst eine Ausnahme aus; mit Marke Exit 2 `NS-HOOK`, ohne Marke Exit 0 ohne Ausgabe, weil die Prüfung gar nicht läuft) – ein kaputter Agent-Prüfer ließe bei aktivem Lauf alles durch bzw. sperrte ohne Lauf.
 - „korrekte Aufrufe frei“ – `PR12 Repro`, `PR12 Review R1 Korrektheit+Verträge-AF`, `PR 12 Fix R2`, `audit Fix R1`, `TF2: Impl-V T1`, `TF2 Recherche CLI` gesperrt würden vorgeschriebene Schritte blockieren.
-- D2 am echten Prüfer (Aufruf ohne Präfix als Sonde): „ohne Marke frei“, „nach Ende frei“ (CLI `ende`), „48 h ohne Aktivität“ (mtime 49 h), „lange aktiv wirkt“ (`start` vor 72 h, mtime vor 1 h → gesperrt), „andere Session wirkungslos“, „anderer Workflow-Skill gestartet“ (CLI `start fix-findings` → `auto-feature` frei), „Subagent unberührt“ (`agent_id` gesetzt: `auto-feature agent` frei, `auto-feature once` legt keine Marke an), „gelesener Skill neben laufendem Review“ (Startmarke `pr-review-loop`, Hook `auto-feature once`, dann `pr-review-loop agent` mit `PR12 Delta-Review R2` frei und `auto-feature agent` ohne Präfix frei).
+- D2 am echten Prüfer (Aufruf ohne Präfix als Sonde): „ohne Marke frei“, „lange aktiv wirkt“ (`start` vor 72 h, mtime vor 1 h → gesperrt), „andere Session wirkungslos“, „anderer Workflow-Skill gestartet“ (CLI `start fix-findings` → `auto-feature` frei), „Subagent unberührt“ (`agent_id` gesetzt: `auto-feature agent` frei, `auto-feature once` legt keine Marke an), „gelesener Skill neben laufendem Review“ (Startmarke `pr-review-loop`, Hook `auto-feature once`, dann `pr-review-loop agent` mit `PR12 Delta-Review R2` frei und `auto-feature agent` ohne Präfix frei).
 - „ROLLEN-Literal lesbar“ entfällt hier (Pfadtest, Task 6).
 
 - [ ] Tests (rot), Prüfer und Konstante, grün; `python3 auto-feature/scripts/test_agent_stats.py` grün.

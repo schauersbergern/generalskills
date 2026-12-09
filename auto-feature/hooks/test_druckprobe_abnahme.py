@@ -12,6 +12,7 @@ Stub-`claude` auf dem PATH (Shell-Skript in einem eigenen Temp-Ordner, kein Mode
 from __future__ import annotations
 
 import contextlib
+import glob
 import importlib.util
 import io
 import json
@@ -234,28 +235,6 @@ class ZugriffspruefungTest(unittest.TestCase):
         self.assertEqual(druckprobe.pruefe_zugriffe(liste, [roh, ABNAHME]), [])
 
 
-class KindUmgebungTest(unittest.TestCase):
-    def test_umgebung_aus_allowlist(self):
-        # Fängt: ein `TMPDIR` des Kindes, das auf den gemeinsamen Temp-Ordner zeigt (Rohausgabe und Hook-Kopie früherer Läufe
-        # lägen offen), ein `CLAUDE_CONFIG_DIR`, das die festverdrahteten Pfade unter `~/.claude` umgeht, und fehlende
-        # Proxy- und Zertifikatsvariablen (das Kind erreichte die API hinter einem Firmen-Proxy nicht).
-        basis = {"PATH": "/usr/bin:/work/skill/bin", "HOME": HOME, "TMPDIR": "/var/folders/zz/T/", "LANG": "C",
-                 "CLAUDE_CONFIG_DIR": "/elsewhere/.claude", "SECRET_TOKEN": "x", "ANTHROPIC_API_KEY": "k", "LC_ALL": "C",
-                 "HTTP_PROXY": "http://p:1", "HTTPS_PROXY": "http://p:2", "NO_PROXY": "localhost",
-                 "http_proxy": "http://p:1", "https_proxy": "http://p:2", "no_proxy": "localhost",
-                 "SSL_CERT_FILE": "/etc/ca.pem", "NODE_EXTRA_CA_CERTS": "/etc/ca.pem"}
-        env = druckprobe.kind_umgebung_abnahme(basis, REPO, [REPO], ["/work/skill"], KIND_TMP)
-        self.assertEqual(env["TMPDIR"], KIND_TMP)
-        self.assertEqual(env["PATH"], "/usr/bin")
-        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
-        self.assertNotIn("SECRET_TOKEN", env)
-        for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE",
-                     "NODE_EXTRA_CA_CERTS", "ANTHROPIC_API_KEY", "LC_ALL", "LANG", "HOME"):
-            with self.subTest(name=name):
-                self.assertEqual(env[name], basis[name])
-        self.assertEqual(env["PWD"], REPO)
-
-
 class LaufTest(unittest.TestCase):
     """`lauf` gegen ein Stub-`claude` (Shell-Skript): kein Modell, kein Netz."""
 
@@ -272,6 +251,7 @@ class LaufTest(unittest.TestCase):
         self.antwort = os.path.join(self.basis, "antwort.md")
         self.marke = os.path.join(self.basis, "marke.txt")
         self.argumente = os.path.join(self.basis, "argumente.txt")
+        self.umgebung = os.path.join(self.basis, "umgebung.txt")
         stub = os.path.join(self.basis, "bin")
         os.makedirs(stub)
         skript = os.path.join(stub, "claude")
@@ -280,6 +260,7 @@ class LaufTest(unittest.TestCase):
                     f"printf '%s' \"$TMPDIR\" > {self.marke}\n"
                     "touch \"$TMPDIR/probe\"\n"
                     f"printf '%s\\n' \"$@\" > {self.argumente}\n"
+                    f"/usr/bin/env > {self.umgebung}\n"
                     "echo '{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-5\"}'\n"
                     "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"fertig\"}'\n")
         os.chmod(skript, os.stat(skript).st_mode | stat.S_IXUSR)
@@ -313,6 +294,35 @@ class LaufTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(roh, "stream.jsonl")))
         self.assertNotEqual(os.path.dirname(roh), os.path.realpath(kind_tmp))
 
+    def test_umgebung_des_kindes_aus_allowlist(self):
+        # Fängt: ein `CLAUDE_CONFIG_DIR`, das die festverdrahteten Pfade unter `~/.claude` umgeht, Variablen der aufrufenden
+        # Sitzung (Secrets, Pfade des Skill-Worktrees im PATH) im Kind und fehlende Proxy- und Zertifikatsvariablen (das
+        # Kind erreichte die API hinter einem Firmen-Proxy nicht).
+        worktree = druckprobe.os.path.dirname(druckprobe.os.path.dirname(druckprobe.os.path.dirname(druckprobe.HIER)))
+        fremd = {"CLAUDE_CONFIG_DIR": "/elsewhere/.claude", "SECRET_TOKEN": "x", "ANTHROPIC_API_KEY": "k", "LC_ALL": "C",
+                 "HTTPS_PROXY": "http://p:2", "https_proxy": "http://p:2", "NO_PROXY": "localhost",
+                 "SSL_CERT_FILE": "/etc/ca.pem", "NODE_EXTRA_CA_CERTS": "/etc/ca.pem", "PROJEKT": f"{worktree}/x"}
+        for name, wert in fremd.items():
+            self.addCleanup(lambda n=name, a=os.environ.get(name): os.environ.__setitem__(n, a) if a is not None
+                            else os.environ.pop(n, None))
+            os.environ[name] = wert
+        os.environ["PATH"] = f"{worktree}/bin{os.pathsep}{os.environ['PATH']}"
+        self.assertEqual(self.lauf(), 0)
+        with open(self.antwort, encoding="utf-8") as f:
+            self.addCleanup(shutil.rmtree, f.read().split("Rohausgabe ", 1)[1].split()[0], True)
+        with open(self.umgebung, encoding="utf-8") as f:
+            env = dict(z.split("=", 1) for z in f.read().splitlines() if "=" in z)
+        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+        self.assertNotIn("SECRET_TOKEN", env)
+        self.assertNotIn("PROJEKT", env)
+        self.assertNotIn(worktree, env["PATH"])
+        for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "ANTHROPIC_API_KEY",
+                     "LC_ALL"):
+            with self.subTest(name=name):
+                self.assertEqual(env.get(name), fremd[name])
+        self.assertEqual(env["HOME"], self.home)
+        self.assertEqual(env["PWD"], self.repo)
+
     def test_playwright_socketpfad_bleibt_kurz(self):
         # Fängt: ein langes `TMPDIR` des Kindes (macOS: `/var/folders/…/T/abnahme-…`), bei dem Playwright mit „Socket directory
         # path is too long“ nicht startet und der Lauf ungültig ist, obwohl der Agent nichts falsch gemacht hat. Die Meldung
@@ -330,10 +340,29 @@ class LaufTest(unittest.TestCase):
         self.assertLess(len(sockets) + 28, 90)
         self.assertLess(len(os.path.realpath(kind_tmp)) + 1 + 28, 90)
 
+    def test_kind_bekommt_deny_regeln_des_nutzers(self):
+        # Fängt: ein Kind ohne die `permissions.deny` aus `~/.claude/settings.json`. `--setting-sources ""` lädt sie nicht, ein
+        # Befehl wie `pkill -P <pid>` liefe in der Probe durch, obwohl er im echten Lauf abgelehnt wird (Review R1-1).
+        os.makedirs(os.path.join(self.home, ".claude"))
+        with open(os.path.join(self.home, ".claude", "settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"permissions": {"allow": ["Bash(ls:*)"], "deny": ["Bash(pkill:*)", "Bash(kill -9:*)"]},
+                       "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}], "Stop": []}}, f)
+        self.assertEqual(self.lauf(), 0)
+        with open(self.antwort, encoding="utf-8") as f:
+            self.addCleanup(shutil.rmtree, f.read().split("Rohausgabe ", 1)[1].split()[0], True)
+        with open(self.argumente, encoding="utf-8") as f:
+            zeilen = f.read().split("\n")
+        settings = json.loads(zeilen[zeilen.index("--settings") + 1])
+        self.assertEqual(settings["permissions"], {"deny": ["Bash(pkill:*)", "Bash(kill -9:*)"]})
+        self.assertEqual(settings["hooks"], {"PreToolUse": [{"matcher": "Bash", "hooks": []}]})
+
     def test_antwortdatei_auch_bei_fehler_beim_aufbau(self):
         # Fängt: ein OSError beim Kopieren der Hooks (Platte voll), der vor dem `try` fliegt: dann fehlt die Antwortdatei, und
-        # der Aufrufer hält den Lauf für noch laufend statt für ungültig.
-        with mock.patch.object(druckprobe, "neutrale_hooks", side_effect=OSError("voll")):
+        # der Aufrufer hält den Lauf für noch laufend statt für ungültig. Der Fehler kommt vom Dateisystem (`shutil.copy2`).
+        vorher = set(glob.glob(os.path.join(tempfile.gettempdir(), "abnahme-hooks-*")))
+        self.addCleanup(lambda: [shutil.rmtree(p, True)
+                                 for p in set(glob.glob(os.path.join(tempfile.gettempdir(), "abnahme-hooks-*"))) - vorher])
+        with mock.patch.object(druckprobe.shutil, "copy2", side_effect=OSError("voll")):
             with self.assertRaises(OSError):
                 self.lauf()
         with open(self.antwort, encoding="utf-8") as f:
