@@ -288,7 +288,7 @@ Bitte nach dem Push mit neuem Head-SHA und Testlauf antworten.
 
 ## Abschlussmeldung an den User
 
-**Vorher** (nach der Agent-Statistik) die Lauf-Marke beenden, bei sauber, Stillstand und Rundengrenze; führt der Thread mehrere PRs, erst nach dem letzten:
+**Vorher** (nach der Agent-Statistik) die Lauf-Marke beenden, bei sauber, Stillstand und Rundengrenze; führt der Thread mehrere PRs, erst nach dem letzten. Im Koordinator-Modus („Bevorzugt“ oben) endet die Marke nach dem Start aller Reviewer- und Fixer-Threads, vor dem Archivier-Angebot; ein späteres Anliegen des Users stößt sonst auf `NS-NURLESEN`:
 
 ```
 /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende pr-review-loop ${CLAUDE_SESSION_ID}

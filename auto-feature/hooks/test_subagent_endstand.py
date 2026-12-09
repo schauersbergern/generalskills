@@ -153,6 +153,81 @@ class UebergabeAbgelehnt(EndstandBasis):
         # Ein Edit legt eine fehlende Datei nicht an: Der Rat für die gelöschte Datei nennt Write.
         self.gesperrt(self.uebergabe(), f"{real(self.a)} (gelöscht; ohne Commit wiederherstellen per Write", real(neu))
 
+    def test_gestagte_neue_datei_bleibt_nach_bin_rm_gesperrt(self):
+        # Rückweg laut Rat: `git add`, Ratschlag `/bin/rm`, Datei weg; der Index hält die Datei weiter (`AD`) und das
+        # nächste `git commit` der Hauptsession nähme sie mit.
+        neu = os.path.join(self.echt, "neu.txt")
+        self.edit(neu)
+        schreibe(neu, "neu\n")
+        git_roh(self.echt, "add", "neu.txt")
+        self.gesperrt(self.uebergabe(), f"`/bin/rm {real(neu)}`")
+        os.remove(neu)
+        err = self.gesperrt(self.uebergabe(), real(neu), f"git restore --staged {real(neu)}")
+        self.assertIn("gestagt", err)
+        git_roh(self.echt, "restore", "--staged", "neu.txt")
+        self.frei(self.uebergabe())
+
+    def test_gestagte_aenderung_nach_handarbeit_bleibt_gesperrt(self):
+        # `MM`: Inhalt von Hand zurückgenommen, die gestagte Änderung steht noch im Index.
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        git_roh(self.echt, "add", "a.txt")
+        schreibe(self.a, "a\n")
+        err = self.gesperrt(self.uebergabe(), real(self.a), f"git restore --staged {real(self.a)}")
+        self.assertIn("gestagt", err)
+        git_roh(self.echt, "restore", "--staged", "a.txt")
+        self.frei(self.uebergabe())
+
+    def test_commit_nach_add_ist_frei(self):
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        git_roh(self.echt, "add", "a.txt")
+        self.commit()
+        self.frei(self.uebergabe())
+
+    def test_fremd_vorgestagter_stand_sperrt_nicht(self):
+        # Vor dem ersten Edit schon gestagt (etwa vom User): Der Index-Stand der Vormerkung ist der Vergleich.
+        schreibe(self.a, "fremd\n")
+        git_roh(self.echt, "add", "a.txt")
+        self.edit(self.a)
+        schreibe(self.a, "fremd\n")                         # der Edit änderte nichts am Inhalt
+        self.frei(self.uebergabe())
+
+    def test_neue_datei_zaehlt_auch_bei_show_untracked_files_no(self):
+        # Ohne `--untracked-files=all` im `git status` verbärge die Konfiguration (global oder im Repo) neue Dateien.
+        git_roh(self.echt, "config", "status.showUntrackedFiles", "no")
+        neu = os.path.join(self.echt, "neu.txt")
+        self.edit(neu)
+        schreibe(neu, "neu\n")
+        self.gesperrt(self.uebergabe(), real(neu))
+
+    def test_commit_und_handarbeit_auf_den_alten_stand_ist_nicht_gestagt(self):
+        # Review R2-4: Der Index entspricht nach dem Commit HEAD; `git restore --staged` hülfe nicht. Der Inhalt ist der
+        # vom ersten Edit: Es zählt der normale Inhaltsvergleich, und der sagt „unverändert“.
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        self.commit()
+        schreibe(self.a, "a\n")
+        self.frei(self.uebergabe())
+
+    def test_commit_und_andere_handarbeit_nennt_nur_den_inhalt(self):
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        self.commit()
+        schreibe(self.a, "weiter\n")
+        err = self.gesperrt(self.uebergabe(), real(self.a))
+        self.assertIn(f"{real(self.a)} (geändert)", err)          # keine Zeile mit „gestagt“: der Index entspricht HEAD
+        self.assertNotIn("; gestagt:", err)
+
+    def test_vormerkung_ohne_index_zaehlt_den_index_nicht(self):
+        # Review R2-5: Eine Vormerkung ohne Index-Stand (alt, oder `ls-files` scheiterte beim Edit) darf eine versionierte
+        # Datei mit unverändertem Inhalt nicht sperren, nur weil sie im Index steht.
+        schreibe(self.a, "fremd\n")
+        git_roh(self.echt, "add", "a.txt")
+        sha = hashlib.sha256("fremd\n".encode("utf-8")).hexdigest()
+        schreibe(self.zustand("agenten", self.SESSION, "agent1.jsonl"), json.dumps({"pfad": real(self.a), "vorher": sha}) + "\n")
+        self.frei(self.uebergabe())
+
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
         neu = os.path.join(self.echt, "neu", "x.txt")
@@ -554,6 +629,21 @@ class Aufraeumen(EndstandBasis):
         alt2 = ordner("alt2", 8)
         self.edit(os.path.join(self.echt, "b.txt"), agent="neu")
         self.assertTrue(os.path.isdir(alt2))
+
+
+    def test_ist_die_wurzel_ein_link_wird_nicht_aufgeraeumt(self):
+        # `~/.claude/state/generalskills/agenten` als Link auf einen fremden Ordner: Das Aufräumen löschte dort alte
+        # Unterordner mit passendem Namen.
+        ziel = os.path.join(self.basis, "fremd")
+        fremd = os.path.join(ziel, "projekt-alt")
+        schreibe(os.path.join(fremd, "x.txt"), "bleibt\n")
+        alt = time.time() - 30 * TAG
+        os.utime(os.path.join(fremd, "x.txt"), (alt, alt))
+        os.utime(fremd, (alt, alt))
+        os.makedirs(self.zustand())
+        os.symlink(ziel, self.zustand("agenten"))
+        self.edit(self.a)
+        self.assertTrue(os.path.isdir(fremd))
 
 
 class GitGehaertet(EndstandBasis):

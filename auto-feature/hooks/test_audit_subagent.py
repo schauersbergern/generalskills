@@ -66,6 +66,8 @@ class SubagentAuditRegeln(SubagentBasis):
             ("poc ausfuehren", "bash", "Bash", {"command": POC.format(skill=self.skill)}),
             ("poc ausfuehren mit sh -c und Pipe", "bash", "Bash",
              {"command": f"python3 -I {self.skill}/scripts/poc.py ausfuehren --lauf 0123abcd --rolle p1 -- sh -c 'cat a | wc -l'"}),
+            ("poc vorbereiten mit Umlaut-Repo-Pfad in einfachen Anführungszeichen", "bash", "Bash",
+             {"command": f"python3 -I {self.skill}/scripts/poc.py vorbereiten --lauf 0123abcd --repo '/Users/x/Kunden/Müller' --sha abc"}),
             ("Read Arbeitskopie", "lesen", "Read", {"file_path": f"{k}/app.ts"}),
             ("Read references", "lesen", "Read", {"file_path": f"{self.skill}/references/x.md"}),
             ("Grep Arbeitskopie", "lesen", "Grep", {"pattern": r"process\.env", "path": k}),

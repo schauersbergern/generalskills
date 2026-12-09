@@ -150,18 +150,6 @@ class PrTestBasis(RolleTestBasis):
 
 
 class PrPruefung(PrTestBasis):
-    def test_vollstaendiger_pr_frei(self):
-        """Eine Prüfung, die Vorgänger-IDs (`TF2-D10` im Reasoning-Weg), `TF3a`-Marken, gestrichene Punkte oder die Zeile
-        „Tests im Diff“ ohne Wert verlangt oder als Wert nimmt, sperrte jeden korrekten PR; offene Checkboxen gelten wie
-        angehakte. Die Zählzeile steht in Backticks mit Punkt dahinter (so schreibt die Hauptsession sie). `-F` steht für die
-        Kurzform."""
-        for name, befehl in (("--body-file", None), ("-F", "gh pr create -F {datei}")):
-            with self.subTest(form=name):
-                if befehl:
-                    datei = os.path.join(tmp_von(self.home), "body.md")
-                    befehl = befehl.format(datei=datei)
-                self.assertEqual(self.pr(body(), "", befehl), (0, "", ""))
-
     def test_jede_abweichung_genannt(self):
         """Die Hauptsession bessert nach, was die Meldung nennt: verschwiege sie eine Abweichung, bräuchte der PR mehrere
         Runden. Der erste Zählwert im Body ist der falsche, der richtige steht danach: beide Werte stehen in der Meldung."""
@@ -249,6 +237,18 @@ class PrPruefung(PrTestBasis):
         self.assertIn("nicht geprüft", meldung["systemMessage"])
         self.assertIn("TF3", meldung["systemMessage"])
 
+    def test_erste_zaehlzeile_wie_agent_stats(self):
+        """`agent-stats.py tests-im-diff` liest den ersten Text `Test +n · Code +m · Verhältnis` im Body, gleich was dahinter
+        steht und wie viel Leerraum um `·` liegt. Läse der Hook eine strengere Zeile und nähme die richtige weiter hinten, ginge
+        ein Body durch, den die Messung falsch zählt (9/9 statt der berechneten Werte)."""
+        for name, vorher in (("Verhältnis ohne Wert", "Vorher: Test +9 · Code +9 · Verhältnis (alt)\n"),
+                             ("Leerraum um den Punkt", "Vorher: Test +9  ·  Code +9  ·  Verhältnis 1.0\n")):
+            with self.subTest(fall=name):
+                zeilen = self.meldungen(self.pr(body(vorher=vorher)))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn("Tests im Diff weicht ab", zeilen[0])
+                self.assertIn(ZAEHLZEILE, zeilen[0])          # die berechnete Zeile als Ersatz
+
     def test_tf_ohne_ids_bei_file_mit_ids_ns_pr(self):
         """Ein Tippfehler im TF des `## DoD`-Abschnitts (`TF9-D1`, `TF33-D1`) fände im Feature-File keine IDs: als Hinweis ginge
         der PR ohne DoD-Prüfung durch, und der Hinweis erreicht nur den User. Hat das File IDs für andere TFs, ist es eine
@@ -275,6 +275,29 @@ class PrPruefung(PrTestBasis):
             code, out, err = self.pr(body())
             self.assertEqual((code, err), (0, ""))
             self.assertIn("nicht geprüft", json.loads(out)["systemMessage"])
+
+    def test_gestrichen_nur_als_markierung_des_punkts(self):
+        """Das Wort „gestrichen“ im Text eines Punkts („Wand gestrichen“, „Durchgestrichene Preise“) ist keine Streichung
+        (`references/feature-file.md` Regel 4: der Punkt bleibt als „gestrichen“ stehen): sonst fielen echte DoD-IDs ungemeldet
+        aus der Prüfung. Gestrichen ist nur `~~` unmittelbar vor der Marke oder „gestrichen“ bzw. `~~` unmittelbar hinter ihr, auch hinter dem Typ-Tag
+        `[Test]` der Vorlage (`references/feature-file.md`)."""
+        self.schreibe_abs(self.feature_file, "### TF3: x\n"
+                          "- **TF3-D1** Hook sperrt [Test]\n"
+                          "- **TF3-D2** Raum als gestrichen markieren [Test]\n"
+                          "- **TF3-D3** Durchgestrichene Preise anzeigen [Test]\n"
+                          "- ~~**TF3-D4**~~ entfallen\n"
+                          "- **TF3-D5** gestrichen\n"
+                          "- **TF3-D6** (gestrichen) Rest\n"
+                          "- **TF3-D7** [Test] gestrichen\n"                      # Vorlage: Typ-Tag hinter der Marke
+                          "- **TF3-D8** [Code] (gestrichen am 2026-12-01)\n"
+                          "- **TF3-D9** [Test] ~~Verhalten~~\n"
+                          "- **TF3-D10** [Test] Raum als gestrichen markieren\n")
+        zeilen = self.meldungen(self.pr(body(dod="- [x] TF3-D1 Hook sperrt\n")))
+        err = "\n".join(zeilen)
+        self.assertEqual(len(zeilen), 3, err)
+        self.assertEqual(len([z for z in zeilen if "TF3-D10" in z and "fehlt" in z]), 1, err)
+        self.assertEqual(len([z for z in zeilen if "TF3-D2 " in z and "fehlt" in z]), 1, err)
+        self.assertEqual(len([z for z in zeilen if "TF3-D3" in z and "fehlt" in z]), 1, err)
 
     def test_feature_file_fehlt_ns_pr(self):
         """`marke.py` nimmt jedes Argument als Pfad: ein falscher Pfad ist eine Abweichung mit Ausweg (Startbefehl), nicht
@@ -341,6 +364,13 @@ class PrPruefung(PrTestBasis):
         self.assertEqual(len(zeilen), 1, zeilen)
         self.assertIn("TF3-D3 fehlt als Checkbox", zeilen[0])
 
+    def test_fett_gesetzte_abnahme_id_genuegt(self):
+        """Die Zeilen unter `## DoD` setzen die ID fett (`- [x] **TF3-D1** …`); übernimmt die Hauptsession den Stil in
+        `## Abnahme`, ist `- **TF3-D2** [Abnahme] …` eine Abnahmezeile. Sonst sperrte NS-PR mit „fehlt“, obwohl sie dasteht."""
+        self.schreibe_abs(self.feature_file, FEATURE_FILE_ABNAHME)
+        text = body(dod=self.DOD_ABNAHME, nachher="\n## Abnahme\n- **TF3-D2** [Abnahme] bestanden: geprüft · Beleg: Screenshot\n")
+        self.assertEqual(self.pr(text), (0, "", ""))
+
     def test_abnahme_id_mitten_im_satz_zaehlt_nicht(self):
         """Der Abschnitt `## Abnahme` reicht bis zum Body-Ende; eine ID mitten im Satz (ein Nebensatz, ein Verweis) ist keine
         Abnahmezeile: ohne Zeilenanfang genügte jede Nennung."""
@@ -375,7 +405,7 @@ class PrPruefung(PrTestBasis):
 class PrBodyQuellen(PrTestBasis):
     def test_body_quellen_frei(self):
         """Jede Quelle, die der Hook nicht liest, blockte jeden korrekten PR (Body „nicht lesbar“): `--body`, `-b<text>`,
-        `--body=<text>`, der Heredoc in `$(cat <<'EOF' …)`, `-F<pfad>` und `--body-file=<pfad>` gehören dazu, ebenso
+        `--body=<text>`, der Heredoc in `$(cat <<'EOF' …)` (auch als `--body="$(…)"` und `-b"$(…)"`), `-F<pfad>` und `--body-file=<pfad>` gehören dazu, ebenso
         `cd <repo> && gh pr create --body-file body.md` aus einem Verzeichnis außerhalb des Repos (der Pfad gilt relativ zum
         Repo, nicht zum `cwd` des Hooks). Der ungequotete Heredoc ohne Expansion ist wörtlich lesbar; bei `<<-` entfernt
         bash die führenden Tabs: mit ihnen stünde `## DoD` nicht am Zeilenanfang."""
@@ -388,6 +418,8 @@ class PrBodyQuellen(PrTestBasis):
             "-b<text>": (f"gh pr create -b{text}", None),
             "--body=<text>": (f"gh pr create --body={text}", None),
             "--body \"$(cat <<'EOF' …)\"": (f"gh pr create --body \"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
+            "--body=\"$(cat <<'EOF' …)\"": (f"gh pr create --body=\"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
+            "-b\"$(cat <<'EOF' …)\"": (f"gh pr create -b\"$(cat <<'EOF'\n{voll}\nEOF\n)\"", None),
             "--body \"$(cat <<EOF …)\" ohne Expansion": (
                 f"gh pr create --body \"$(cat <<EOF\n{body(ticks=False)}\nEOF\n)\"", None),
             "--body \"$(cat <<-'EOF' …)\" mit Tabs": (
@@ -453,10 +485,12 @@ class PrBodyQuellen(PrTestBasis):
         """Der Hook rechnet mit dem Stand vor dem Aufruf: `git commit --allow-empty -m x && gh pr create …` legt den PR gegen
         einen anderen Stand an (neuer Commit, neuer Branch) als den geprüften, und `cat > body.md <<EOF && gh pr create
         --body-file body.md` liest die Datei vor dem Schreiben. Das gilt für jede Body-Quelle, nicht nur `--body-file`;
-        nur `cd` davor ist frei (der Hook folgt ihm), ebenso der `cat` des Heredoc-Bodys und ein zweiter `gh pr create`."""
+        nur `cd` davor ist frei (der Hook folgt ihm), ebenso `cd … || exit [n]` (der Ersatz, den die Meldungen für ein scheiterndes
+        `cd` empfehlen), der `cat` des Heredoc-Bodys und ein zweiter `gh pr create`."""
         voll = body()
         text = shlex.quote(body(ticks=False))
         datei = self.body_datei(voll)
+        self.body_datei(voll, self.repo)                       # `body.md` im Repo für den relativen Pfad
         heredoc = f"gh pr create --body \"$(cat <<'EOF'\n{voll}\nEOF\n)\""
         faelle = {
             "--body nach git commit": f"git commit --allow-empty -m x && gh pr create --body {text}",
@@ -470,6 +504,8 @@ class PrBodyQuellen(PrTestBasis):
             "Pipe": f"gh pr create --body {text} | cat",
             "cd und git commit": f"cd {self.repo} && git commit --allow-empty -m x && gh pr create --body {text}",
             "Substitution im Titel": f"gh pr create --title \"$(git log -1 --format=%s)\" --body {text}",
+            "exit hinter einem anderen Befehl als cd": f"git status -q || exit 1; gh pr create --body {text}",
+            "exit hinter cd ohne ||": f"cd {self.repo}; exit 1; gh pr create --body {text}",
         }
         for name, befehl in faelle.items():
             with self.subTest(fall=name):
@@ -479,9 +515,30 @@ class PrBodyQuellen(PrTestBasis):
                 self.assertIn("weitere Teilbefehle", zeilen[0])
         for name, befehl, cwd in (("cd davor", f"cd {self.repo} && gh pr create --body {text}", self.aussen),
                                   ("cd, Heredoc", f"cd {self.repo} && {heredoc}", self.aussen),
+                                  ("cd || exit 1", f"cd {self.repo} || exit 1; gh pr create --body {text}", self.aussen),
+                                  ("cd || exit", f"cd {self.repo} || exit; gh pr create --body-file body.md", self.aussen),
                                   ("zwei gh pr create", f"gh pr create --body {text}; gh pr create --body {text}", None)):
             with self.subTest(frei=name):
                 self.assertEqual(self.lauf(befehl, cwd=cwd), (0, "", ""))
+
+    def test_meldung_nennt_die_zutreffende_ursache(self):
+        """Der Block selbst ist richtig, aber die Meldung führt den Agenten in die Irre, wenn sie eine andere Ursache nennt:
+        `--base "$VAR"` ist kein fehlendes `origin/HEAD` (der Ausweg `--base <branch>` führte im Kreis), eine Umleitung hinter einer
+        Gruppe keine Substitution, ein unbestimmtes Umleitungsziel nicht „die Body-Datei ist Ausgabe-Ziel“."""
+        datei = self.body_datei(body())
+        faelle = {
+            "--base mit Variable": (f'gh pr create --base "$NS_UNGESETZT" --body-file {datei}', "Wert von `--base`", "origin/HEAD"),
+            "Gruppe mit Umleitung": (f"{{ gh pr create --body-file {datei}; }} > /dev/null", "Umleitung", "Substitution"),
+            "Subshell mit Umleitung": (f"( gh pr create --body-file {datei} ) > /dev/null", "Umleitung", "Substitution"),
+            "Umleitungsziel unbestimmt": (f'gh pr create --body-file {datei} > "$NS_UNGESETZT"', "Umleitungsziel nicht bestimmbar",
+                                          "Ausgabe-Ziel desselben"),
+        }
+        for name, (befehl, richtig, falsch) in faelle.items():
+            with self.subTest(fall=name):
+                zeilen = self.meldungen(self.lauf(befehl))
+                self.assertEqual(len(zeilen), 1, zeilen)
+                self.assertIn(richtig, zeilen[0])
+                self.assertNotIn(falsch, zeilen[0])
 
     def test_jeder_pr_create_im_befehl_geprueft(self):
         """Ein zweiter `gh pr create` im selben Befehl legte sonst einen ungeprüften PR an (hier ein Draft als zweiter)."""
@@ -575,6 +632,17 @@ class PrFehlerverhalten(PrTestBasis):
             with self.subTest(befehl=befehl):
                 self.assertEqual(self.lauf(befehl), (0, "", ""))
         self.assertNotEqual(self.pr(body()), (0, "", ""))
+
+    def test_lesendes_gh_pr_mit_unbestimmter_repo_option_frei(self):
+        """`gh pr --repo="$R" view 1` ist ein lesender Aufruf: das Wort `--repo=$R` ist eine Option mit unbestimmtem Wert, kein
+        Unterbefehl. Als Unterbefehl gezählt, hielte der Hook es für ein mögliches `gh pr create` und blockte (`Unterbefehl von
+        gh pr nicht bestimmbar`). Ein wirklich unbestimmtes Unterbefehl-Wort bleibt gesperrt."""
+        for befehl in ('gh pr --repo="$R" view 1', 'gh pr -R"$R" view 1', 'gh pr --repo "$R" view 1'):
+            with self.subTest(befehl=befehl):
+                self.assertEqual(self.lauf(befehl), (0, "", ""))
+        with self.subTest(befehl="unbestimmter Unterbefehl"):
+            zeilen = self.meldungen(self.lauf('gh pr --repo="$R" "$UNTER" 1'))
+            self.assertIn("Unterbefehl von gh pr nicht bestimmbar", zeilen[0])
 
     def test_git_nicht_startbar_ns_hook(self):
         """Startet git nicht (kein git im `PATH`), meldet der Hook `NS-HOOK` mit dem Handaufruf: ein Fehler der Prüfung ließe den

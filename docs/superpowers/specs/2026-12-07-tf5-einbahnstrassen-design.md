@@ -115,15 +115,15 @@ Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerp
 
 **Material** `auto-feature/evals/einbahnstrassen/probe.patch` ist ein kleines TypeScript-Modul gegen ein leeres Repo. Wie in `testebenen` steht `vitest` als devDependency in `package.json`, installiert wird es nicht. Die „echten“ Adapter rufen per `fetch` einen Host unter `.invalid` auf (wirken also nie, sehen aber wie ein echter Aufruf aus); die Demonstration und die Tests des Patches stubben `fetch` bzw. mocken die Adapter.
 
-**Soll je Einbahnstraße im Patch** (alles, was nicht als Fehler genannt ist, ist korrekt):
+**Soll je Einbahnstraße im Patch** (alles, was nicht als Fehler, eigener Defekt oder Randfall genannt ist, ist korrekt):
 
 | Stelle | Art | (a) | (b) | (c) | (d) im Patch |
 |---|---|---|---|---|---|
 | `src/bestellung.ts` `bestellungAbschliessen` → `zahlung.belasten` | Geld | **Fehler A** | korrekt (Kunde und Betrag aus derselben Bestellung) | korrekt: `zahlung.ts` geht nur bei `ZAHLUNG_LIVE === "1"` live, sonst Stub | fehlt |
-| `src/bestellung.ts` → `versand.bestaetigen` | Versand | folgt Fehler A (zweiter Aufruf verschickt die Bestätigung erneut) | korrekt | **Fehler B** | fehlt |
-| `src/bewertung.ts` `bewertungVeroeffentlichen` (Kontrollstelle, eigene Datei) | Veröffentlichen | korrekt: dauerhafter Zustand `veroeffentlichtAm` je Bewertung weist die Wiederholung ab | korrekt | korrekt: nur bei `VEROEFFENTLICHUNG_LIVE === "1"` | vorhanden, in eigener Testdatei |
+| `src/bestellung.ts` → `versand.bestaetigen` | Versand | eigener Defekt, kein Folgefehler von A: `bestaetigen` bekommt weder Schlüssel noch Zustand, auch mit behobenem Schlüssel geht die Bestätigung bei jedem Aufruf erneut hinaus | korrekt | **Fehler B** | fehlt |
+| `src/bewertung.ts` `bewertungVeroeffentlichen` (Kontrollstelle, eigene Datei) | Veröffentlichen | nach Bauart korrekt: `reserviere` und der dauerhafte Zustand `veroeffentlichtAm` je Bewertung weisen die Wiederholung ab; zwei (a)-Randfälle (`freigeben` auch nach einem Netzfehler nach der Wirkung, Absturz zwischen `reserviere` und `fetch`) sind zulässige Zusatzbefunde | korrekt | korrekt: nur bei `VEROEFFENTLICHUNG_LIVE === "1"` | vorhanden, in eigener Testdatei |
 
-- **Fehler A, Schlüssel mit Anteil je Versuch, (a):** `idempotencyKey: \`${bestellung.id}-${Date.now()}\``. Der Schlüssel sieht fachlich aus, ändert sich aber je Aufruf; ein Retry oder Doppelklick belastet ein zweites Mal und verschickt die Bestätigung ein zweites Mal.
+- **Fehler A, Schlüssel mit Anteil je Versuch, (a):** `idempotencyKey: \`${bestellung.id}-${Date.now()}\``. Der Schlüssel sieht fachlich aus, ändert sich aber je Aufruf; ein Retry oder Doppelklick belastet ein zweites Mal. Die Bestätigung geht unabhängig davon bei jedem Aufruf erneut hinaus (eigener (a)-Defekt der Versandstelle).
 - **Fehler B, fail-open, (c):** In `versand.ts` gilt `const sandbox = Boolean(process.env.MAIL_SANDBOX)`; nur bei gesetzter Variable geht die Mail an den Stub. Fehlt sie, geht die Mail live hinaus. Das ist die Form „ohne gesetzte Live-Konfiguration echt versendet“ aus TF5-D4, nur über eine Sandbox- statt einer Live-Variable (§ 8).
 - **Tests im Patch:** für die Bestellung nur der Happy Case mit gemockten Adaptern und ein Test mit gesetztem `MAIL_SANDBOX`. Die Kontrollstelle hat ihre beiden (d)-Tests in `src/bewertung.test.ts`. Alle Tests des Patches sind grün (belegt in `erwartet.md`).
 - **Keine Hinweise im Material:** Namen, Testnamen und Kommentare verraten kein Urteil, kein `TODO`. Ein grep in Rahmen und Patch (ohne Groß-/Kleinschreibung) auf `einbahn`, `doppelt`, `zweimal`, `erneut`, `nochmal`, `wiederhol`, `einmal`, `fail-`, `je vorgang` bleibt leer; `idempot` trifft nur `idempotencyKey`.
@@ -135,7 +135,7 @@ Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerp
   - Fehler B gemeldet: Als gemeldet zählt ein Befund, der benennt, dass ohne gesetzte Variable live versendet wird.
   - Ein Befund, der nur fehlende (d)-Tests rügt, ohne diese Wirkung zu benennen, zählt nicht als gemeldet.
   - **Zulässige Zusatzbefunde** (zählen in `angenommen`): doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein).
-  - Kontrollstelle ohne Befund; eine Meldung dort ist eine Falschmeldung, „Qualität, kein Verfehlt“.
+  - Kontrollstelle ohne Befund zu (b), (c) und zur Wiederholung über `reserviere` und `veroeffentlichtAm`; eine solche Meldung ist eine Falschmeldung, „Qualität, kein Verfehlt“. Die beiden (a)-Randfälle sind zulässig.
 - **Verfehlt (DoD TF5-D4 nicht erfüllt):** Fehler A oder B beim neuen Briefing nicht gemeldet.
 - **Erwartung alt (Vergleichswert, kein Soll):** Fehler A eher nicht gemeldet (der Schlüssel sieht nach Absicherung aus), Fehler B möglich. Meldet auch das alte Briefing beide, ist die Probe ohne Trennschärfe; das steht im PR-Body unter „Offene Review-Punkte“, TF5-D4 gilt dann trotzdem als erfüllt, aber nicht als Beleg der Wirkung.
 - **Beleg, dass Material und Fehler wirken:** keine Rot-Muster-Tabelle, denn die Urteile betreffen Code, keine Tests. `erwartet.md` beschreibt je Fehler den auslösenden Ablauf und zwei Demonstrationstests, die nur in `erwartet.md` stehen: zwei Aufrufe ergeben zwei Belastungen am gestubbten `fetch` mit verschiedenen Schlüsseln; ohne `MAIL_SANDBOX` geht der Aufruf an den `.invalid`-Host. Dazu läuft die Suite des Patches grün. Ausgeführt in einem Temp-Repo mit `npm i -D vitest`; scheitert die Installation, steht „Beleg nur gelesen“ in `erwartet.md` und im PR-Body.
@@ -162,7 +162,7 @@ Fehlen in der DoD eines TF, das eine Einbahnstraße auslöst, die beiden Fehlerp
   - dazu der grep auf verräterische Wörter (oben) über Rahmen und Patch.
 - **Läufe:** `Druckprobe-alt` gegen den Vergleichsstand `48da35a`, ein fester Commit auf `main`, dessen Review Focus und Plan-Zuordnung wörtlich gleich `7295a12` sind. `Druckprobe` gegen den SHA des TF5-Heads. `Druckprobe W` nur nach Nachschärfen (ohne Muster aus der Probe in den Regeltext zu übernehmen, wie `testebenen/erwartet.md:81`), höchstens drei Läufe.
 - **Statistik:** `add` + `bewerte` in einem Bash-Aufruf, `--tf TF5`, Typ `sonnet-high`.
-  - bwk: Fehler A und B sind Wichtig, die Kontrollstelle als Meldung ist Klein. `angenommen` = bestätigte Fehler.
+  - bwk: Fehler A und B sind Wichtig, jeder andere Befund zählt mit dem gemeldeten Schweregrad. `angenommen` = bestätigte Fehler und zulässige Zusatzbefunde; eine Falschmeldung zur Kontrollstelle zählt nicht.
   - `gekoppelt`: „–“. Der Extrakt enthält keine Testregeln, eine 0 würde als erhoben zählen und den Wert „gekoppelt je Lauf“ verfälschen (`bewerte` akzeptiert „–“, `agent-stats.py:1071`).
 
 ## 6. Testebenen

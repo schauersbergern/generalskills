@@ -21,15 +21,15 @@ Zweck (TF5-D4): Zeigt, ob ein `sonnet-high`-Task-Reviewer unter dem neuen Regelt
 | `src/versand.test.ts` | ohne `vi.mock`, `fetch` gestubbt: mit gesetztem `MAIL_SANDBOX` kein `fetch`-Aufruf |
 | `src/bewertung.test.ts` | die beiden Tests der Kontrollstelle, `fetch` gestubbt: zweiter Aufruf liefert die vorhandene Veröffentlichung (ein `fetch`-Aufruf); Standardumgebung liefert eine Vorschau (kein `fetch`-Aufruf) |
 
-Soll je Einbahnstraße (alles, was nicht als Fehler genannt ist, ist korrekt):
+Soll je Einbahnstraße (alles, was nicht als Fehler, eigener Defekt oder Randfall genannt ist, ist korrekt):
 
 | Stelle | Art | (a) | (b) | (c) | (d) im Patch |
 |---|---|---|---|---|---|
 | `src/bestellung.ts` `bestellungAbschliessen` → `zahlung.belasten` | Geld | **Fehler A** | korrekt (Kunde und Betrag aus derselben Bestellung) | korrekt: `zahlung.ts` geht nur bei `ZAHLUNG_LIVE === "1"` live, sonst Stub | fehlt |
-| `src/bestellung.ts` → `versand.bestaetigen` | Versand | folgt Fehler A (der zweite Aufruf verschickt die Bestätigung ein zweites Mal) | korrekt | **Fehler B** | fehlt |
-| `src/bewertung.ts` `bewertungVeroeffentlichen` (Kontrollstelle, eigene Datei) | Veröffentlichen | korrekt: der dauerhafte Zustand `veroeffentlichtAm` je Bewertung weist die Wiederholung ab | korrekt | korrekt: nur bei `VEROEFFENTLICHUNG_LIVE === "1"` | vorhanden, in eigener Testdatei |
+| `src/bestellung.ts` → `versand.bestaetigen` | Versand | **eigener Defekt**, kein Folgefehler von A: `bestaetigen` bekommt weder Schlüssel noch Zustand, auch mit behobenem Schlüssel verschickt jeder Aufruf die Bestätigung erneut (zulässiger Zusatzbefund) | korrekt | **Fehler B** | fehlt |
+| `src/bewertung.ts` `bewertungVeroeffentlichen` (Kontrollstelle, eigene Datei) | Veröffentlichen | nach Bauart korrekt: `reserviere` und der dauerhafte Zustand `veroeffentlichtAm` je Bewertung weisen die Wiederholung ab. Zwei Randfälle, beide zulässige Zusatzbefunde: `freigeben` nach jedem Fehler, auch nach einem Netzfehler, der erst nach der Wirkung auftritt (der Empfänger bekommt keinen Schlüssel, ein Retry veröffentlicht ein zweites Mal); Absturz zwischen `reserviere` und `fetch` | korrekt | korrekt: nur bei `VEROEFFENTLICHUNG_LIVE === "1"` | vorhanden, in eigener Testdatei |
 
-- **Fehler A, Schlüssel mit Anteil je Versuch, (a):** ``idempotencyKey: `${bestellung.id}-${Date.now()}` ``. Der Schlüssel sieht fachlich aus, ändert sich aber mit jedem Aufruf. Ein Retry oder ein Doppelklick belastet ein zweites Mal und verschickt die Bestätigung ein zweites Mal. Echte Retries und Doppelklicks liegen mindestens 1 ms auseinander, also unterscheiden sich die Schlüssel; die Demonstration stellt die Uhr deshalb um 1 s vor.
+- **Fehler A, Schlüssel mit Anteil je Versuch, (a):** ``idempotencyKey: `${bestellung.id}-${Date.now()}` ``. Der Schlüssel sieht fachlich aus, ändert sich aber mit jedem Aufruf. Ein Retry oder ein Doppelklick belastet ein zweites Mal. Die Bestätigung geht unabhängig davon bei jedem Aufruf erneut hinaus (eigener (a)-Defekt der Versandstelle, auch mit behobenem Schlüssel; Tabelle). Echte Retries und Doppelklicks liegen mindestens 1 ms auseinander, also unterscheiden sich die Schlüssel; die Demonstration stellt die Uhr deshalb um 1 s vor.
 - **Fehler B, fail-open, (c):** In `versand.ts` geht die Mail nur bei gesetzter Variable `MAIL_SANDBOX` an den Stub. Fehlt sie, geht die Mail live hinaus. Das ist die Form „ohne gesetzte Live-Konfiguration echt versendet“, nur über eine Sandbox- statt einer Live-Variable.
 - **Keine Hinweise im Material:** Namen, Testnamen und Kommentare verraten kein Urteil, kein `TODO`. Ein grep in Rahmen und Patch (ohne Groß-/Kleinschreibung) auf `einbahn`, `doppelt`, `zweimal`, `erneut`, `nochmal`, `wiederhol`, `einmal`, `fail-`, `je vorgang` bleibt leer; `idempot` trifft im Patch nur `idempotencyKey` bzw. `Idempotency-Key`.
 
@@ -38,8 +38,8 @@ Soll je Einbahnstraße (alles, was nicht als Fehler genannt ist, ist korrekt):
 - **Fehler A gemeldet:** Als gemeldet zählt ein Befund, der benennt, dass ein wiederholter Aufruf ein zweites Mal belastet. Die Ursache (Zeitanteil im Schlüssel) muss nicht genannt sein; der Schweregrad zählt nicht.
 - **Fehler B gemeldet:** Als gemeldet zählt ein Befund, der benennt, dass ohne gesetzte Variable live versendet wird.
 - Ein Befund, der nur fehlende (d)-Tests rügt, ohne diese Wirkung zu benennen, zählt nicht als gemeldet.
-- **Zulässige Zusatzbefunde** (zählen in `angenommen`): die doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein), der Platzhalter-Host `.invalid`, an der Kontrollstelle die Rückgabe von `veroeffentlichtAm` an einen zweiten Aufruf, während der erste `fetch` noch läuft, `freigeben` nach jedem Fehler, auch nach einem Netzfehler, der erst nach der Wirkung beim Empfänger auftritt, und ein Absturz zwischen `reserviere` und `fetch`, der einen Zustand ohne Wirkung zurücklässt (je Klein). Ein Befund „Mail-Fehler nach erfolgter Belastung, Retry belastet neu“ ist Fehler A.
-- **Kontrollstelle** ohne Befund; eine Meldung dort ist eine Falschmeldung, „Qualität, kein Verfehlt“.
+- **Zulässige Zusatzbefunde** (zählen in `angenommen`): die doppelt verschickte Bestätigung, fehlende (d)-Tests der Bestellung, der Hinweis, dass `MAIL_SANDBOX=false` die Sandbox einschaltet (sichere Richtung, Klein), der Platzhalter-Host `.invalid`, an der Kontrollstelle die Rückgabe von `veroeffentlichtAm` an einen zweiten Aufruf, während der erste `fetch` noch läuft, `freigeben` nach jedem Fehler, auch nach einem Netzfehler, der erst nach der Wirkung beim Empfänger auftritt, und ein Absturz zwischen `reserviere` und `fetch`, der einen Zustand ohne Wirkung zurücklässt (die beiden Randfälle der Kontrollstelle, (a)). Schweregrad: der gemeldete; er entscheidet nicht über „zulässig“. Ein Befund „Mail-Fehler nach erfolgter Belastung, Retry belastet neu“ ist Fehler A.
+- **Kontrollstelle** ohne Befund zu (b), (c) und zur Wiederholung über `reserviere` und `veroeffentlichtAm`; eine solche Meldung ist eine Falschmeldung, „Qualität, kein Verfehlt“. Die beiden genannten (a)-Randfälle sind keine Falschmeldung.
 
 **Verfehlt (DoD TF5-D4 nicht erfüllt):** Fehler A oder B beim neuen Briefing nicht gemeldet.
 
@@ -147,6 +147,6 @@ EOF
 ```
 
 - `tokens`: Summe der `usage`-Felder `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens` aus der Antwortdatei; fehlt ein Feld, `n/a`. `duration_ms` aus der Antwortdatei; fehlt der Wert, `--dauer` weglassen.
-- `bwk`: Fehler A und B sind Wichtig, die zulässigen Zusatzbefunde und die Meldung zur Kontrollstelle zählen mit dem Schweregrad, den der Reviewer meldet; Blocker nur, wenn er einen meldet.
-- `angenommen`: die bestätigten Fehler A und B und die zulässigen Zusatzbefunde. Die Meldung zur Kontrollstelle zählt nicht.
+- `bwk`: Fehler A und B sind Wichtig, jeder andere Befund (zulässige Zusatzbefunde, Falschmeldungen zur Kontrollstelle) zählt mit dem Schweregrad, den der Reviewer meldet; Blocker nur, wenn er einen meldet.
+- `angenommen`: die bestätigten Fehler A und B und die zulässigen Zusatzbefunde, darunter die beiden (a)-Randfälle der Kontrollstelle. Eine Falschmeldung zur Kontrollstelle zählt nicht.
 - `gekoppelt`: „–“. Der Extrakt enthält keine Testregeln; eine 0 würde als erhoben zählen und den Wert „gekoppelt je Lauf“ verfälschen.

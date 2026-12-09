@@ -39,7 +39,7 @@ Alle vier Agent-Typen bekommen denselben Block (die Tests in § 5 prüfen die Gl
 ```yaml
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'
@@ -93,6 +93,7 @@ Lässt sich der Befehl nicht zerlegen (offene Anführungszeichen o. ä.) und ent
 | `clean` | jede Form | „nichts Unversioniertes löschen; eigene Dateien einzeln entfernen“ |
 | `worktree` | `add`, `remove`, `move`, `prune` (`list` frei) | „Worktrees legt die Hauptsession an“ |
 | `branch` | mit `-d`, `-D`, `--delete`, `-m`, `-M`, `--move`, `-f`, `--force` | „Branches verwaltet die Hauptsession“ |
+| `bisect`, `sparse-checkout`, `filter-branch`, `symbolic-ref` (§ 14) | `bisect` außer `log`/`visualize`/`view`/`terms`/`help`, `sparse-checkout` außer `list`, `filter-branch` jede Form, `symbolic-ref` mit Ziel oder `-d` | „HEAD und Arbeitsbaum ändert die Hauptsession; den Verlauf nur lesen“, bei `filter-branch` wie `rebase` |
 
 Jede Meldung endet mit: „In einem Wegwerf-Repo unter `mktemp -d` sind diese Befehle erlaubt.“ Die Zeilen ab `merge` gehen über die Liste in TF1-D1 hinaus (§ 7, E3).
 
@@ -354,5 +355,24 @@ Gehen § 1 bis § 9 vor. Alle Befunde angenommen. Veraltet und durch § 9/§ 10 
   - Jedes verschiedene Verzeichnis kostet zwei git-Prozesse (rund 16 ms), je Toplevel kommen vier dazu. Bei etwa 430 verschiedenen Verzeichnissen ist das Budget von 7 s aufgebraucht, und die Prüfung entfällt für alle Dateien (nur `systemMessage`).
   - Der Abgleich der `status`-Einträge mit den vorgemerkten Dateien wächst quadratisch: 1000 geänderte Dateien brauchen rund 2 s, 3000 rund 15 s und überschreiten die 10 s der CLI (`onFailure: continue`: die Übergabe geht ungeprüft durch). Erreichbar nur mit tausenden Edit-Aufrufen.
   - Ist `~/.claude/state` nicht beschreibbar, meldet jeder Edit `NS-HOOK` (nur an den User), es gibt keine Vormerkung, und Übergabe und Stop prüfen nichts, ohne Meldung.
-  - Ein Subagent, dessen Briefing eine Berichtsdatei in einem nicht ignorierten Pfad eines echten Repos verlangt, kommt nicht durch die Übergabe (der Rat „committen oder `rm`“ passt dann nicht zum Auftrag). Die SDD-Ordner `.superpowers/` sind nur durch eine lokale `.git/info/exclude` ausgenommen.
+  - Ein Subagent, dessen Briefing eine Berichtsdatei in einem nicht ignorierten Pfad eines echten Repos verlangt, kommt nicht durch die Übergabe (der Rat „committen oder `rm`“ passt dann nicht zum Auftrag). Der SDD-Ordner `.superpowers/sdd/` ist durch die eigene `.gitignore` (`*`) ausgenommen, die `sdd-workspace` (superpowers 7.0.2) dort anlegt; andere Ordner unter `.superpowers/` und `sdd-workspace` selbst prüfen nichts.
   - Der Matcher `Agent|Task` ist in der CLI 2.1.337 eine Liste exakter Namen (`Task` = Alias von `Agent`), kein Regex; `TaskCreate` und `TaskList` treffen ihn nicht. Ein `Stop` im Frontmatter eines Agenten wird beim Registrieren zu `SubagentStop`. Die Live-Probe zeigt beides nicht (Programmtext der CLI gelesen, nicht ausgeführt).
+
+## 14. Nachtrag aus PR-Review R1
+
+- **R1-1 NS-ENDSTAND und der Index:** Die Vormerkung hält zusätzlich den Index-Stand der Datei fest (`git ls-files -s`, Schlüssel `index`; fehlt er, war er nicht bestimmbar, und der Index dieser Datei zählt nicht). Die Übergabe zählt eine Datei mit `status`-Eintrag auch, wenn ihr Index-Stand von dem der Vormerkung abweicht (Art `gestagt`). Ein vor dem ersten Edit schon gestagter Stand sperrt nicht. Der Rat nennt `git restore --staged <pfad>` (frei, § 9).
+- **R1-3 Parser:** Befehlsnamen werden vor dem Vergleich kleingeschrieben (`GIT`, `RM`, `CD`; APFS führt `/usr/bin/git` auch als `GIT` aus). `env -S`/`--split-string` zerlegt die Zeichenkette als Befehl. Ein `cd`, `pushd` oder `popd` hinter `&` (Hintergrund) oder vor/hinter `|` läuft in einer Subshell und ändert das wirksame Verzeichnis nicht.
+- **R1-4 Sperrliste:** `bisect`, `sparse-checkout`, `filter-branch` und `symbolic-ref` (Tabelle in § 4.4).
+- **R1-5 Monitor:** Der Matcher des Hooks `bash` ist `Bash|Monitor`. Ein Aufruf von `Monitor` ohne `command` (etwa die WebSocket-Variante) ist frei; bei `Bash` bleibt ein fehlendes `command` ein Fehler. In der CLI 2.1.337 aus dem Programmtext gelesen, nicht live gemessen.
+- **R1-6 Aufräumen:** Ist `~/.claude/state/generalskills/agenten` selbst ein Link, räumt der Hook nicht auf.
+- **R1-7 Test:** `--untracked-files=all` im `git status` der Übergabe hat einen Test (`status.showUntrackedFiles=no`).
+- **R1-8 Prosa:** Der SDD-Ordner `.superpowers/sdd/` ist durch die eigene `.gitignore` von `sdd-workspace` ausgenommen (kein Ausschluss, den es prüft, keine `.git/info/exclude`); „lokalisiertes git“ war schon durch `LC_ALL=C` gelöst und steht nicht mehr in den Grenzen.
+- § 8 ergänzt (Grenze): Der Hook zerlegt eine `env -S`-Zeichenkette ohne `${VAR}`-Expansion.
+
+## 15. Nachtrag aus PR-Review R2
+
+- **R2-1 `env`-Optionsbündel:** Ein Bündel wird zeichenweise gelesen. `S` gilt nur hinter Optionen ohne Argument (`i`, `v`, `0`); nach `u`, `C`, `P`, `a` ist der Rest des Wortes deren Argument (`-uSHELL`), ohne Rest das nächste Wort (`-iu NAME`). Ebenso `--unset NAME`, `--chdir DIR`, `--argv0 X`.
+- **R2-2 `cd` in Und-Oder-Liste und Gruppe:** Der Wirkungsbereich eines `cd` endet mit der Und-Oder-Liste, die mit `&` endet, und mit der Gruppe `{ …; }`, die Glied einer Pipeline ist oder mit `&` oder `|` endet (`cd D && sleep 0 & git stash`, `{ cd D; } & git stash`). Innerhalb der Gruppe gilt das `cd`. Der Parser stellt dazu den Stand (Verzeichnis, Alternative) am Anfang der Liste bzw. Gruppe wieder her.
+- **R2-3 `symbolic-ref`:** Wörter hinter `--` zählen als Namen (git setzt HEAD auch dann); `--delete` und `--message` gelten als eindeutiger Präfix wie bei `branch`. `bisect` und `sparse-checkout` lesen nur das erste Wort als Unterbefehl und bleiben bei jedem anderen ersten Wort (auch `--`) gesperrt.
+- **R2-4 `gestagt` nur bei gesetzter Index-Spalte:** Die Art `gestagt` zählt nur, wenn die Spalte X des `status`-Eintrags gesetzt ist (Index ≠ HEAD) und der Index-Stand von dem der Vormerkung abweicht. Sonst gilt der Inhaltsvergleich (nach `git commit -am` und Handarbeit auf den alten Stand ist die Datei unverändert).
+- **R2-5:** Eine Vormerkung ohne `index` (alt oder `ls-files` scheiterte) zählt den Index nicht; Test am Hook-Prozess.

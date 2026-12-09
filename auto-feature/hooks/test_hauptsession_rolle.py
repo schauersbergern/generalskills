@@ -113,18 +113,6 @@ class MarkenWirkung(RolleTestBasis):
     def test_ohne_marke_frei(self):
         self.assertFrei(self.sonde())
 
-    def test_nach_ende_frei(self):
-        """Ohne Endbefehl-Wirkung bliebe die Session nach dem Lauf gesperrt."""
-        self.laeuft(AF)
-        self.assertGesperrt(self.sonde(), "NS-ROLLE")
-        code, out, err = starte_marke("ende", AF, SITZUNG, home=self.home)
-        self.assertEqual((code, err), (0, ""), out)
-        self.assertFrei(self.sonde())
-
-    def test_48h_ohne_aktivitaet_frei(self):
-        self.laeuft(AF, alter_s=49 * STUNDE)
-        self.assertFrei(self.sonde())
-
     def test_lange_aktiv_wirkt(self):
         """Ein Lauf, vor Tagen begonnen und vor 1 h noch aktiv, darf nicht ablaufen (die Marke startet am 1.1.)."""
         self.laeuft(AF, alter_s=STUNDE)

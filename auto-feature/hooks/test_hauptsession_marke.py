@@ -412,11 +412,12 @@ class AuditMarke(MarkeTestBasis):
                   ("leere Argumente", "", False), ("Wort nur enthalten", "src/dynamischer nicht-dynamisch", False),
                   ("gequotet", "src/ 'dynamisch'", True), ("shlex-Fehler", 'src/ "offen dynamisch', True),
                   ("dynamisch erst in Zeile 3", "src/\ndynamisch", False))
-        for name, zweite, dynamisch in faelle:
+        for nr, (name, zweite, dynamisch) in enumerate(faelle):
             with self.subTest(name):
-                ausgabe = self.start("security-audit", stdin=f"{link}\n{zweite}\n")
+                sitzung = f"start-daten-{nr}"          # eine Sitzung je Fall: ein zweiter Start bei laufender Marke ist abgelehnt
+                ausgabe = self.start("security-audit", sitzung=sitzung, stdin=f"{link}\n{zweite}\n")
                 self.assertIn("Lauf-Marke security-audit gesetzt.", ausgabe)
-                self.assertEqual(self.daten(), {"skill_ordner": self.skill, "dynamisch": dynamisch,
+                self.assertEqual(self.daten(sitzung), {"skill_ordner": self.skill, "dynamisch": dynamisch,
                                                 "ausgabe": None, "arbeitskopie": None})
 
     def test_audit_start_mit_ungueltigem_skill_ordner_ohne_marke(self):
@@ -571,6 +572,92 @@ class AuditMarke(MarkeTestBasis):
                 code, _out, err = self.haupt("security-audit", "audit-bash", sitzung, tool_input={"command": "npm --version"})
                 self.assertEqual(code, 2)
                 self.assertTrue(err.startswith("NS-HOST: "), err)
+
+    def fake_skill(self, *teile):
+        """Ein Ordner, der wie der Skill aussieht (`SKILL.md`, `scripts/poc.py`), an einem Ort, den das Modell oder das geprüfte
+        Repo beschreiben kann."""
+        ordner = os.path.join(*teile)
+        self.datei(os.path.join(ordner, "SKILL.md"))
+        self.datei(os.path.join(ordner, "scripts", "poc.py"))
+        return ordner
+
+    def test_neustart_bei_laufender_startmarke_wird_abgelehnt(self):
+        """Der Startbefehl ist frei vor jeder Prüfung. Überschriebe ein zweiter Start die laufende Marke, könnte das Modell mitten im
+        Audit einen selbst geschriebenen Ordner (`<ausgabe>/fake/{SKILL.md,scripts/poc.py}`, Write ist im Ausgabeordner erlaubt)
+        als `skill_ordner` eintragen: `python3 -I <ausgabe>/fake/scripts/poc.py` liefe dann als vorgeschriebener Befehl, und `dynamisch`
+        in Zeile 2 schaltete `replay`/`pentest` frei. Neu starten geht nur ohne laufende Startmarke: nach dem Endbefehl, nach einem
+        erneuten Skill-Aufruf (`beende_eigene`), nach 48 h und über eine schwache Marke."""
+        fake = self.fake_skill(self.reviews, "lauf", "fake")
+        self.audit_start()
+        vorher = self.marke_roh()
+        for name, stdin in (("selbst geschriebener Ordner mit dynamisch", f"{fake}\nsrc/ dynamisch\n"),
+                            ("derselbe Skill-Ordner", f"{self.skill}\nsrc/\n")):
+            with self.subTest(name):
+                code, _out, err = starte_marke("start", "security-audit", SITZUNG, home=self.home, stdin=stdin, cwd=self.arbeit)
+                self.assertEqual(code, 2)
+                self.assertIn("läuft schon", err)
+                self.assertEqual(self.marke_roh(), vorher)
+        with self.subTest("nach dem Endbefehl"):
+            self.ende("security-audit")
+            self.audit_start()
+            self.assertEqual(self.daten()["skill_ordner"], self.skill)
+        with self.subTest("nach dem erneuten Skill-Aufruf"):
+            eingabe = {"tool_name": "Skill", "tool_input": {"skill": "security-audit"}}
+            self.assertEqual(self.haupt("security-audit", "skill", **eingabe), (0, "", ""))
+            self.audit_start()
+        with self.subTest("schwache Marke"):
+            marke_setzen(self.home, "s-schwach", "security-audit", quelle="once")
+            self.audit_start("s-schwach")
+        with self.subTest("Marke älter als 48 h"):
+            marke_setzen(self.home, "s-alt", "security-audit", daten=self.START_DATEN["security-audit"], alter_s=49 * STUNDE)
+            self.audit_start("s-alt")
+        with self.subTest("andere Sitzung"):
+            self.audit_start("s-andere")
+
+    def test_skill_ordner_im_beschreibbaren_bereich_wird_abgelehnt(self):
+        """`SKILL.md` und `scripts/poc.py` weisen keinen Ordner als den Skill aus: Die Arbeitskopie (Inhalt des geprüften Repos) und
+        der Ausgabe-Ordner (Write des Modells) enthalten beliebige Dateien. Ein Ordner dort als `skill_ordner` gäbe dem Inhalt den
+        Rang eines vorgeschriebenen Skripts. Auch über einen Symlink (realpath)."""
+        aussen = os.path.join(self.home, "andere-ausgabe")
+        orte = (("Ausgabe-Wurzel", self.fake_skill(self.reviews, "lauf", "fake"), None),
+                ("Arbeitskopie", self.fake_skill(self.tmp, "security-audit-01234567", "quelle", "fake"), None),
+                ("Agent-Statistik", self.fake_skill(self.home, ".claude", "agent-stats", "fake"), None),
+                ("Ausgabe-Wurzel aus der Umgebung", self.fake_skill(aussen, "lauf", "fake"), {"SECURITY_AUDIT_AUSGABE": aussen}))
+        for name, ordner, env in orte:
+            with self.subTest(name):
+                sitzung = "fake-" + name.split()[0].lower()
+                code, _out, err = starte_marke("start", "security-audit", sitzung, home=self.home, stdin=f"{ordner}\nsrc/\n",
+                                               cwd=self.arbeit, env=env)
+                self.assertEqual(code, 2)
+                self.assertIn("beschreibbar", err)
+                self.assertIsNone(self.marke_roh(sitzung))
+        with self.subTest("abweichende Groß-/Kleinschreibung (APFS ist case-insensitiv, realpath normalisiert sie nicht)"):
+            self.fake_skill(self.reviews, "lauf", "grossklein")
+            varianten = (("Ausgabe-Wurzel", os.path.join(self.home, ".CLAUDE", "Security-Reviews", "lauf", "grossklein")),
+                         ("Agent-Statistik", os.path.join(self.home, ".Claude", "Agent-Stats", "fake")),
+                         ("Arbeitskopie", os.path.join(self.tmp, "SECURITY-AUDIT-0123ABCD", "quelle", "fake")))
+            self.fake_skill(self.home, ".claude", "agent-stats", "fake")
+            self.fake_skill(self.tmp, "security-audit-0123abcd", "quelle", "fake")
+            gesehen = 0
+            for name, pfad in varianten:
+                if not os.path.isfile(os.path.join(pfad, "SKILL.md")):
+                    continue                            # case-sensitives Dateisystem: die Variante ist ein anderer Ordner
+                gesehen += 1
+                code, _out, err = starte_marke("start", "security-audit", "fake-case-" + name.split()[0].lower(), home=self.home,
+                                               stdin=f"{pfad}\nsrc/\n", cwd=self.arbeit)
+                self.assertEqual(code, 2, name)
+                self.assertIn("beschreibbar", err, name)
+            if not gesehen:
+                self.skipTest("case-sensitives Dateisystem: keine Variante zeigt auf den echten Ordner")
+        with self.subTest("Symlink in die Ausgabe"):
+            link = os.path.join(self.home, "link-fake")
+            os.symlink(os.path.join(self.reviews, "lauf", "fake"), link)
+            code, _out, err = starte_marke("start", "security-audit", "fake-link", home=self.home, stdin=f"{link}\nsrc/\n",
+                                           cwd=self.arbeit)
+            self.assertEqual(code, 2)
+            self.assertIsNone(self.marke_roh("fake-link"))
+        with self.subTest("echter Skill-Ordner bleibt möglich"):
+            self.audit_start("fake-echt")
 
 
 if __name__ == "__main__":
