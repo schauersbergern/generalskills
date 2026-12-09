@@ -631,6 +631,24 @@ class AuditMarke(MarkeTestBasis):
                 self.assertEqual(code, 2)
                 self.assertIn("beschreibbar", err)
                 self.assertIsNone(self.marke_roh(sitzung))
+        with self.subTest("abweichende Groß-/Kleinschreibung (APFS ist case-insensitiv, realpath normalisiert sie nicht)"):
+            self.fake_skill(self.reviews, "lauf", "grossklein")
+            varianten = (("Ausgabe-Wurzel", os.path.join(self.home, ".CLAUDE", "Security-Reviews", "lauf", "grossklein")),
+                         ("Agent-Statistik", os.path.join(self.home, ".Claude", "Agent-Stats", "fake")),
+                         ("Arbeitskopie", os.path.join(self.tmp, "SECURITY-AUDIT-0123ABCD", "quelle", "fake")))
+            self.fake_skill(self.home, ".claude", "agent-stats", "fake")
+            self.fake_skill(self.tmp, "security-audit-0123abcd", "quelle", "fake")
+            gesehen = 0
+            for name, pfad in varianten:
+                if not os.path.isfile(os.path.join(pfad, "SKILL.md")):
+                    continue                            # case-sensitives Dateisystem: die Variante ist ein anderer Ordner
+                gesehen += 1
+                code, _out, err = starte_marke("start", "security-audit", "fake-case-" + name.split()[0].lower(), home=self.home,
+                                               stdin=f"{pfad}\nsrc/\n", cwd=self.arbeit)
+                self.assertEqual(code, 2, name)
+                self.assertIn("beschreibbar", err, name)
+            if not gesehen:
+                self.skipTest("case-sensitives Dateisystem: keine Variante zeigt auf den echten Ordner")
         with self.subTest("Symlink in die Ausgabe"):
             link = os.path.join(self.home, "link-fake")
             os.symlink(os.path.join(self.reviews, "lauf", "fake"), link)

@@ -25,6 +25,7 @@ import shlex
 import sys
 import tempfile
 import time
+import unicodedata
 
 import hookbasis
 from hookbasis import Blockiert, EingabeFehler
@@ -215,15 +216,24 @@ def _ausgabe_wurzel() -> str:
     return os.path.realpath(basis if basis else os.path.join(os.path.expanduser("~"), ".claude", "security-reviews"))
 
 
+def _vergleichsform(pfad: str) -> str:
+    """Pfad für den Vergleich ohne Groß-/Kleinschreibung und Unicode-Normalform: APFS (macOS) ist case- und
+    normalisierungs-insensitiv, `realpath` gleicht beides nicht an (`.CLAUDE/Security-Reviews` ist derselbe Ordner)."""
+    return unicodedata.normalize("NFC", pfad).casefold()
+
+
 def _beschreibbarer_bereich(ordner: str):
     """Der Grund (Text), wenn `ordner` (realpath) dort liegt, wo das Modell oder das geprüfte Repo Dateien anlegt, sonst `None`:
     unter der Ausgabe-Wurzel (Write des Modells), unter `~/.claude/agent-stats/` (`agent-stats.py add`) oder unter einem Ordner
-    `security-audit-<8 hex>` (Arbeitskopie, Inhalt des geprüften Repos). `SKILL.md` und `scripts/poc.py` weisen nichts aus."""
+    `security-audit-<8 hex>` (Arbeitskopie, Inhalt des geprüften Repos). `SKILL.md` und `scripts/poc.py` weisen nichts aus. Der
+    Vergleich ignoriert Groß-/Kleinschreibung (`_vergleichsform`); auf einem case-sensitiven Dateisystem lehnt er damit auch
+    einen anderen Ordner ab, was hier nur ein Fehlalarm ist."""
+    echt = _vergleichsform(ordner)
     for name, wurzel in (("dem Ausgabeordner", _ausgabe_wurzel()),
                          ("~/.claude/agent-stats/", os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude", "agent-stats")))):
-        if _echt_unter(ordner, wurzel):
+        if _echt_unter(echt, _vergleichsform(wurzel)):
             return name
-    if any(LAUF_ORDNER.fullmatch(teil) for teil in ordner.split(os.sep)):
+    if any(LAUF_ORDNER.fullmatch(teil) for teil in echt.split(os.sep)):
         return "einer Arbeitskopie (security-audit-<lauf>)"
     return None
 
