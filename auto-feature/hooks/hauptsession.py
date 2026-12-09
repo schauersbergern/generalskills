@@ -1,8 +1,10 @@
 """Einstieg der Skill-Hooks der Hauptsession (TF2 Spec § 4.3): `hauptsession.py <skill> <modus>`, Hook-JSON auf stdin.
 
 Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` (und `security-audit` ab TF4). Modi: `bash`,
-`agent`, `edit` (Prüfer des Skills), `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0
-ohne Ausgabe trifft keine Entscheidung, Exit 0 + `{"systemMessage": "NS-HOOK: …"}` ist ein Fehler ohne Sperre.
+`agent`, `edit` (Prüfer des Skills), `pr` (`gh pr create`) und `worktree` (`EnterWorktree`), beide nur für `auto-feature`
+(TF3), sowie `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine
+Entscheidung, Exit 0 + `{"systemMessage": "…"}` ist ein Hinweis ohne Sperre: ein Fehler (`NS-HOOK: …`) oder ein Hinweis der
+Regeln, etwa „DoD nicht geprüft“ von `NS-PR`.
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exit 0; ein Start- oder Endbefehl der Lauf-Marke
