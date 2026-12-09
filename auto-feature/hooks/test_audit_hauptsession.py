@@ -616,10 +616,11 @@ class AuditBash(AuditBasis):
 
     def test_pathologische_kette_knapp_unter_der_grenze_bleibt_im_zeitbudget(self):
         """Das Zeitbudget des Hooks (`timeout: 10`, `onFailure: continue`) lässt einen Befehl ungeprüft durch, der es überschreitet
-        (`npm` liefe ohne NS-HOST). Die Treiber: Pipe-Ketten (`zu_shell` lief je Befehl die Kette erneut ab), ungeschlossene `$((`
-        (`arithmetik_ende` scannt je Start bis zum Ende) und `${a:-`. Jede Kette knapp unter der Grenze braucht samt Hook-Prozess
-        unter 5 s, und `npm` davor wird trotzdem gesperrt (die Ketten sind zerlegbar oder sperren mit NS-SKRIPT)."""
-        for name, einheit in (("Pipe-Kette", "|ls a"), ("ungeschlossene Arithmetik", "$((1+"), ("ungeschlossene Expansion", "${a:-")):
+        (`npm` liefe ohne NS-HOST). Die Treiber: ungeschlossene `$((` (`arithmetik_ende` scannt je Start bis zum Ende) und `${a:-`.
+        Jede Kette knapp unter der Grenze braucht samt Hook-Prozess unter 5 s, und `npm` davor wird trotzdem gesperrt (die Ketten
+        sind zerlegbar oder sperren mit NS-SKRIPT). Pipe-Ketten deckt `test_pipe_kette_wird_linear_zerlegt` ab: Bei 15,5 KB bliebe
+        auch die quadratische `zu_shell`-Schleife unter 5 s (Mutation geprüft), ein Subtest dafür finge keinen eigenen Fehler."""
+        for name, einheit in (("ungeschlossene Arithmetik", "$((1+"), ("ungeschlossene Expansion", "${a:-")):
             with self.subTest(name):
                 befehl = "npm --version" + einheit * (15_500 // len(einheit))
                 self.assertLess(len(befehl), 16 * 1024)
