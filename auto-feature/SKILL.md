@@ -215,14 +215,14 @@ python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py typ <rolle> --tf TF
 `<rolle>` ist `spec-review`, `plan-review`, `impl`, `task-review`, `re-review`, `fix`, `haertung`, `fix-haertung` oder `design-pass`. Fehlt ein Pflichtargument oder widersprechen sich zwei, endet das Skript mit Exit 2 und nennt es (`typ --help` listet sie). `--tf` braucht jede Rolle, `--runde` spec-review und plan-review, `--task` impl, task-review, re-review und fix, `--korrektur` re-review; `--bereiche` und `--mechanisch` gelten bei impl und task-review, bei fix `--bereiche` für den Fix. `--task` trägt die Task-ID unverändert (`T2a`, `T1+T2`); sie steht so im Rollen-Namen, damit `bewerte` jede Zeile findet. Bei zusammengelegten Tasks (`T1+T2`) gibt die Hauptsession die Vereinigung der Bereiche an.
 
 **Urteile der Hauptsession** (das Skript kennt sie nicht):
-- **Bereiche** (`--bereiche`, kommagetrennt aus `db`, `sperre`, `job`, `zustandsautomat`, `migration`, `rawsql`): was der Task berührt, bei `fix` was der Fix berührt. `db` meint Schema, Migration und Abfragen, `job` auch Inngest.
+- **Bereiche** (`--bereiche`, kommagetrennt aus `db`, `sperre`, `job`, `zustandsautomat`, `migration`, `rawsql`): was der Task berührt, bei `fix` was der Fix berührt. `db` meint Schema und Abfragen ohne Migration; eine Migration ist `migration`, eine Sperre `sperre`. Implementierung: `sperre`, `migration` und `zustandsautomat` geben `sonnet-xhigh` außerhalb der Messphase, sonst (auch bei `db` allein) entscheidet die Messphasen-Parität. Task-Review: nur `sperre` und `migration` geben `sonnet-xhigh`, alles andere `sonnet-high`. `job` meint auch Inngest.
 - **Mechanisch** (`--mechanisch`): Verschieben, Umbenennen, Re-Exporte, Texte, Styles ohne neue Logik. Ein Task ist erst mechanisch, wenn er keine neue Verzweigung, Invariante oder Abfrage einführt; im Zweifel und bei Misch-Tasks ist er es nicht. Zusammen mit `--bereiche` ist es ein Widerspruch (Exit 2), denn eine DB-Abfrage ist nicht mechanisch.
 - **Neue Logik** (`--neue-logik`, nur `fix`): Der Fix bringt eine neue Verzweigung, Invariante oder Abfrage.
 - **Implementierer des Fixes:** `--kontext` ist der `subagent_tokens`-Wert der letzten Notification des Implementierers, `--impl` seine Messphasen-Rolle (`Impl-M` oder `Impl-V`), bei der Rolle `Impl` (auch in der Messphase: Sperre, Migration, Zustandsautomat) `--impl-typ` (`sonnet-high` oder `sonnet-xhigh`).
 
 **Ausgabe** (eine Zeile): `typ=<agent-typ> model=<opus|sonnet> rolle="<Rolle>" beschreibung="<TF> <Rolle>"`. Bei `fix` kommen `weg=<fortsetzung|frisch>` und `danach=<re-review|task-review>` dazu, bei der Ausnahme eines `Impl-M`-Tasks (unter „Fix-Runden“) am Ende `hinweis="…"`.
 - `weg=fortsetzung`: die Fix-Runde geht per `SendMessage` an den Implementierer. `weg=frisch`: ein frischer Agent mit `typ`, `rolle` und `beschreibung` (Briefing unter „Fix-Runden“).
-- `danach=re-review`: Re-Review des Fix-Diffs. `danach=task-review`: volles Task-Review mit Mutationsproben (Rolle `Task-Review T<n>`), Aufruf `typ task-review --bereiche <Bereiche des Tasks>`. „Kein Re-Review für reine Kleinigkeiten“ (unter „Task-Reviews und Korrekturdurchläufe“) bleibt Urteil der Hauptsession.
+- `danach=re-review`: Re-Review des Fix-Diffs. `danach=task-review`: volles Task-Review mit Mutationsproben (Rolle `Task-Review T<n>`), Aufruf `typ task-review --bereiche <Bereiche des Tasks vereinigt mit den Bereichen des Fixes>` (bringt der Fix erst eine Sperre oder Migration, läuft das Review sonst auf `sonnet-high`). „Kein Re-Review für reine Kleinigkeiten“ (unter „Task-Reviews und Korrekturdurchläufe“) bleibt Urteil der Hauptsession.
 - `hinweis`: Die Hauptsession führt ihn aus. Bei `Impl-M` heißt das: Die Zeile des Implementierers bekommt den Status `abgebrochen`, nach dem letzten `import`, denn der setzt bei wachsendem Transkript `fertig`.
 
 Die Verfügbarkeit der Agent-Typen kennt das Skript nicht; der Fallback steht unter „Modelle und Effort“.
@@ -331,7 +331,7 @@ Vor dem PR den gebauten Code systematisch durchgehen und diese neun Fragen **sch
   - lauf-spezifische Zusätze aus dem Feature-File
   - Merge-Hinweise: Überschneidungen, Basis, Reihenfolge
   - „Reasoning-Weg“: der TF-Teil des Abschlussberichts (siehe unten), damit er auch nach dem Chat erhalten bleibt
-- **PR anlegen:** Den Body vorher in eine Datei schreiben (Write, oder Heredoc mit gequotetem Begrenzer, etwa `'EOF'`) und per `--body-file` übergeben; ein `--body` mit `$` oder Backtick ist unlesbar. `gh pr create` steht in einem eigenen Aufruf, davor höchstens `cd`:
+- **PR anlegen:** Den Body vorher in eine Datei schreiben (Write, oder Heredoc mit gequotetem Begrenzer, etwa `'EOF'`) und per `--body-file` übergeben; ein `--body` mit `$` oder Backtick ist unlesbar. `gh pr create` steht in einem eigenen Aufruf, davor höchstens `cd` (auch `cd <pfad> || exit 1`):
 
   ```
   gh pr create --base <basis> --title '<Titel>' --body-file <datei>

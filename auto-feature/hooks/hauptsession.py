@@ -2,8 +2,10 @@
 
 Skills: `auto-feature`, `pr-review-loop`, `fix-findings`, `feature-file` und `security-audit` (TF4: Modi `audit-*`, Regeln in
 `auditregeln.py`, erst nach dem Fund der aktiven Marke importiert). Modi: `bash`,
-`agent`, `edit` (Prüfer des Skills), `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0
-ohne Ausgabe trifft keine Entscheidung, Exit 0 + `{"systemMessage": "NS-HOOK: …"}` ist ein Fehler ohne Sperre.
+`agent`, `edit` (Prüfer des Skills), `pr` (`gh pr create`) und `worktree` (`EnterWorktree`), beide nur für `auto-feature`
+(TF3), sowie `skill` und `once` (Lauf-Marke, `marke.py`). Exit 2 + stderr sperrt den Aufruf, Exit 0 ohne Ausgabe trifft keine
+Entscheidung, Exit 0 + `{"systemMessage": "…"}` ist ein Hinweis ohne Sperre: ein Fehler (`NS-HOOK: …`) oder ein Hinweis der
+Regeln, etwa „DoD nicht geprüft“ von `NS-PR`.
 Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 
 Ablauf: Eingabe lesen; Eingaben mit `agent_id` (Subagenten) enden sofort mit Exit 0; ein Start- oder Endbefehl der Lauf-Marke
@@ -649,13 +651,17 @@ def _text(was: str, ort, ersatz: str, nur_falls_cd_scheitert: bool) -> str:
     return f"{was} ({subagent._ort(ort)}). Stattdessen: {ersatz}."
 
 
-def _gh_kopf(args: list) -> tuple:
+def _gh_kopf(args: list, args_roh: list = None) -> tuple:
     """Die ersten beiden Wörter von `gh` (Gruppe, Unterbefehl), ohne `-R`/`--repo` samt Wert (`gh pr -R o/r merge`);
-    None steht für ein nicht bestimmbares Wort."""
+    None steht für ein nicht bestimmbares Wort. Mit `args_roh` zählt ein unbestimmtes Wort, das roh mit `-` beginnt
+    (`--repo="$R"`, `-R"$R"`), als Option mit angehängtem Wert und nicht als Unterbefehl."""
     worte, i = [], 0
     while i < len(args) and len(worte) < 2:
         arg = args[i]
+        roh = args_roh[i] if args_roh is not None and i < len(args_roh) else None
         i += 1
+        if arg is None and roh is not None and roh.startswith("-"):
+            continue
         if arg is None or not arg.startswith("-"):
             worte.append(arg)
         elif arg in ("-R", "--repo"):
@@ -862,7 +868,7 @@ def pruefe_fixer_bash(eingabe: dict, kontext: Kontext) -> list:
         if b.name == "git":
             ergebnisse += _fixer_git(b, eingabe, kontext.laeufer)
         elif b.name == "gh":
-            kopf = _gh_kopf(b.args)
+            kopf = _gh_kopf(b.args, b.args_roh)
             if kopf[:1] == ("pr",) and kopf[1:] in (("merge",), (None,)):
                 ergebnisse.append(Ergebnis("frage", "NS-MERGE",
                                            f"gh {' '.join('…' if a is None else a for a in kopf)} mergt den PR (command). "
@@ -883,7 +889,7 @@ def pruefe_ansage_bash(eingabe: dict, kontext: Kontext) -> list:
         raise hookbasis.EingabeFehler("command ist kein String")
     ergebnisse = []
     for b in shellzerlegung.zerlege(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ)):
-        if b.name == "gh" and _gh_kopf(b.args) == ("pr", "create"):
+        if b.name == "gh" and _gh_kopf(b.args, b.args_roh) == ("pr", "create"):
             ergebnisse.append(Ergebnis("frage", "NS-ANSAGE", f"gh pr create öffnet einen PR ohne Ansage (command). "
                                                               f"Stattdessen: {ERSATZ_ANSAGE}."))
         elif b.name == "git":
@@ -1116,16 +1122,16 @@ _PR_UNLESBAR = frozenset({"editor", "fill", "fill-first", "fill-verbose", "web"}
 _PR_WAHR = frozenset({"1", "t", "T", "true", "TRUE", "True"})
 
 
-def _ist_pr_kopf(args: list) -> bool:
+def _ist_pr_kopf(args: list, args_roh: list = None) -> bool:
     """`gh pr create`, `gh pr new` oder `gh pr <unbestimmt>` (das Wort kann `create` sein)."""
-    kopf = _gh_kopf(args)
+    kopf = _gh_kopf(args, args_roh)
     return kopf[:1] == ("pr",) and kopf[1:] in (("create",), ("new",), (None,))
 
 
 def _pr_create_befehle(befehl: str, eingabe: dict) -> tuple:
     """`(Zerlegung, Teilbefehle nach `_ist_pr_kopf`)` eines Aufrufs."""
     zerlegung = shellzerlegung.zerlege_mit_text(befehl, hookbasis.start_verzeichnis(eingabe), dict(os.environ))
-    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args)]
+    return zerlegung, [b for b in zerlegung.befehle if b.name == "gh" and _ist_pr_kopf(b.args, b.args_roh)]
 
 
 _MARKE_LESBAR = re.compile(shellzerlegung.MARKE_AUF + r"\d*" + shellzerlegung.MARKE_ZU)
@@ -1225,7 +1231,7 @@ def _pr_body(b, optionen: dict) -> tuple:
     """`(Text, None)` des Bodys oder `(None, Grund)`, wenn er unlesbar ist (Spec § 4.3). Dass `gh pr create` allein im Aufruf
     steht (sonst könnte ein früherer Teilbefehl die Datei erst schreiben), prüft `_weitere_teilbefehle` vorher."""
     quellen = optionen["quellen"]
-    if _gh_kopf(b.args)[1:] == (None,):
+    if _gh_kopf(b.args, b.args_roh)[1:] == (None,):
         return None, "Unterbefehl von gh pr nicht bestimmbar"
     if optionen["unlesbar"]:
         return None, ", ".join(optionen["unlesbar"])
@@ -1240,7 +1246,9 @@ def _pr_body(b, optionen: dict) -> tuple:
         return None, "--body-file - liest stdin"
     pfad = os.path.normpath(os.path.join(b.verz, wert))
     echt = os.path.realpath(pfad)                                               # ein Symlink auf die Datei ist dieselbe Datei
-    if any(ziel is None or os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
+    if any(ziel is None for _, ziel, _ in b.umleitungen):
+        return None, "Umleitungsziel nicht bestimmbar (`gh … > $VAR`)"
+    if any(os.path.realpath(os.path.join(b.verz, ziel)) == echt for _, ziel, _ in b.umleitungen):
         return None, f"{pfad} ist Ausgabe-Ziel desselben Aufrufs (`gh … > datei`)"
     try:
         if not os.path.exists(pfad):
@@ -1257,12 +1265,13 @@ def _pr_body(b, optionen: dict) -> tuple:
 
 
 def _weitere_teilbefehle(zerlegung, pr_befehle: list) -> list:
-    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` und dem `cat` eines Heredoc-Bodys (`--body
-    "$(cat <<'EOF' …)"`: es gehört zum Body und schreibt nichts)."""
-    heredocs = sum(1 for b in pr_befehle for roh in b.args_roh if zerlegung.cat_heredoc(roh) is not None)
+    """Die Teilbefehle des Aufrufs außer `gh pr create` (auch mehrere), `cd` samt `|| exit [n]` und dem `cat` eines
+    Heredoc-Bodys (`--body "$(cat <<'EOF' …)"`, auch `--body="$(…)"` und `-b"$(…)"`: es gehört zum Body und schreibt nichts)."""
+    heredocs = sum(1 for b in pr_befehle for _, roh, _ in _pr_optionswoerter(b.args, b.args_roh)[0]
+                   if zerlegung.cat_heredoc(roh) is not None)
     weitere = []
     for x in zerlegung.befehle:
-        if any(x is b for b in pr_befehle) or x.name == "cd":
+        if any(x is b for b in pr_befehle) or x.name == "cd" or x.cd_fehlerzweig:
             continue
         if x.name == "cat" and not x.args and not x.kette_mehrere and heredocs:
             heredocs -= 1
@@ -1299,7 +1308,12 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
             # Der Hook rechnet mit dem Stand vor dem Aufruf; ein Teilbefehl davor (`git commit`, `git checkout`, ein Schreiben der
             # Body-Datei) ändert ihn. Der erste macht die Ursache sichtbar (oft `$(…)` oder Backtick in einem Argument).
             erster = weitere[0].name
-            welcher = f"`{erster}`" if erster else "Substitution `$(…)`/Backtick in einem Argument"
+            if erster:
+                welcher = f"`{erster}`"
+            elif weitere[0].umleitungen:                # Befehl ohne Namen aus einer Umleitung hinter einer Gruppe
+                welcher = "Umleitung hinter einer Gruppe (`{ … } > datei`, `( … ) > datei`)"
+            else:
+                welcher = "Substitution `$(…)`/Backtick in einem Argument"
             ergebnisse.append(Ergebnis(
                 "block", "NS-PR", f"gh pr create steht nicht in einem eigenen Aufruf: weitere Teilbefehle, erster: {welcher} "
                                   f"(command). Stattdessen: {ERSATZ_EIGENER_AUFRUF}."))
@@ -1307,7 +1321,7 @@ def pruefe_pr(eingabe: dict, kontext: Kontext) -> list:
         basis = optionen["base"] if "base" in optionen else prpruefung.default_basis(kontext.laeufer, b.verz)
         head = (optionen["head"][-1] or "?") if optionen["head"] else None      # "?" ist kein Branch-Name: nicht bestimmbar
         ergebnis = prpruefung.pruefe(kontext.laeufer, b.verz, basis, text, feature_pfad, optionen["draft"],
-                                     head=head, fremdes_repo=optionen["repo"])
+                                     head=head, fremdes_repo=optionen["repo"], basis_angegeben="base" in optionen)
         ergebnisse += [Ergebnis("block", "NS-PR", a) for a in ergebnis.abweichungen]
         ergebnisse += [Ergebnis("hinweis", "NS-PR", h) for h in ergebnis.hinweise]
     return ergebnisse
