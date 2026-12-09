@@ -500,7 +500,8 @@ def agents_json_abnahme(worktree: str, hooks_ordner: str) -> str:
 def settings_des_nutzers():
     """`--settings`-Wert mit den PreToolUse-Hooks und den `permissions.deny` aus `~/.claude/settings.json` (nur gelesen), denn
     `--setting-sources ""` schaltet beide sonst ab: ohne die Deny-Regeln liefe in der Probe durch, was im echten Lauf
-    abgelehnt wird (etwa `pkill`). None, wenn die Datei fehlt oder keins von beiden hat."""
+    abgelehnt wird (etwa `pkill`). None, wenn die Datei fehlt, kaputt ist oder keins von beiden hat; `lauf` läuft dann ohne beides weiter
+    und vermerkt das nicht (siehe `erwartet.md`, „Grenzen“)."""
     try:
         with open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"), encoding="utf-8") as f:
             daten = json.load(f)
