@@ -353,7 +353,7 @@ GH_FREI = frozenset({("pr", "view"), ("pr", "diff"), ("pr", "checks"), ("pr", "l
                      ("run", "list"), ("run", "watch"), ("issue", "view"), ("issue", "list"), ("repo", "view"),
                      ("auth", "status"), ("release", "view"), ("release", "list")})
 GH_FRAGE = frozenset({("pr", "review"), ("pr", "comment")})
-AUSGABE_GIT = frozenset({"diff", "log", "show", "diff-tree", "range-diff"})      # nehmen `--output=<datei>`
+AUSGABE_GIT = frozenset({"diff", "log", "show", "diff-tree", "range-diff", "shortlog", "rev-list"})   # nehmen `--output=<datei>`
 BRANCH_LANG = frozenset({"--all", "--remotes", "--verbose", "--list", "--show-current", "--contains", "--no-contains",
                          "--merged", "--no-merged", "--points-at"})
 BRANCH_LISTE = frozenset({"--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"})
@@ -442,15 +442,16 @@ def _worktree_liest(rest: list, ort, eingabe: dict) -> bool:
 
 
 def _ausgabe_nach_datei(sub: str, rest: list) -> bool:
-    """Schreibt `git <sub> <rest>` per `--output` eine Datei? `stash show` nimmt wie `diff` die Diff-Optionen."""
+    """Schreibt `git <sub> <rest>` per `--output` eine Datei? `stash show` nimmt wie `diff`, `stash list` wie `log` deren
+    Optionen."""
     if sub == "stash":
-        return rest[:1] == ["show"] and _schreibt_ausgabe(rest[1:])
+        return rest[:1] in (["show"], ["list"]) and _schreibt_ausgabe(rest[1:])
     return sub in AUSGABE_GIT and _schreibt_ausgabe(rest)
 
 
 def _schreibt_ausgabe(rest: list) -> bool:
-    """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log` und `show` schrieben
-    eine Datei. `--output-indicator-*` ist eine andere Option."""
+    """`--output=<datei>` oder `--output <datei>` (auch als eindeutiger Anfang ab `--out`): `diff`, `log`, `show`, `shortlog`,
+    `rev-list` und Verwandte schrieben eine Datei. `--output-indicator-*` ist eine andere Option."""
     for arg in subagent._vor_doppelstrich(rest):
         name = arg.split("=", 1)[0]
         if arg.startswith("--") and len(name) >= 5 and "--output".startswith(name):

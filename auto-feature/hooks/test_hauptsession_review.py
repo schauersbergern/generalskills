@@ -159,7 +159,8 @@ class GitAenderndGesperrt(ReviewTestBasis):
                   ("commit", f"git -C {self.echt} commit -m x"), ("diff", "git diff --output=x.patch"),
                   ("log", "git log --output x.txt"), ("show", "git show HEAD --out=x"), ("diff", "git -c a=b diff HEAD --output=p"),
                   ("stash", "git stash show -p --output=x.patch"), ("stash", "git stash show --output x.patch"),
-                  ("diff-tree", "git diff-tree --output=x.patch HEAD"))
+                  ("diff-tree", "git diff-tree --output=x.patch HEAD"), ("shortlog", "git shortlog --output=s.txt"),
+                  ("rev-list", "git rev-list --output=r.txt HEAD"), ("stash", "git stash list -p --output=x"))
         for sub, befehl in faelle:
             with self.subTest(befehl=befehl):
                 self.assertNurlesen(self.bash(befehl), f"git {sub}", "echten Repo")
