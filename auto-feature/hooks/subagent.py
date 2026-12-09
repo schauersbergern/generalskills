@@ -347,8 +347,8 @@ def _modus_agent(eingabe: dict) -> int:
 
 ID_MUSTER = re.compile(r"[A-Za-z0-9_-]+")
 AUFRAEUM_TAGE = 7
-ERSATZ_ENDSTAND = ("committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen (Edit); "
-                   "danach erneut übergeben.")
+ERSATZ_ENDSTAND = ("committen, wenn dein Briefing Commits erlaubt, sonst von Hand zurücknehmen (Edit; "
+                   "gestagte Stände mit `git restore --staged <pfad>`); danach erneut übergeben.")
 ZUSATZ_STOP = "Gib danach deinen vollständigen Bericht erneut als letzte Antwort aus."
 
 
@@ -385,31 +385,45 @@ class AgentenZustand:
         self.vormerkung = os.path.join(self.ordner, agent + ".jsonl")
         self.handback = os.path.join(self.ordner, agent + ".handback")
 
-    def eintraege(self) -> dict:
-        """Pfad -> sha256 vor dem ersten Edit (None: fehlte). Bei mehreren Zeilen zur selben Datei gilt die erste;
-        eine nicht lesbare Zeile (abgebrochener Schreibvorgang) fällt weg."""
+    def _lies(self):
+        """(Pfad -> sha256 vor dem ersten Edit, Pfad -> Index-Stand zur selben Zeit). Bei mehreren Zeilen zur selben
+        Datei gilt die erste; eine nicht lesbare Zeile (abgebrochener Schreibvorgang) fällt weg. Ohne Schlüssel `index`
+        (Index nicht bestimmbar) fehlt der Pfad in der zweiten Tabelle."""
         try:
             with open(self.vormerkung, encoding="utf-8", errors="replace") as datei:
                 zeilen = datei.read().splitlines()
         except FileNotFoundError:
-            return {}
-        aus = {}
+            return {}, {}
+        hashes, indexe = {}, {}
         for zeile in zeilen:
             try:
                 eintrag = json.loads(zeile)
                 pfad, vorher = eintrag["pfad"], eintrag["vorher"]
             except (ValueError, KeyError, TypeError):
                 continue
-            if isinstance(pfad, str) and (vorher is None or isinstance(vorher, str)):
-                aus.setdefault(pfad, vorher)
-        return aus
+            if isinstance(pfad, str) and (vorher is None or isinstance(vorher, str)) and pfad not in hashes:
+                hashes[pfad] = vorher
+                if isinstance(eintrag.get("index"), str):
+                    indexe[pfad] = eintrag["index"]
+        return hashes, indexe
 
-    def merke(self, pfad: str, vorher) -> None:
+    def eintraege(self) -> dict:
+        """Pfad -> sha256 vor dem ersten Edit (None: fehlte)."""
+        return self._lies()[0]
+
+    def indexe(self) -> dict:
+        """Pfad -> Index-Stand vor dem ersten Edit (`_index_staende`; leer: nicht im Index)."""
+        return self._lies()[1]
+
+    def merke(self, pfad: str, vorher, index=None) -> None:
         """Hängt eine Zeile an (`O_APPEND`, ein `write`: sicher bei parallelen Aufrufen). Das führende Zeilenende trennt
         sie von einer Zeile, deren Schreibvorgang ohne Zeilenende abbrach (Platte voll); sonst ginge die neue mit der
         kaputten verloren. Leere Zeilen liest `eintraege` als unlesbar und lässt sie weg."""
         os.makedirs(self.ordner, exist_ok=True)
-        zeile = "\n" + json.dumps({"pfad": pfad, "vorher": vorher}) + "\n"
+        eintrag = {"pfad": pfad, "vorher": vorher}
+        if index is not None:
+            eintrag["index"] = index
+        zeile = "\n" + json.dumps(eintrag) + "\n"
         fd = os.open(self.vormerkung, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, zeile.encode("utf-8"))
@@ -485,7 +499,7 @@ def _modus_edit(eingabe: dict) -> int:
     if pfad in zustand.eintraege():
         return 0
     neu = not os.path.exists(zustand.vormerkung)
-    zustand.merke(pfad, _inhalt_hash(pfad))
+    zustand.merke(pfad, _inhalt_hash(pfad), _index_vormerken(pfad))
     if neu:
         _aufraeumen(zustand.wurzel)
     return 0
@@ -545,6 +559,34 @@ def _gleiche_datei(toplevel: str, eintrag: str, pfad: str) -> bool:
     return k_name == p_name
 
 
+def _index_staende(toplevel: str, dateien: list, laeufer: GitLaeufer) -> dict:
+    """Pfad -> Index-Stand (`<Modus> <Blob> <Stufe>`, bei Konflikten mehrere, mit `;` verbunden; leer: nicht im Index).
+    `dateien` und der Filter wie bei `_mit_eintrag`."""
+    lauf = laeufer.git(["ls-files", "-s", "-z", "--", *(f":(literal,icase){relativ}" for _pfad, relativ in dateien)],
+                       toplevel)
+    if lauf.returncode != 0:
+        zeile = (lauf.stderr.strip().splitlines() or ["kein Text"])[0][:120]
+        raise hookbasis.hook_fehler(f"git ls-files in {toplevel}: {zeile}")
+    eintraege = [e.split("\t", 1)[::-1] for e in lauf.stdout.split("\0") if "\t" in e]      # (Name, Meta)
+    return {pfad: ";".join(sorted(meta for name, meta in eintraege if _gleiche_datei(toplevel, name, pfad)))
+            for pfad, _relativ in dateien}
+
+
+def _index_vormerken(pfad: str):
+    """Index-Stand der Datei bei der Vormerkung; None, wenn er sich nicht bestimmen lässt (kein Repo, git scheitert):
+    Dann zählt der Index dieser Datei bei der Übergabe nicht, und die Vormerkung bleibt eine Nebensache."""
+    try:
+        laeufer = GitLaeufer()
+        eltern = hookbasis.existierender_vorfahre(os.path.dirname(pfad))
+        ort = _git_ort(eltern, laeufer)
+        if ort is None:
+            return None
+        toplevel, praefix = ort
+        return _index_staende(toplevel, [(pfad, praefix + os.path.relpath(pfad, eltern))], laeufer)[pfad]
+    except Exception:
+        return None
+
+
 def _mit_eintrag(toplevel: str, dateien: list, laeufer: GitLaeufer) -> list:
     """Die vorgemerkten Pfade, zu denen `git status` einen Eintrag hat (geändert, gelöscht, neu; nicht: sauber oder
     ignoriert). `dateien`: (Pfad, Pfadfilter relativ zum Toplevel). Der Filter ist `literal` (kein Glob, keine Magie
@@ -568,12 +610,13 @@ def _fehler_art(fehler: Exception) -> str:
 
 def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
     """(zaehlend, fehler): Vorgemerkte Dateien in echten Repos mit uncommitteter Änderung gegenüber dem Stand vor dem
-    ersten Edit, als (Pfad, Art) mit Art `neu`, `gelöscht` oder `geändert`, und die Arten der Fehler.
+    ersten Edit, als (Pfad, Art, gestagt) mit Art `neu`, `gelöscht`, `geändert` oder `gestagt` (Inhalt wie vor dem Edit,
+    aber ein Index-Eintrag, den es bei der Vormerkung nicht gab), und die Arten der Fehler.
 
     Gruppiert nach `realpath` und `--show-toplevel`: Ein gemeinsames `git status` über Dateien aus zwei Worktrees
     scheitert mit „outside repository“. Ein Fehler in einer Gruppe verwirft die übrigen Funde nicht (Spec § 13.4).
     """
-    eintraege = zustand.eintraege()
+    eintraege, indexe = zustand._lies()
     laeufer = GitLaeufer()
     fehler = []
     orte = {}                    # existierender Elternordner -> (Toplevel, Präfix) oder None
@@ -610,27 +653,47 @@ def _zaehlende_dateien(zustand: AgentenZustand, eingabe: dict):
         except Exception as f:
             merke_fehler(f)
             continue
+        relativ = dict(dateien)
+        try:                                              # Index-Stände jetzt (Vergleich mit der Vormerkung unten)
+            index_jetzt = _index_staende(toplevel, [(p, relativ[p]) for p in mit_eintrag], laeufer) if mit_eintrag else {}
+        except Exception as f:
+            merke_fehler(f)
+            index_jetzt = {}
         for pfad in mit_eintrag:
             try:                                          # eine unlesbare Datei verwirft keinen Fund einer anderen
                 jetzt = _inhalt_hash(pfad)
             except OSError as f:
                 merke_fehler(f)
                 continue
+            # Der Index zählt nur gegenüber dem bei der Vormerkung mitgemerkten Stand: ein fremd vorgestagter bleibt frei.
+            gestagt = pfad in indexe and pfad in index_jetzt and index_jetzt[pfad] != indexe[pfad]
             if jetzt != eintraege[pfad]:
-                zaehlend.append((pfad, "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"))
+                art = "gelöscht" if jetzt is None else "neu" if eintraege[pfad] is None else "geändert"
+            elif gestagt:
+                art = "gestagt"
+            else:
+                continue
+            zaehlend.append((pfad, art, gestagt))
     return zaehlend, fehler
 
 
 def _endstand_block(zaehlend: list, stop: bool) -> Blockiert:
     zeilen = ["uncommittete eigene Änderungen an"]
-    for pfad, art in zaehlend:
+    for pfad, art, gestagt in zaehlend:
+        q = shlex.quote(pfad)
+        # Ein gestagter Eintrag bleibt nach dem Zurücknehmen des Inhalts im Index (`AD`, `MM`) und käme mit dem
+        # nächsten `git commit` der Hauptsession mit; `git restore --staged` ändert nur den Index (frei, Spec § 9).
+        index = f"; gestagt: Index mit `git restore --staged {q}` zurücknehmen"
         if art == "neu":        # `/bin/rm` stellt den Stand vor dem ersten Edit her (die Datei fehlte); mit Commit gilt es nicht.
                                 # Der Programmpfad umgeht ein `rm`-Alias oder eine Funktion in der Shell des Betreibers.
-            zusatz = f" (neu angelegt; ohne Commit entfernen mit `/bin/rm {shlex.quote(pfad)}`)"
+            zusatz = f" (neu angelegt; ohne Commit entfernen mit `/bin/rm {q}`{index if gestagt else ''})"
         elif art == "gelöscht":  # ein Edit kann eine fehlende Datei nicht anlegen
-            zusatz = " (gelöscht; ohne Commit wiederherstellen per Write, alten Inhalt zum Lesen per `git show HEAD:<pfad>`)"
+            zusatz = (" (gelöscht; ohne Commit wiederherstellen per Write, alten Inhalt zum Lesen per `git show HEAD:<pfad>`"
+                      f"{index if gestagt else ''})")
+        elif art == "gestagt":
+            zusatz = f" (gestagt; ohne Commit Index mit `git restore --staged {q}` zurücknehmen)"
         else:
-            zusatz = f" ({art})"
+            zusatz = f" ({art}{index if gestagt else ''})"
         zeilen.append(f"  {pfad}{zusatz}")
     text = "\n".join(zeilen) + f"\nStattdessen: {ERSATZ_ENDSTAND}"
     return Blockiert("NS-ENDSTAND", text + (f" {ZUSATZ_STOP}" if stop else ""))

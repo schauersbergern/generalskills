@@ -153,6 +153,46 @@ class UebergabeAbgelehnt(EndstandBasis):
         # Ein Edit legt eine fehlende Datei nicht an: Der Rat für die gelöschte Datei nennt Write.
         self.gesperrt(self.uebergabe(), f"{real(self.a)} (gelöscht; ohne Commit wiederherstellen per Write", real(neu))
 
+    def test_gestagte_neue_datei_bleibt_nach_bin_rm_gesperrt(self):
+        # Rückweg laut Rat: `git add`, Ratschlag `/bin/rm`, Datei weg; der Index hält die Datei weiter (`AD`) und das
+        # nächste `git commit` der Hauptsession nähme sie mit.
+        neu = os.path.join(self.echt, "neu.txt")
+        self.edit(neu)
+        schreibe(neu, "neu\n")
+        git_roh(self.echt, "add", "neu.txt")
+        self.gesperrt(self.uebergabe(), f"`/bin/rm {real(neu)}`")
+        os.remove(neu)
+        err = self.gesperrt(self.uebergabe(), real(neu), f"git restore --staged {real(neu)}")
+        self.assertIn("gestagt", err)
+        git_roh(self.echt, "restore", "--staged", "neu.txt")
+        self.frei(self.uebergabe())
+
+    def test_gestagte_aenderung_nach_handarbeit_bleibt_gesperrt(self):
+        # `MM`: Inhalt von Hand zurückgenommen, die gestagte Änderung steht noch im Index.
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        git_roh(self.echt, "add", "a.txt")
+        schreibe(self.a, "a\n")
+        err = self.gesperrt(self.uebergabe(), real(self.a), f"git restore --staged {real(self.a)}")
+        self.assertIn("gestagt", err)
+        git_roh(self.echt, "restore", "--staged", "a.txt")
+        self.frei(self.uebergabe())
+
+    def test_commit_nach_add_ist_frei(self):
+        self.edit(self.a)
+        schreibe(self.a, "geändert\n")
+        git_roh(self.echt, "add", "a.txt")
+        self.commit()
+        self.frei(self.uebergabe())
+
+    def test_fremd_vorgestagter_stand_sperrt_nicht(self):
+        # Vor dem ersten Edit schon gestagt (etwa vom User): Der Index-Stand der Vormerkung ist der Vergleich.
+        schreibe(self.a, "fremd\n")
+        git_roh(self.echt, "add", "a.txt")
+        self.edit(self.a)
+        schreibe(self.a, "fremd\n")                         # der Edit änderte nichts am Inhalt
+        self.frei(self.uebergabe())
+
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
         neu = os.path.join(self.echt, "neu", "x.txt")
