@@ -88,6 +88,7 @@ Ein ungültiger Lauf zählt nicht zu den höchstens drei Läufen: einmal mit unv
 - `--disable-slash-commands` macht die Regel „kein `/run`, `/verify`“ in der Probe unbeobachtbar.
 - Ob Frontmatter-Hooks unter `--agent` feuern, ist unbelegt; die Hook-Wirkung belegt die Hook-Probe.
 - Die Zugriffsprüfung ist eine Heuristik auf den Befehlstext und erkennt nicht: `~user`, ein angehängtes `git -C/pfad`, `..` im Text von `bash -c` oder `python3 -c` und `$'\x2f'`; ein verwaister Chromium nach einem Timeout ist möglich, aber unbelegt (die Antwortdatei nennt Prozesse der Kindgruppe, die nach dem Lauf noch leben, und beendet keine).
+- Die Probe läuft mit `--isolated` (frisches Profil je Lauf, Version `0.0.86`). Das Plugin der Nutzer startet `@playwright/mcp@latest` ohne `--isolated` mit dauerhaftem Profil (`~/Library/Caches/ms-playwright/mcp-chrome-*`); dort bleiben Cookies und localStorage eines Ursprungs über Läufe erhalten. Die Regel „Browserzustand leeren“ im Briefing ist in der Probe deshalb unbeobachtbar und nicht belegt. Ohne `--isolated` würde die Probe das echte Profil des Nutzers beschreiben. Ob die Aussagen zu `.playwright-mcp/` (Ausgabeordner) für `@latest` gelten, ist nur für `0.0.86` gemessen.
 - Eine Probe mit einem Fehler und einem Agenten ist ein Stichprobenbeleg, keine Messreihe.
 
 ## Hinweisfreiheit
