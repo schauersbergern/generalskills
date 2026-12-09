@@ -280,6 +280,32 @@ def einfacher_skriptaufruf(befehl, skill_ordner, skripte):
     return None
 
 
+def zuweisung_in_expansion(befehl: str):
+    """Die erste Expansion außerhalb von `'…'`, die eine Variable setzen kann (`$((…))`, `$[…]`, `${…=…}` samt `${a[X=1]}`), sonst
+    `None`. `reine_zuweisungen` sieht nur `NAME=wert`; `$((PATH=0))` im Argument setzt `PATH` bzw. `HOME` ebenso, und die
+    Shell löst danach `python3` über `./0/python3` im Repo auf. Ein vorgeschriebener Befehl braucht nichts davon, also gilt die
+    Zeichenregel statt einer Auswertung. Ein Backslash außerhalb von `'…'` macht das nächste Zeichen wörtlich."""
+    in_einfach, i, n = False, 0, len(befehl)
+    while i < n:
+        zeichen = befehl[i]
+        if in_einfach:
+            in_einfach = zeichen != "'"
+        elif zeichen == "'":
+            in_einfach = True
+        elif zeichen == "\\":
+            i += 1
+        elif zeichen == "$":
+            if befehl.startswith("$((", i) or befehl.startswith("$[", i):
+                return befehl[i:i + 3]
+            if befehl.startswith("${", i):
+                ende = befehl.find("}", i)
+                innen = befehl[i:ende if ende >= 0 else n]
+                if "=" in innen:
+                    return _kurz(innen)
+        i += 1
+    return None
+
+
 def _statistik_skripte() -> set:
     """realpaths der erlaubten `agent-stats.py`: `~/.claude/skills/auto-feature/scripts/` und das neben dem Hook-Skript."""
     heim = os.path.join(os.path.expanduser("~"), ".claude", "skills", "auto-feature", "scripts", "agent-stats.py")
@@ -412,6 +438,10 @@ def pruefe_audit_bash(befehl, cwd, daten: dict, eingabe: dict):
         return treffer
     if befehle is None:
         return _skript("Befehl lässt sich nicht zerlegen")
+    expansion = zuweisung_in_expansion(befehl)
+    if expansion:
+        return _skript(f"Expansion {expansion}, die eine Variable setzen kann (Arithmetik, `${{…=…}}`; `PATH` und `HOME` ändern, was "
+                       "`python3` startet)")
     if zuweisungen:
         return _skript(f"Zuweisung als eigener Teilbefehl ({', '.join(sorted(zuweisungen))}; `HOME` und `PYTHONPATH` "
                        "ändern, was Python lädt)")

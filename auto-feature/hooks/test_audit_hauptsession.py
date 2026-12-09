@@ -438,6 +438,25 @@ class AuditBash(AuditBasis):
             with self.subTest(name):
                 self.skript("NS-SKRIPT", self.bash(befehl), "Zuweisung")
 
+    def test_zuweisung_in_expansion(self):
+        """`$((PATH=0))`, `${PATH::=/tmp}` & Co. setzen `PATH`/`HOME` mitten in einem Argument: Die Shell löst danach `python3` über
+        `./0/python3` im Repo auf (Kundencode auf dem Host). `reine_zuweisungen` kennt nur `NAME=wert`; kein vorgeschriebener Befehl
+        braucht Arithmetik oder `${…=…}`, also sperrt jede solche Expansion außerhalb von `'…'`."""
+        s, a, st = self.skill, self.ausgabe, self.stat
+        bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
+        for name, befehl in (("$((PATH=0))", f"{bericht} $((PATH=0))"), ("${PATH::=/tmp}", f"{bericht} ${{PATH::=/tmp}}"),
+                             ("${PATH:=/tmp}", f"{bericht} ${{PATH:=/tmp}}"), ("${PATH=/tmp}", f"{bericht} ${{PATH=/tmp}}"),
+                             ("$((PATH+=1))", f"{bericht} $((PATH+=1))"), ("$((X++))", f"{bericht} $((X++))"),
+                             ("$[PATH=0]", f"{bericht} $[PATH=0]"), ("${a[PATH=0]}", f"{bericht} ${{a[PATH=0]}}"),
+                             ("in Anführungszeichen", f'{bericht} "$((PATH=0))"'),
+                             ("vor dem Skript", f"$((HOME=5)); python3 {st} add {a}/s.md --rolle x --typ y --tokens 1"),
+                             ("späteres Argument von agent-stats", f"python3 {st} add {a}/s.md --rolle x --typ y --tokens $((HOME=5))"),
+                             ("kundenbericht", f"python3 -I {s}/scripts/kundenbericht.py erstellen {a}/a.json $((PATH=0))")):
+            with self.subTest(name):
+                self.skript("NS-SKRIPT", self.bash(befehl), "Expansion")
+        with self.subTest("in einfachen Anführungszeichen wörtlich"):
+            self.frei(self.bash(f"python3 -I {s}/scripts/bericht.py rendern '{a}/$((PATH=0)).json'"))
+
     def test_abkuerzung_von_dynamisch(self):
         """argparse nimmt `--dyn` als `--dynamisch`: die Sperre darf nicht nur den vollen Schalter erkennen."""
         for kurz in ("--dyn", "--d"):
