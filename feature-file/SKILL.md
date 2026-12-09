@@ -4,9 +4,36 @@ description: Use when a customer wish, call notes, feedback or a rough feature i
 argument-hint: <Quelle: Pfad, Mail-Text oder Stichworte>
 model: opus
 effort: xhigh
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" feature-file bash'
+          timeout: 10
+          onFailure: continue
+    - matcher: "Skill"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" feature-file skill'
+          timeout: 10
+          onFailure: continue
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" feature-file once'
+          timeout: 10
+          onFailure: continue
+          once: true
 ---
 
 # Feature-File erstellen
+
+**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke feature-file gesetzt.`). Sie schaltet den Wächter-Hook dieses Skills ein; ohne sie prüft er nichts.
+
+```
+/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" start feature-file ${CLAUDE_SESSION_ID} </dev/null
+```
 
 Eingang: `$ARGUMENTS`
 
@@ -35,7 +62,12 @@ Eingang: `$ARGUMENTS`
    - Lücken, die nur User oder Kunde schließen können: als eine gebündelte Rückfrage an den User.
    - Alle übrigen Lücken: selbst als `Default` mit Begründung entscheiden.
    - Ergebnis in die Kopfzeile `Builder-Check`. Ein zweiter Check nur, wenn der erste Faktenfehler im Ist-Stand fand.
-8. **Freigabe:** Dem User zeigen: TFs mit Reihenfolge, alle `Entschieden`, alle `Default` mit `offen:`, „Nicht in diesem File“, Ergebnis des Builder-Checks. `Freigabe: <Datum>, <Name>` erst nach ausdrücklichem OK eintragen. Commit oder PR nur auf Ansage.
+8. **Freigabe:** Dem User zeigen: TFs mit Reihenfolge, alle `Entschieden`, alle `Default` mit `offen:`, „Nicht in diesem File“, Ergebnis des Builder-Checks. `Freigabe: <Datum>, <Name>` erst nach ausdrücklichem OK eintragen. Commit oder PR nur auf Ansage: `NS-ANSAGE` fragt bei `git commit`, `git push` und `gh pr create` im Repo nach (Wegwerf-Repos frei).
+   - **Lauf-Marke beenden** bei Freigabe und bei Abbruch, vor der letzten Meldung:
+
+     ```
+     /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende feature-file ${CLAUDE_SESSION_ID}
+     ```
    - Letzte Zeile: „Start: `/auto-feature <pfad>`“.
 
 ## Builder-Check: Briefing
@@ -49,7 +81,7 @@ Eingang: `$ARGUMENTS`
   - Verstöße gegen die Regeln der Vorlage
 - Ausgabe: Liste mit Fundstelle, je Befund „Faktenfehler“, „Frage“, „Widerspruch“, „DoD“ oder „Vorlage“, dazu die Einschätzung, ob er im Betrieb sichtbar würde.
 - Ändert nichts, keine git-Befehle außer lesenden, keine Subagenten.
-- Agent-Statistik nach `~/.claude/CLAUDE.md`: Rolle `Builder-Check`, Ablage `~/.claude/agent-stats/<repo>/<YYYY-MM-DD>-<thema>-feature-file.md`, per `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add …`.
+- Agent-Statistik nach `~/.claude/CLAUDE.md` (Format: `auto-feature`, Abschnitt „Agent-Statistik“, `~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden): Rolle `Builder-Check`, Ablage `~/.claude/agent-stats/<repo>/<YYYY-MM-DD>-<thema>-feature-file.md`, per `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add …`.
 
 ## Fehler, die vorkommen
 

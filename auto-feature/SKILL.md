@@ -4,6 +4,39 @@ description: Use when the user hands over a feature file (Feature-File, Master-S
 argument-hint: <Pfad zum Feature-File>
 model: opus
 effort: xhigh
+hooks:
+  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature bash'
+          timeout: 10
+          onFailure: continue
+    - matcher: "Agent|Task"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature agent'
+          timeout: 10
+          onFailure: continue
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature edit'
+          timeout: 10
+          onFailure: continue
+    - matcher: "Skill"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature skill'
+          timeout: 10
+          onFailure: continue
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" auto-feature once'
+          timeout: 10
+          onFailure: continue
+          once: true
 ---
 
 # Autonomer Feature-Workflow
@@ -20,6 +53,14 @@ Feature-File: `$ARGUMENTS`
 **Projektspezifisches** liefert das Repo-`CLAUDE.md`: Befehle, Konventionen, Pfade, Teststrategie. Dieser Skill liefert den Ablauf. Weicht ein anderes Workflow-Dokument im Repo davon ab (nicht `CLAUDE.md`), gilt dieser Skill. Die Abweichung kommt in den Abschlussbericht.
 
 ## Start
+
+**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke auto-feature gesetzt.`). Sie schaltet die Wächter-Hooks dieses Skills ein; ohne sie prüfen sie nichts. Der Befehl gilt auch bei einer Fortsetzung (Schritt 0) und nach Kompaktierung; nach `/clear` und `/resume` sind die Hooks des Skills fort (die Marke bleibt liegen) und kommen erst mit dem neuen Skill-Aufruf zurück, dessen erster Schritt dieser Befehl ist.
+
+```
+/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" start auto-feature ${CLAUDE_SESSION_ID} <<'NS_ARGUMENTE'
+$ARGUMENTS
+NS_ARGUMENTE
+```
 
 0. **Fortsetzung?** Liegt zum Feature-File schon eine Stand-Datei (siehe „Kontext der Hauptsession“), setzt du den Lauf fort: Stand-Datei, Feature-File, `CLAUDE.md` und Spec/Plan des offenen TF lesen, dann beim dort genannten nächsten Schritt weitermachen. Die übrigen Start-Schritte entfallen. Vorher für jede dort geführte frühere Session-ID die noch nicht eingetragenen Agenten nachtragen: `agent-stats.py import <datei> <alte-ID> --tf TF<n>` je betroffenem TF (`import … self` liest nur die Subagenten der laufenden Session, die der alten fehlen sonst dauerhaft).
 1. Das Feature-File und `CLAUDE.md` vollständig lesen. Format und Regeln des Feature-Files: `~/.claude/skills/auto-feature/references/feature-file.md`. In Teilfeatures (TF) zerlegen. Reihenfolge und Abhängigkeiten aus dem File übernehmen. Ein TF ergibt einen PR.
@@ -145,7 +186,7 @@ Jeder Plan hat einen Abschnitt **„Review Focus“**. Er beginnt mit der folgen
 
 ## Umsetzung (E)
 
-Die Hauptsession schreibt **weder Produktiv- noch Testcode**, auch keine 4-Zeilen-Config. Jeder Plan-Task geht an `Agent(subagent_type: "sonnet-xhigh" | "sonnet-high", model: "sonnet")` nach der Effort-Regel, kleine Tasks hängst du an einen benachbarten Task an. Die Konventionen aus `CLAUDE.md` gelten strikt.
+Die Hauptsession schreibt **weder Produktiv- noch Testcode**, auch keine 4-Zeilen-Config (`NS-CODE` sperrt Code-Dateien nach Endung in Edit, Write und Bash). Jeder Plan-Task geht an `Agent(subagent_type: "sonnet-xhigh" | "sonnet-high", model: "sonnet")` nach der Effort-Regel, kleine Tasks hängst du an einen benachbarten Task an. Die Konventionen aus `CLAUDE.md` gelten strikt.
 
 **Tests im Implementierer-Briefing:** Das Briefing enthält die Zeile `Tests:` des Tasks mit Ebene und Mocks und die Frage aus „Was einen Test bekommt“. Der Implementierer schreibt genau diese Tests, testgetrieben, an der genannten Ebene, und mockt nur an Systemgrenzen und zur Fehlerinjektion; Mocks laut `Tests:` und die Teststrategie aus `CLAUDE.md` gehen vor („Wo der Test sitzt“). Diese Regel geht `superpowers:test-driven-development` vor. Hält er einen weiteren Test für nötig, schreibt er ihn nur mit benanntem Laufzeitfehler, an der Ebene aus „Wo der Test sitzt“, und nennt ihn im Bericht; das gilt auch bei `Tests: keine`. Ohne Zeile `Tests:` und ohne solchen Fund schreibt er keinen Test. Die Testschritte je Task stammen sonst aus der Plan-Vorlage (siehe Autonom-Modus), nicht aus dem `subagent-driven-development`-Template.
 
@@ -280,15 +321,21 @@ Der **Abschlussbericht** ist die Grundlage für die Prüfung durch den User. Er 
 - **Nötige Ops-Schritte:** Migrationen, Env, Resync
 - **Agent-Statistik:** Pfad und die Auswertung je Rolle, dazu der Abschnitt „Messphasen“ aus `summarize-all --repos ~/Projects` (die Wurzel, unter der alle Repos liegen, oder `AGENT_STATS_REPOS`; ein tieferer Ordner übersieht Repos und meldet das Abbruchkriterium zu spät); meldet er für eine laufende Messphase ein erreichtes Abbruchkriterium, steht das als offene Entscheidung für den User im Bericht (abgeschlossene Messphasen stehen dort mit „abgeschlossen am …“ und brauchen keine Entscheidung)
 
+**Zuletzt, vor dem Abschlussbericht** (nach Agent-Statistik und Stand-Datei): Lauf-Marke beenden.
+
+```
+/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" ende auto-feature ${CLAUDE_SESSION_ID}
+```
+
 Letzte Zeile: „Stopp. Bitte prüfen; danach `/pr-review-loop <PR>` je PR.“
 
 ## Agent-Statistik
 
-**Jeder Lauf führt eine Agent-Statistik**, als Grundlage für spätere Token-Optimierung. Dieses Format gilt auch für `pr-review-loop`, `fix-findings` und jede andere Session, die Subagenten startet. Ablage nach Repo-Konvention, sonst `docs/superpowers/runs/<YYYY-MM-DD>-<lauf>-agent-stats.md`. Außerhalb von `auto-feature` liegt sie unter `~/.claude/agent-stats/<repo>/`. Prüfläufe außerhalb der Skills (z. B. eine Test-Entrümpelung mit Reviewern) bekommen ebenso ihr Urteil per `bewerte`; die 54 Opus-Reviews der Test-Entrümpelung vom 28.11.2026 blieben ohne Urteil und sind deshalb nicht auswertbar.
+**Jeder Lauf führt eine Agent-Statistik**, als Grundlage für spätere Token-Optimierung. Dieses Format gilt auch für `pr-review-loop`, `fix-findings` und jede andere Session, die Subagenten startet. Wer es von außerhalb braucht: `~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden. Ein Skill-Aufruf von `auto-feature` setzt eine schwache Lauf-Marke, und `NS-CODE` sperrte dann das Schreiben von Code. Ablage nach Repo-Konvention, sonst `docs/superpowers/runs/<YYYY-MM-DD>-<lauf>-agent-stats.md`. Außerhalb von `auto-feature` liegt sie unter `~/.claude/agent-stats/<repo>/`. Prüfläufe außerhalb der Skills (z. B. eine Test-Entrümpelung mit Reviewern) bekommen ebenso ihr Urteil per `bewerte`; die 54 Opus-Reviews der Test-Entrümpelung vom 28.11.2026 blieben ohne Urteil und sind deshalb nicht auswertbar.
 
 - **Kopf:** Repo, Lauf, Session-ID der Hauptsession. Die Zeile „Skills:“ schreibt das Skript selbst (siehe „Skill-Stand“).
 - **Eintragen einmal je TF**, nicht nach jeder Task-Notification: nach dem PR des TF (endet ein TF ohne PR, an der TF-Grenze), spätestens vor `summarize`, ein einziger Bash-Aufruf mit `import … --tf TF<n>` und `bewerte` (unten). `--tf` ist Pflicht, sobald die Session mehr als eine Statistik-Datei führt oder fremde Agenten enthält (z. B. `feature-file` davor, mehrere PRs im Reviewer-Thread): ohne Filter trägt `import … self` alle Agenten der Session in jede Datei ein, und `summarize-all` zählt doppelt. Die Messwerte liest das Skript aus den Subagent-Transkripten der Session, sie überstehen also jede Kompaktierung. Grund: Im Lauf security-audit waren rund 200 der 761 Aufrufe der Hauptsession Statistik-Einträge, etwa ein Viertel ihrer Kosten. **Ausnahme:** `security-audit` und `feature-file` tragen weiter per `add` ein (ihre Abläufe und Evals sind darauf ausgelegt, die Beschreibung ihrer Agenten hat kein TF-Präfix).
-- **Agent-Beschreibung = `<TF> <Rolle>`:** Die `description` jedes Agent-Aufrufs beginnt mit dem TF und nennt dann die Rolle in der Schreibweise unten, z. B. `TF2 Spec-Review R1`, `TF2 Impl T3`. `import` übernimmt TF und Rolle daraus. Eine Fix-Runde per `SendMessage` bleibt in der Zeile ihres Implementierers: Die Spalte Fix-Runden zählt sie, tokens, Dauer und Werkzeuge schreibt der nächste `import` fort (die Urteilsspalten bleiben). Ein frischer Fix-Implementierer heißt `TF2 Fix T3`. **Bruch gegenüber älteren Dateien:** Dort stand jede Fortsetzung als eigene Zeile `Fix T<n> (Forts. #m)`; ab dem Stand mit `import` enthält die Zeile `Impl` die Fix-Runden, und `Fix T<n>` gibt es nur noch für frische Fix-Implementierer. `summarize` und `summarize-all --nach-version` zeigen an dieser Stelle einen künstlichen Sprung (Impl höher, Gruppe Fix kleiner). **Zweiter Bruch:** `Fix Härtung` (frischer Fixer nach der Härtung) zählt zur Gruppe `Fix`, die Kosten der Härtung wandern also ab diesem Stand teilweise von `Härtung` nach `Fix`.
+- **Agent-Beschreibung = `<TF> <Rolle>`:** Die `description` jedes Agent-Aufrufs beginnt mit dem TF und nennt dann die Rolle in der Schreibweise unten, z. B. `TF2 Spec-Review R1`, `TF2 Impl T3`; `NS-ROLLE` erzwingt das samt Rolle aus `ROLLEN` und passendem `model`. `import` übernimmt TF und Rolle daraus. Eine Fix-Runde per `SendMessage` bleibt in der Zeile ihres Implementierers: Die Spalte Fix-Runden zählt sie, tokens, Dauer und Werkzeuge schreibt der nächste `import` fort (die Urteilsspalten bleiben). Ein frischer Fix-Implementierer heißt `TF2 Fix T3`. **Bruch gegenüber älteren Dateien:** Dort stand jede Fortsetzung als eigene Zeile `Fix T<n> (Forts. #m)`; ab dem Stand mit `import` enthält die Zeile `Impl` die Fix-Runden, und `Fix T<n>` gibt es nur noch für frische Fix-Implementierer. `summarize` und `summarize-all --nach-version` zeigen an dieser Stelle einen künstlichen Sprung (Impl höher, Gruppe Fix kleiner). **Zweiter Bruch:** `Fix Härtung` (frischer Fixer nach der Härtung) zählt zur Gruppe `Fix`, die Kosten der Härtung wandern also ab diesem Stand teilweise von `Härtung` nach `Fix`.
 - **Werkzeug:** `~/.claude/skills/auto-feature/scripts/agent-stats.py` (nur Python-Standardbibliothek), in jedem Aufruf mit vollem Pfad, denn eine Shell-Variable überlebt den Bash-Aufruf nicht. Es hält das Format ein, damit sich die Dateien über Läufe hinweg auswerten lassen. Aufrufe auf dieselbe Datei nicht parallel absetzen (ein Bash-Aufruf je Datei): Ändert ein anderer Prozess die Datei zwischen Lesen und Schreiben, bricht das Skript mit „von einem anderen Prozess geändert“ ab und schreibt nichts; dann wiederholen. Ältere Skripte (vor dieser Prüfung) überschreiben still.
   - `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py import <datei> self [--tf TF<n>] [--kopf "Repo: …"]`: trägt die noch nicht eingetragenen Subagenten der Session ein, je Agent eine Zeile; mit `--tf TF2` (mehrfach möglich, `12` und `PR12` gelten gleich) nur die eines TF; das Präfix der Beschreibung darf `TF2 `, `TF2: ` oder `tf2 ` lauten, ohne erkanntes Präfix übersprungene Agenten meldet das Skript auf stderr. Bereits eingetragene erkennt es an Agent-ID und Transkriptgröße (Kommentarzeile `agent-stats:importiert` in der Datei): Wächst das Transkript, etwa durch eine Fix-Runde per `SendMessage`, aktualisiert der nächste Aufruf die Zeile. Noch laufende Agenten (Transkript in den letzten 30 min geändert) kommen beim nächsten Aufruf; ein Agent ohne `finished`, der seit 30 min still steht, kommt mit Status `abgebrochen` herein (endete er regulär mit `end_turn` oder mit einer reinen Text-Antwort ohne Werkzeugaufruf: `fertig`). Verschachtelte Subagenten (laufen unter einem Subagenten) überspringt es mit Hinweis. Legt die Datei bei Bedarf an und stempelt den Skill-Stand wie `add`.
   - `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py bewerte <datei> <<'EOF'` mit einer JSON-Zeile je bewerteter Zeile, z. B. `{"tf": "TF2", "rolle": "Spec-Review R1", "bwk": "1/4/6", "angenommen": "9", "betrieb": "2: Leck im Bericht; Absturz bei leerem Repo"}` oder mit `"nr": 12` statt TF und Rolle (die `nr` steht in der Ausgabe von `import`; gibt es TF und Rolle mehrfach, bewertet ein zweiter Aufruf mit `nr`). Felder: `bwk`, `angenommen`, `betrieb`, `status`, `gekoppelt` (JSON-Ganzzahl ≥ 0 oder „–“, z. B. `{"nr": 12, "gekoppelt": 0}`; negative Zahl, Dezimalzahl, jeden anderen String, Boolean und `null` lehnt es ab und schreibt nichts; welche Rolle welchen Wert bekommt, steht unter „Zählung `gekoppelt`“); die Spalte Fix-Runden führt `import` aus den Fortsetzungen im Transkript. `tf` gilt in jeder Schreibweise (`PR12` wie `12`). Passt eine Angabe nicht auf genau eine Zeile, oder widersprechen `nr` und `tf`/`rolle` einander, schreibt es nichts. Die Werte stehen ohnehin im Review-Verlauf von Spec und Plan.
@@ -299,7 +346,7 @@ Letzte Zeile: „Stopp. Bitte prüfen; danach `/pr-review-loop <PR>` je PR.“
   - `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py stamp <datei>`: schreibt den Skill-Stand in eine Datei, die nicht über `add` entstanden ist (z. B. nur Kopf und Threads-Tabelle). Mit `--stand "…" --hinweis "…"` für Nachträge, `--ersetzen` überschreibt vorhandene Stand-Zeilen.
   - `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py tests-im-diff --owner <owner>[:<konto>] … [--stichtag YYYY-MM-DD]`: misst das Testverhältnis der `auto-feature`-PRs aus der Zeile „Tests im Diff“ in ihren PR-Bodies (Suche per `gh search prs` je Owner; mit `:<konto>` läuft sie mit dem Token dieses `gh`-Kontos, nur für die Suche dieses Owners). Ausgabe auf stdout: eine Tabelle mit n, Median Verhältnis, gepooltem Verhältnis (Σ Test / Σ Code) und Code +0 (PRs ohne Code-Zeilen, sie gehen in n, Median und gepoolt nicht ein) je Repo und gesamt, mit `--stichtag` getrennt nach PRs vor und ab dem Datum (Erstellung, UTC). Nicht gezählt werden Dubletten, ohne Merge geschlossene PRs (offene und gemergte zählen), PRs ohne Herkunft `auto-feature` und ohne Wertzeile; die Zahlen dazu und die Trefferzahl je Owner und Konto stehen auf stderr. Es liest erst alle Owner und zählt dann: Jeder Fehler (`gh` fehlt oder hängt, Konto nicht angemeldet, geändertes Format, Limit) endet mit Exit 1 und einer Meldung mit Owner und Konto, ohne Tabelle. Das Limit der Suche liegt bei 1000 Treffern je Owner; bei 1000 bricht es ab, statt zu kürzen. Das Ergebnis ist eine Momentaufnahme: PR-Bodies sind nachträglich änderbar, offene PRs können später geschlossen werden und gelöschte Repos fallen heraus, ein späterer Lauf mit demselben Stichtag kann also andere Zahlen für die Zeit davor liefern; die Basiszeile für einen Vergleich mit dem Datum der Abfrage festhalten. Grenzen: Ein Konto ohne Zugriff (auch ohne SSO-Freigabe) filtert private Repos still weg, die Trefferzahl auf stderr zeigt es. `incomplete_results` der Search-API gibt `gh search prs --json` vermutlich nicht weiter, eine serverseitig abgebrochene Suche wäre dann still unvollständig (Verdacht, nicht belegt). Umgebung: `AGENT_STATS_GH` (`gh`-Programm), `AGENT_STATS_GH_TIMEOUT` (Sekunden je Aufruf, Standard 120; gültig 0 < t ≤ 86400, sonst Standard mit Hinweis auf stderr).
   - Tests nach Änderungen am Skript: `python3 ~/.claude/skills/auto-feature/scripts/test_agent_stats.py`.
-- **Rollen-Namen** einheitlich, denn die Auswertung gruppiert nach dem ersten Wort (bei `Review R1` nach dem Fokus): `Spec-Review R<r>`, `Plan-Review R<r>`, `Impl T<n>`, `Spec-Review-H`, `Plan-Review-H`, `Impl-M` und `Impl-V` nur in älteren Dateien (Messphasen bis 2026-12-09), `Task-Review T<n>` (`Task-Review-M` nur in älteren Dateien), `Re-Review T<n> R<k>` (`k` = Korrekturdurchlauf, bis zu 2 je Task), `Fix T<n>`, `Fix Härtung` (frischer Fixer nach der Härtung, Gruppe `Fix`), `Härtung`, `Design-Pass`, `Builder-Check`, `Druckprobe` (Druckprobe eines Skilltexts, ein Lauf je Briefing mit dem neuen Regeltext), `Druckprobe-alt` (dasselbe Briefing mit dem alten Regeltext) und `Druckprobe W` (Wiederholung); in `pr-review-loop` `Review R1 <Korrektheit|Verträge|Korrektheit+Verträge|Tests|sachlich>` und `Delta-Review R<r>`.
+- **Rollen-Namen** einheitlich, denn die Auswertung gruppiert nach dem ersten Wort (bei `Review R1` nach dem Fokus). Die gültigen Rollen stehen in `ROLLEN` in `agent-stats.py` (einzige Quelle, `NS-ROLLE` prüft das erste Wort); `Recherche` (z. B. `TF2 Recherche CLI`) ist die Rolle für Nachschlagearbeit, die keiner Skillrolle entspricht. Die Schreibweise: `Spec-Review R<r>`, `Plan-Review R<r>`, `Impl T<n>`, `Spec-Review-H`, `Plan-Review-H`, `Impl-M` und `Impl-V` nur in älteren Dateien (Messphasen bis 2026-12-09), `Task-Review T<n>` (`Task-Review-M` nur in älteren Dateien), `Re-Review T<n> R<k>` (`k` = Korrekturdurchlauf, bis zu 2 je Task), `Fix T<n>`, `Fix Härtung` (frischer Fixer nach der Härtung, Gruppe `Fix`), `Härtung`, `Design-Pass`, `Builder-Check`, `Druckprobe` (Druckprobe eines Skilltexts, ein Lauf je Briefing mit dem neuen Regeltext), `Druckprobe-alt` (dasselbe Briefing mit dem alten Regeltext) und `Druckprobe W` (Wiederholung); in `pr-review-loop` `Review R1 <Korrektheit|Verträge|Korrektheit+Verträge|Tests|sachlich>` und `Delta-Review R<r>`.
 - **Skill-Stand:** Die Skills sind per Symlink an den Checkout von generalskills gebunden, also gilt, was dort ausgecheckt ist. `add` stempelt diesen Stand beim Anlegen der Datei als `- Skills: generalskills@<sha> (<commit-zeit>, <branch>)`, mit `-dirty` bei uncommitteten Änderungen an versionierten Dateien (unversionierte zählen nicht). Wechselt der Stand während eines Laufs, schreibt `add` `- Skills ab #<n>: …` dazu. Lässt er sich nicht ermitteln (kein git-Checkout, git fehlt oder hängt), ist er ganz unbekannt: kein Teilstand, und nach bekanntem Stand steht `- Skills ab #<n>: unbekannt`. Zwei Stände aus derselben Minute sortiert `--nach-version` nach SHA, also zufällig; ein alter, nur datierter Stempel steht vor jedem Stempel mit Uhrzeit desselben Tages. Der Timeout je git-Aufruf (Standard 10 s) steht in `AGENT_STATS_GIT_TIMEOUT` (gültig 0 < t ≤ 86400, sonst gilt git als nicht verfügbar). Grenze: Eine Session folgt dem Skill-Text, den sie beim Aufruf geladen hat. Wird mitten im Lauf gemergt, zeigt die Ab-Zeile den Wechsel des Checkouts, nicht den des geladenen Texts.
 - **`<usage>` misst keinen Verbrauch:** `subagent_tokens` ist die Kontextgröße des letzten API-Aufrufs (Input, Cache-Write und Cache-Read) plus dessen Output, keine Summe über die Aufrufe. `Δ tokens` ist bei Fortsetzungen also Kontextwachstum und taugt nur für grobe Vergleiche zwischen Rollen. Kostenaussagen nur mit dem Input-Äquivalent je Modell aus `threads`.
 

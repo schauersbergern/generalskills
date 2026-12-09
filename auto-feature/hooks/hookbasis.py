@@ -7,7 +7,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
 
 
@@ -53,6 +55,24 @@ def lies_eingabe(text: str) -> dict:
     return eingabe
 
 
+def stdin_text() -> str:
+    """stdin als strikt dekodiertes UTF-8 (`sys.stdin.read()` läse unter der C-Locale ungültige Bytes als Ersatzzeichen)."""
+    roh = sys.stdin.buffer.read()
+    try:
+        return roh.decode("utf-8")
+    except UnicodeDecodeError as fehler:
+        raise EingabeFehler("ungültiges UTF-8") from fehler
+
+
+def fehler_art(fehler: Exception) -> str:
+    """Die Art eines eigenen Fehlers für die Meldung `NS-HOOK` (ohne den Satz zur Sperre)."""
+    if isinstance(fehler, Blockiert):
+        return fehler.art or fehler.text
+    if isinstance(fehler, EingabeFehler):
+        return str(fehler)
+    return f"{type(fehler).__name__}: {fehler}"[:200]
+
+
 def start_verzeichnis(eingabe: dict) -> str:
     """Wirksames Startverzeichnis des Befehls: `cwd` der Eingabe als absoluter `realpath`, sonst das des Hooks."""
     cwd = eingabe.get("cwd")
@@ -88,21 +108,56 @@ def _log_anhaengen(zeile: str) -> None:
         os.replace(rest, pfad)
 
 
+def fehler_loggen(text: str) -> None:
+    """Eigener Fehler ohne jede Ausgabe: nur eine Zeile in `hookfehler.log` (höchstens 1000), nie eine Ausnahme."""
+    meldung = "NS-HOOK: " + " ".join(text.split())
+    try:
+        _log_anhaengen(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {meldung}")
+    except Exception:
+        pass
+
+
 def fehler_melden(text: str) -> None:
     """Eigener Fehler eines nie sperrenden Modus (`edit`, `handback`, `stop`): sichtbar, aber ohne Block.
 
     stdout bekommt `{"systemMessage": "NS-HOOK: <text>"}` (Exit 0 des Aufrufers), `hookfehler.log` eine Zeile
     (höchstens 1000). Scheitert das Log (z. B. nicht beschreibbares `HOME`), bleibt die Meldung auf stdout.
     """
-    meldung = "NS-HOOK: " + " ".join(text.split())
     try:
-        print(json.dumps({"systemMessage": meldung}), flush=True)
+        print(json.dumps({"systemMessage": "NS-HOOK: " + " ".join(text.split())}), flush=True)
     except (OSError, ValueError):
         pass
-    try:
-        _log_anhaengen(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {meldung}")
-    except Exception:
-        pass
+    fehler_loggen(text)
+
+
+# ---- Sitzungsordner (Agenten-Vormerkungen und Lauf-Marken) -----------------------------------------------------
+
+ID_MUSTER = re.compile(r"[A-Za-z0-9_-]+")
+AUFRAEUM_TAGE = 7
+
+
+def juengste_mtime(ordner: str) -> float:
+    """Jüngste mtime der Dateien im Ordner; ohne Dateien die des Ordners."""
+    zeiten = [e.stat(follow_symlinks=False).st_mtime for e in os.scandir(ordner)]
+    return max(zeiten) if zeiten else os.stat(ordner).st_mtime
+
+
+def aufraeumen(wurzel: str) -> None:
+    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links (auch nicht die Wurzel).
+
+    Nebensache nach der Vormerkung (`subagent.py`) und dem Anlegen eines Markenordners (`marke.py`): Ein Ordner, den
+    ein anderer Hook gerade abräumt oder den dieser Hook nicht löschen kann, bleibt liegen. Er meldet sich nicht als
+    Fehler der Vormerkung und hält das Aufräumen der übrigen nicht auf."""
+    if os.path.islink(wurzel):                       # ein Link auf einen fremden Ordner: dort nichts löschen
+        return
+    grenze = time.time() - AUFRAEUM_TAGE * 86400
+    for eintrag in os.scandir(wurzel):
+        try:
+            if ID_MUSTER.fullmatch(eintrag.name) and eintrag.is_dir(follow_symlinks=False):
+                if juengste_mtime(eintrag.path) < grenze:
+                    shutil.rmtree(eintrag.path)
+        except OSError:
+            continue
 
 
 # ---- Temp-Wurzeln und Repo-Art (Spec § 4.2, § 9 W5/W7, § 10) ----------------------------------------------------
@@ -145,6 +200,13 @@ def unter(pfad: str, wurzeln: list) -> bool:
     """`realpath(pfad)` liegt in oder unter einer der Wurzeln (die Wurzeln stehen schon als `realpath` da)."""
     p = os.path.realpath(pfad)
     return any(p == w or p.startswith(w + os.sep) for w in wurzeln)
+
+
+def ist_temp(pfad: str, eingabe: dict) -> bool:
+    """`pfad` liegt unter einer Temp-Wurzel (`temp_wurzeln`) und nicht unter einer `NS_HOOK_ECHT`-Wurzel (TF2 Spec § 4.4).
+
+    Der Vorrang von `NS_HOOK_ECHT` ist die Testnaht: Fixtures liegen unter `mkdtemp`, gelten aber als echt."""
+    return unter(pfad, temp_wurzeln(eingabe)) and not unter(pfad, echt_wurzeln())
 
 
 GIT_SICHER = ["-c", "core.fsmonitor=false", "--no-optional-locks"]

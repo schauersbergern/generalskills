@@ -12,8 +12,9 @@ Quellen (Spec § 4.10 plus `pr-review-loop` Schritt 2 und 5, ohne `agenten-brief
 - `pr-review-loop/SKILL.md`: Reviewer-Briefing, Ablauf Schritt 2 und Schritt 5,
 - `architektur-rat/SKILL.md`: Ablauf,
 - `security-audit/references/agenten-briefings.md` und `feature-file/SKILL.md` ganz (Prüfer-Briefings und Builder-Check
-  laufen als `opus-xhigh` unter denselben Hooks; beide enthalten heute kein Stück mit `git`, `cd`, `rm`, die Quellen
-  melden sich erst, wenn ein neuer Befehl dort steht),
+  laufen als `opus-xhigh` unter denselben Hooks; `agenten-briefings.md` enthält heute kein Stück mit `git`, `cd`, `rm`,
+  `feature-file/SKILL.md` nur die Hauptsession-Sätze `NS-ANSAGE` (TF2), die der Test als „nicht“ einstuft; neue Stücke
+  melden sich, sobald ein Befehl dort steht),
 - der Rumpf aller `agents/*.md`.
 """
 from __future__ import annotations
@@ -78,6 +79,10 @@ EINSTUFUNG: dict = {
         NICHT, "Prüfung der Hauptsession im Haupt-Checkout, bevor sie den Reviewer startet"),
     "`git diff --name-only <merge-sha>^1 <merge-sha>`": (
         NICHT, "Prüfung der Hauptsession im Delta ohne Subagent (\"Dafür prüfst du\")"),
+
+    # --- Sätze mit Regel-ID aus TF2 (NS-ANSAGE in feature-file): Befehle der Hauptsession, kein Subagent führt sie aus ---
+    "`git commit`": (NICHT, "Hauptsession, prüft `test_hauptsession_befehle.py`: Nennung in `NS-ANSAGE`"),
+    "`git push`": (NICHT, "Hauptsession, prüft `test_hauptsession_befehle.py`: Nennung in `NS-ANSAGE`"),
 }
 
 WORT = re.compile(r"(?<!\w)(git|cd|rm)(?!\w)")

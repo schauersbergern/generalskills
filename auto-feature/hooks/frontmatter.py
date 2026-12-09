@@ -1,13 +1,13 @@
 """Strenger Leser für den Block `hooks:` im Frontmatter (Spec § 4.1, § 9 W1/W3, § 4.9).
 
 Er akzeptiert nur die Struktur aus § 4.1: `hooks:` → Ereignis → Liste von Einträgen mit `matcher` (optional) und
-`hooks` → Liste von Hooks mit `type`, `command`, `timeout`, `onFailure`. Jede andere Form ist ein `ValueError`,
+`hooks` → Liste von Hooks mit `type`, `command`, `timeout`, `onFailure` und (TF2) `once: true`. Jede andere Form ist ein `ValueError`,
 denn ein still falsch gelesener Block ließe den Pfadtest und die Live-Probe ein Phantom prüfen. Ohne `hooks:`
 im Frontmatter (oder ohne Frontmatter) ist das Ergebnis `{}`.
 
 Gelesen wird eine kleine YAML-Teilmenge: Block-Mappings und Block-Listen von Mappings, Einrückung nur mit
 Leerzeichen, Werte als Zahl, in Anführungszeichen oder einfaches Wort. Kommentare, Tabulatoren, Flow-Syntax,
-doppelte Schlüssel und Boolesche Werte lehnt er ab. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
+doppelte Schlüssel und Boolesche Werte lehnt er ab, mit einer Ausnahme: Das Feld `once` des Hooks kennt nur `true`. Nur Standardbibliothek, läuft unter `/usr/bin/python3` 3.9.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ EINFACH = re.compile(r"'((?:[^']|'')*)'\Z")
 WORT = re.compile(r"[A-Za-z0-9_|./$-][^\s:#]*\Z")
 GESPERRTE_WOERTER = {"true", "false", "yes", "no", "on", "off", "null", "y", "n"}
 
-HOOK_FELDER = {"type", "command", "timeout", "onFailure"}
+HOOK_FELDER = {"type", "command", "timeout", "onFailure", "once"}
 EINTRAG_FELDER = {"matcher", "hooks"}
 AUSFALL = {"block", "continue"}
 
@@ -84,6 +84,8 @@ class _Leser:
                 raise _fehler(nr, f"Schlüssel {name!r} doppelt")
             if wert is None or not wert.strip():
                 ergebnis[name] = self.block(einzug + 1)
+            elif name == "once" and wert.strip() == "true":
+                ergebnis[name] = True                    # einziges Boolesches Feld (Spec § 4.1), nur `true`
             else:
                 ergebnis[name] = _skalar(wert, nr)
 
@@ -123,6 +125,8 @@ def _pruefe(hooks: dict) -> None:
                     raise ValueError(f"hooks.{ereignis}: timeout ist keine ganze Zahl")
                 if "onFailure" in hook and hook["onFailure"] not in AUSFALL:
                     raise ValueError(f"hooks.{ereignis}: onFailure nur block oder continue")
+                if "once" in hook and hook["once"] is not True:
+                    raise ValueError(f"hooks.{ereignis}: once nur true")
 
 
 def lies_hooks(text: str) -> dict:

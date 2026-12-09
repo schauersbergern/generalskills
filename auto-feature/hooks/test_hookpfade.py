@@ -5,7 +5,9 @@ Aufruf: /usr/bin/python3 -m unittest discover -s auto-feature/hooks -p 'test_*.p
 
 Ein falscher Pfad, Modus, Matcher oder `onFailure` im Frontmatter sperrt jede Session eines Agent-Typs (Exit 2 des
 Hooks bei `bash`/`agent`) oder lässt den Rückfall still ausfallen (`edit`, `handback`, `stop`). Kein anderer Test
-sieht das: Die Hook-Tests rufen `subagent.py` direkt auf, nie über den Befehl aus dem Frontmatter.
+sieht das: Die Hook-Tests rufen `subagent.py` bzw. `hauptsession.py` direkt auf, nie über den Befehl aus dem
+Frontmatter. Für die vier Workflow-Skills (TF2, Spec § 4.1, § 4.11) kommt dazu: Ein fehlender Modus, ein fremder
+Skillname im Befehl oder ein falsch gesetztes `once: true` ließe einen Wächter still ausfallen.
 """
 from __future__ import annotations
 
@@ -32,6 +34,37 @@ PRE_TOOL_USE = {
     "Edit|Write|MultiEdit|NotebookEdit": ("edit", "continue"),
     "SubagentHandback": ("handback", "continue"),
 }
+
+# Skill-Hooks (Spec § 4.1): Skill -> Matcher -> Modus; `None` = der Skill trägt für diesen Matcher keinen Eintrag.
+# `onFailure: continue` überall (die Entscheidung trifft der Hook selbst, § 4.3), `once: true` nur am `"*"`-Eintrag.
+SKILL_MATCHER = (
+    ("Bash", "bash"),
+    ("Agent|Task", "agent"),
+    ("Edit|Write|MultiEdit|NotebookEdit", "edit"),
+    ("Skill", "skill"),
+    ("*", "once"),
+)
+SKILL_MODI = {
+    "auto-feature": {"bash", "agent", "edit", "skill", "once"},
+    "pr-review-loop": {"bash", "agent", "edit", "skill", "once"},
+    "fix-findings": {"bash", "agent", "skill", "once"},
+    "feature-file": {"bash", "skill", "once"},
+}
+
+
+def skill_hooks_soll(skill):
+    """Der ganze erwartete `hooks:`-Block eines Workflow-Skills, Eintrag für Eintrag ausgeschrieben."""
+    eintraege = []
+    for matcher, modus in SKILL_MATCHER:
+        if modus not in SKILL_MODI[skill]:
+            continue
+        hook = {"type": "command", "timeout": 10, "onFailure": "continue",
+                "command": f'/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/hauptsession.py" {skill} {modus}'}
+        if modus == "once":
+            hook["once"] = True
+        eintraege.append({"matcher": matcher, "hooks": [hook]})
+    return {"PreToolUse": eintraege}
+
 
 LADE_SKRIPT = (
     "import importlib.util, sys\n"
@@ -101,6 +134,22 @@ class HookBefehleZeigenAufLadbareSkripte(unittest.TestCase):
             "type": "command", "timeout": 10,
             "command": '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" stop'}]}])
 
+
+class SkillHooksVollstaendigUndRichtigVerdrahtet(unittest.TestCase):
+    """TF2 Spec § 4.1/§ 4.11. Fängt: ein Skill ohne Eintrag für einen Modus (der Wächter fiele still aus), ein
+    Befehl mit fremdem Skillnamen (`hauptsession.py pr-review-loop …` in `fix-findings` prüfte die falsche Marke),
+    `onFailure: block` (die CLI sperrte bei einem Hookfehler jedes Werkzeug, § 4.3) und `once: true` am falschen
+    Eintrag (am `bash`-Eintrag schaltete es den Wächter nach dem ersten Aufruf ab). Die Fehlerform eines Eintrags
+    selbst (Tippfehler im Frontmatter) lässt die CLI den Skill ganz ohne Hooks laden: `lies` wirft dann."""
+
+    def test_ganzer_hooks_block_je_skill_wie_spec(self):
+        for skill in SKILL_MODI:
+            with self.subTest(skill=skill):
+                ist = lies(os.path.join(REPO, skill, "SKILL.md"))
+                soll = skill_hooks_soll(skill)
+                self.assertEqual(ist, soll)
+
+
 class FrontmatterLeser(unittest.TestCase):
     """Der Leser ist die Grundlage des Pfadtests und der Live-Probe: Läse er eine kaputte Form still als leer oder
     falsch, prüfte der Pfadtest ein Phantom (ein Frontmatter ohne Hooks bestünde „mindestens ein Befehl“ nicht,
@@ -116,6 +165,24 @@ class FrontmatterLeser(unittest.TestCase):
     def test_ohne_hooks_leer(self):
         self.assertEqual(frontmatter.lies_hooks("---\nname: x\n---\nhooks:\n  A:\n"), {})
         self.assertEqual(frontmatter.lies_hooks("kein Frontmatter\n"), {})
+
+    def test_once_nur_true_und_matcher_stern_nur_gequotet(self):
+        # Fängt: `once: false`/`yes`/`1` still als Wert gelesen (der Pfadtest verglich dann ein Phantom), ein
+        # ungequoteter `*` (in YAML ein Alias, die CLI lädt den Skill ohne Hooks) und ein `once` ohne Wert.
+        gut = self.GUT.replace("          onFailure: block\n  Stop",
+                               "          onFailure: block\n          once: true\n  Stop").replace(
+            'matcher: "Bash"', 'matcher: "*"')
+        hook = frontmatter.lies_hooks(gut)["PreToolUse"][0]
+        self.assertEqual(hook["matcher"], "*")
+        self.assertIs(hook["hooks"][0]["once"], True)
+        for name, wert in {"false": "false", "yes": "yes", "Zahl": "1", "Text": "'true'", "leer": ""}.items():
+            with self.subTest(once=name):
+                text = self.GUT.replace("          onFailure: block\n  Stop",
+                                        f"          onFailure: block\n          once: {wert}\n  Stop")
+                with self.assertRaises(ValueError):
+                    frontmatter.lies_hooks(text)
+        with self.assertRaises(ValueError):
+            frontmatter.lies_hooks(self.GUT.replace('matcher: "Bash"', "matcher: *"))
 
     def test_jede_andere_form_ist_ein_fehler(self):
         def mit(ersatz_von, ersatz_nach):

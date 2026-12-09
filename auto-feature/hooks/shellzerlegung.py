@@ -10,6 +10,9 @@ Subshell-Kontext. Weggelassen sind die SQL-, DB-, `rm`-Ziel- und git-Teile. Geä
   (eigener Kettenanfang, zählt nicht zur äußeren Kette), mit dem Verzeichnis des Befehls, in dem sie steht.
 - `<(…)`/`>(…)` ist eine Subshell, kein Umleitungsziel.
 - Je Befehl: `kette_erster`, `kette_mehrere` und `alt_verz` (Spec § 10, R2-W2).
+- Je Befehl `umleitungen`: die Ausgabe-Umleitungen `(operator, ziel, roh)` (TF2 Spec § 4.4). Eine Umleitung ohne Kommando
+  (`> x.py`) oder nach einer Gruppe oder Schleife (`{ …; } > f`, `( … ) > f`, `done > f`, `fi > f`, `esac > f`) ergibt
+  einen `Befehl` mit leerem Namen. Er zählt weder für `kette_erster` noch für `kette_mehrere` (TF1 unverändert).
 - `gesetzte_variablen` liefert die Namen, die irgendwo im Aufruf gesetzt werden (Spec § 4.5); `NAME=$(mktemp …)` ohne
   Pfadvorlage setzt `NAME` auf einen Platzhalter unter `$TMPDIR` oder `/tmp` (Spec § 9 W6, § 10).
 
@@ -78,6 +81,9 @@ class Befehl:
     kette_mehrere: bool             # das Skript hat mindestens zwei einfache Befehle
     env_zuw: dict                   # `NAME=wert` vor dem Kommando
     exportiert: dict = field(default_factory=dict)   # vorher exportierte Variablen; None = Wert unbestimmbar
+    # Ausgabe-Umleitungen `(operator, ziel, roh)`: `ziel` expandiert (None = nicht bestimmbar), `roh` nach der Quote-
+    # Entfernung; `>`, `>>`, `>|`, `&>`, `&>>`, `n>`, `>&ziel` (Ziel kein Deskriptor), keine Eingabe-Umleitungen.
+    umleitungen: list = field(default_factory=list)
 
 
 # ---- Kontext und Pfade ----------------------------------------------------------------------------
@@ -108,7 +114,21 @@ VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|([A-Za-z_][A
 
 
 def expandiere(wort, ctx):
-    """Expandiert ~ und $VAR. None, wenn etwas nicht statisch bestimmbar ist."""
+    """Expandiert ~ und $VAR. None, wenn etwas nicht statisch bestimmbar ist. Eine geschützte Tilde (`SCHUTZ_TILDE`: in Quotes
+    oder nach Backslash geschrieben) wird nicht expandiert: am Wortanfang ist das Wort der relative Pfad `./~…`, sonst `~`."""
+    wert = _expandiere(wort, ctx)
+    if wert is not None and SCHUTZ_TILDE in wert:
+        wert = ("./~" + wert[1:] if wert.startswith(SCHUTZ_TILDE) else wert).replace(SCHUTZ_TILDE, "~")
+    return wert
+
+
+def ohne_schutz(wort):
+    """Der Text eines Worts mit der Tilde statt `SCHUTZ_TILDE`: für `args_roh`, Umleitungsziele und Skripte (`bash -c`, `eval`),
+    die ein Kindprozess selbst expandiert."""
+    return wort.replace(SCHUTZ_TILDE, "~")
+
+
+def _expandiere(wort, ctx):
     if MARKE_AUF in wort or "`" in wort or "$(" in wort:
         return None
     if wort == "~" or wort.startswith("~/"):
@@ -233,6 +253,66 @@ def in_arithmetik(text, i):
     return zeile.count("((") > zeile.count("))")
 
 
+# Operatorzeichen, die in Quotes, nach Backslash und in `[[ ]]`/`(( ))` keine Operatoren sind, ersetzt `zerlege_roh` durch
+# Zeichen des Privatbereichs; `tokens` setzt sie zurück. Sonst hielte `tokens` (shlex entfernt die Quotes vor der Operatorerkennung)
+# `grep '>' f` für eine Umleitung nach `f`. Ebenso die Tilde am Wortanfang: Bash expandiert sie in Quotes nicht.
+SCHUTZ_ZEICHEN = ";&|()<>"
+SCHUTZ = {c: chr(0xE010 + k) for k, c in enumerate(SCHUTZ_ZEICHEN)}
+SCHUTZ_TILDE = chr(0xE018)
+ENTSCHUETZT = {ord(v): k for k, v in SCHUTZ.items()}      # `SCHUTZ_TILDE` bleibt im Wort, bis `expandiere` oder `ohne_schutz` es liest
+WORTANFANG = " \t\r\n;&|(){="
+
+
+def schuetze(c, aus):
+    """Das Zeichen `c` in Quotes oder nach Backslash: Operatorzeichen und Tilde am Wortanfang (der Text davor in `aus`
+    endet in Wortgrenze, Zuweisungs-`=` und/oder der öffnenden Quote) als Schutzzeichen, sonst unverändert."""
+    if c in SCHUTZ:
+        return SCHUTZ[c]
+    if c == "~":
+        j = len(aus) - 1
+        while j >= 0 and aus[j] in ("'", '"', "\\"):
+            j -= 1
+        if j < 0 or aus[j] in WORTANFANG:
+            return SCHUTZ_TILDE
+    return c
+
+
+def schuetze_text(text):
+    aus = []
+    for c in text:
+        aus.append(schuetze(c, aus))
+    return "".join(aus)
+
+
+BEFEHLSWORTE_DAVOR = frozenset({"!", "then", "do", "else", "elif", "if", "while", "until", "time"})
+
+
+def befehlsposition(text, i):
+    """True, wenn bei `i` ein Befehl beginnen kann: Textanfang, nach Trenner, `{` oder `(` oder nach `!`, `then`, `do`, `else`,
+    `elif`, `if`, `while`, `until`, `time`. Sonst ist `[[ ` bzw. `((` ein gewöhnliches Argument (`echo [[ a > f ]]`)."""
+    vorn = text[:i].rstrip(" \t")
+    if not vorn or vorn[-1] in ";&|({\r\n":
+        return True
+    wort = re.search(r"(\S+)$", vorn)
+    return wort is not None and wort.group(1) in BEFEHLSWORTE_DAVOR
+
+
+def klammer_ende(text, i):
+    """Index von `]]`, das ein `[[` ab `i` schließt (vor ihm Leerraum), sonst None."""
+    m = re.compile(r"\s\]\]").search(text, i + 2)
+    return None if m is None else m.start() + 1
+
+
+def arithmetik_region(text, i):
+    """True, wenn `((` bei `i` eine Arithmetik-Auswertung beginnt: sie endet mit `))` und enthält kein `;` und kein
+    einzelnes `|` (sonst sind es verschachtelte Subshells `((cd x; ls) | wc)`)."""
+    ende = arithmetik_ende(text, i + 2)
+    if ende is None:
+        return False
+    inhalt = text[i + 2:ende]
+    return ";" not in inhalt and "|" not in inhalt.replace("||", "")
+
+
 def zerlege_roh(text, store, anfang="T"):
     """Ein Durchlauf mit Quote-Zustand, wie die Shell ihn sieht.
 
@@ -247,6 +327,7 @@ def zerlege_roh(text, store, anfang="T"):
     stapel = [anfang]        # T oben, S '…', D "…", C $(…), P ( in C, B `…`, H Heredoc-Körper
     starts = []              # Startindex in aus je C/B
     offen = []               # wartende Heredocs: (Ende, Index im store, mit <<-, gequotet)
+    region = None            # `["[[", 0]` bzw. `["((", Klammertiefe]` zwischen `[[ ` und ` ]]` bzw. `((` und `))`
     i, n = 0, len(text)
 
     def schliessen():
@@ -265,7 +346,7 @@ def zerlege_roh(text, store, anfang="T"):
         c = text[i]
         art = stapel[-1]
         if art == "S":
-            aus.append(c)
+            aus.append(c if c == "'" else schuetze(c, aus))
             i += 1
             if c == "'":
                 stapel.pop()
@@ -273,6 +354,8 @@ def zerlege_roh(text, store, anfang="T"):
         if c == "\\" and i + 1 < n:
             if art in ("D", "H") and text[i + 1] in "$`":
                 aus.append(text[i + 1])     # in "…" entfernt bash den Backslash vor $ und ` (wie vor
+            elif art != "H" and (text[i + 1] in SCHUTZ or text[i + 1] == "~"):
+                aus.append(c + schuetze(text[i + 1], aus))      # `\>`, `\~`: wörtlich, kein Operator, keine Tilde-Expansion
             else:                           # " und \, das shlex schon kann): das Kind-Skript von
                 aus.append(text[i:i + 2])   # bash -c "…" enthält dann das $ bzw. ` wirklich
             i += 2
@@ -308,13 +391,32 @@ def zerlege_roh(text, store, anfang="T"):
         if art in ("D", "H"):
             if art == "D" and c == '"':
                 stapel.pop()
-            aus.append(c)
+            aus.append(schuetze(c, aus) if art == "D" and c != '"' else c)
             i += 1
             continue
         # T, C, P, B
+        if region is not None:                   # in `[[ … ]]` oder `(( … ))` (nur im Zustand T, Review R1-4)
+            if region[0] == "[[" and text.startswith("]]", i) and text[i - 1] in " \t\n":
+                region = None
+            elif region[0] == "((" and c in "()" and art == "T":
+                region[1] += 1 if c == "(" else -1
+                if region[1] == 0:
+                    region = None
+            elif c in "<>" and art == "T":
+                aus.append(SCHUTZ[c])
+                i += 1
+                continue
+        elif art == "T" and text.startswith(("[[", "(("), i) and befehlsposition(text, i):
+            if text.startswith("[[", i) and text[i + 2:i + 3] in (" ", "\t") and klammer_ende(text, i) is not None:
+                region = ["[[", 0]
+            elif text.startswith("((", i) and arithmetik_region(text, i):
+                region = ["((", 1]               # das erste `(` ist hier gelesen, das zweite zählt in der nächsten Runde
+                aus.append("(")
+                i += 1
+                continue
         if text.startswith("$'", i):              # ANSI-C-Quoting: als einfach gequoteten Text weiter
             inhalt, i = ansi_c(text, i)
-            aus.append("'" + inhalt.replace("'", "'\\''") + "'")
+            aus.append("'" + schuetze_text(inhalt).replace("'", "'\\''") + "'")
             continue
         if c == "#" and (i == 0 or text[i - 1] in " \t\r\n;&|()"):
             j = text.find("\n", i)                # Kommentar bis Zeilenende weglassen
@@ -372,11 +474,13 @@ def zerlege_roh(text, store, anfang="T"):
     return "".join(aus)
 
 
-OPERATOREN = ["<<<", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
+OPERATOREN = ["<<<", "&>>", "&&", "||", ";;", "|&", ">>", "<<", ">&", "<&", "&>", ">|", ";", "&", "|", "(",
               ")", "<", ">", "\n"]
 TRENNER = {"&&", "||", ";;", "|&", ";", "&", "|", "\n"}
 FORTSETZUNG = {"&&", "||", "|", "|&"}      # nach diesen Operatoren setzt ein Zeilenumbruch den Befehl fort
-UMLEITUNG = {"<<<", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
+UMLEITUNG = {"<<<", "&>>", ">>", "<<", ">&", "<&", "&>", ">|", "<", ">"}
+AUSGABE = {"&>>", ">>", ">&", "&>", ">|", ">"}      # Umleitungen, die in eine Datei schreiben
+DESKRIPTOR = re.compile(r"^(?:\d+-?|-)$")           # `>&2`, `>&1-`, `>&-`: Dateideskriptor, kein Ziel
 
 
 def operatoren_teilen(tok):
@@ -393,6 +497,20 @@ def operatoren_teilen(tok):
     return aus
 
 
+class Zitat(str):
+    """Ein Wort aus nur Operatorzeichen, das gequotet oder mit Backslash geschrieben war (`'>'`, `\\;`): ein Argument, kein
+    Operator. Es ist keinem String gleich, so trifft es kein `t in TRENNER`, `t == ")"` usw."""
+    __slots__ = ()
+
+    def __eq__(self, andere):
+        return self is andere
+
+    def __ne__(self, andere):
+        return self is not andere
+
+    __hash__ = object.__hash__
+
+
 def tokens(text):
     text = text.replace("\\\n", " ")
     lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
@@ -404,7 +522,8 @@ def tokens(text):
         if t and all(c in ";&|()<>\n" for c in t):
             aus.extend(operatoren_teilen(t))
         else:
-            aus.append(t)
+            echt = t.translate(ENTSCHUETZT)
+            aus.append(Zitat(echt) if echt != t and all(c in ";&|()<>\n" for c in echt) else echt)
     return aus
 
 
@@ -420,22 +539,25 @@ def case_kopf(woerter):
 
 
 def einfache_befehle(toks):
-    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor), ('(',), (')',).
+    """Liefert Ereignisse: ('cmd', wörter, here_strings, umleitungsziele, trenner davor, ausgaben), ('(',), (')',).
+
+    `ausgaben`: die Ausgabe-Umleitungen `(operator, ziel)` des Befehls. Ein Befehl nur aus Ausgabe-Umleitungen (`> x`,
+    `} > x`, `done > x`) ist ebenfalls ein Ereignis, mit leeren Wörtern.
 
     Die Muster eines `case` (`a|b)`) sind weder Befehle noch Subshell-Klammern; eine Array-Zuweisung
     `NAME=(a b)` ist ein Wort (unbestimmt), keine Subshell.
     """
     ereignisse = []
-    woerter, here, ziele = [], [], []
+    woerter, here, ziele, ausgaben = [], [], [], []
     letzter = ""                                   # Trenner vor dem Befehl, der gerade gesammelt wird
     cases = []                                     # je offenes case: "muster" oder "rumpf"
     i = 0
 
     def abschliessen():
-        nonlocal woerter, here, ziele
-        if woerter or here:
-            ereignisse.append(("cmd", woerter, here, ziele, letzter))
-        woerter, here, ziele = [], [], []
+        nonlocal woerter, here, ziele, ausgaben
+        if woerter or here or ausgaben:
+            ereignisse.append(("cmd", woerter, here, ziele, letzter, ausgaben))
+        woerter, here, ziele, ausgaben = [], [], [], []
 
     while i < len(toks):
         t = toks[i]
@@ -476,6 +598,9 @@ def einfache_befehle(toks):
                     here.append(toks[i + 1])
                 else:
                     ziele.append(toks[i + 1])
+                    if t in AUSGABE and not (t == ">&" and DESKRIPTOR.match(toks[i + 1])) \
+                            and (isinstance(toks[i + 1], Zitat) or not all(c in ";&|()<>\n" for c in toks[i + 1])):
+                        ausgaben.append((t, toks[i + 1]))
                 i += 1                             # Ziel der Umleitung überspringen
         else:
             woerter.append(t)
@@ -670,13 +795,13 @@ class _Lauf:
         for e in einfache_befehle(tokens(ohne_koerper)):
             ereignisse.append(e + kommando_kern(e[1]) if e[0] == "cmd" else e)
         befehle = [e for e in ereignisse if e[0] == "cmd"]
-        mehrere = len(befehle) >= 2
-        erster = next((nr for nr, e in enumerate(befehle) if e[7]), None)
+        mehrere = sum(1 for e in befehle if e[1] or e[2]) >= 2     # Umleitungen allein zählen nicht (nur `Befehl` ohne Namen)
+        erster = next((nr for nr, e in enumerate(befehle) if e[8]), None)
         zu_shell = []                               # Befehl nr speist über `|` eine Shell (cat <<EOF | bash)
         for nr, e in enumerate(befehle):
             j, flag = nr + 1, False
             while j < len(befehle) and befehle[j][4] in ("|", "|&") and not flag:
-                flag = bool(befehle[j][6]) and befehle[j][6][0] in SHELLS
+                flag = bool(befehle[j][7]) and befehle[j][7][0] in SHELLS
                 j += 1
             zu_shell.append(flag)
         stapel = []
@@ -692,7 +817,7 @@ class _Lauf:
                     ctx = stapel.pop()
             else:
                 nr += 1
-                _, woerter, here, ziele, trenner, zuw, kern, echt = e
+                _, woerter, here, ziele, trenner, ausgaben, zuw, kern, echt = e
                 if nr == 0 and not trenner:
                     trenner = vor
                 danach = befehle[nr + 1][4] if nr + 1 < len(befehle) else ""
@@ -704,7 +829,7 @@ class _Lauf:
                 if trenner not in LISTE_FORTSETZUNG:
                     liste = _stand(ctx)
                 gruppen += [(_stand(ctx), trenner in PIPE)] * auf
-                self.befehl(woerter, here, ziele, trenner, zuw, kern, echt,
+                self.befehl(woerter, here, ziele, ausgaben, trenner, zuw, kern, echt,
                             nr == erster, mehrere, zu_shell[nr], ctx, tiefe, subshell)
                 # Eine Und-Oder-Liste, die mit `&` endet, und eine Gruppe, die Pipeline-Glied ist oder mit `&` oder `|`
                 # endet, laufen in einer Subshell: Ihr `cd` gilt danach nicht mehr.
@@ -757,10 +882,11 @@ class _Lauf:
         else:
             setze_var(ctx, name, roh)
 
-    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe,
+    def befehl(self, woerter, here, ziele, ausgaben, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe,
                subshell=False):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
+        umleitungen = [(op, expandiere(roh, ctx), ohne_schutz(roh)) for op, roh in ausgaben]     # vor den Zuweisungen dieses Befehls
         self.gesetzt.update(zuw)
         if ctx.alt is not None:
             eintritt = not ctx.alt_aktiv and trenner == "||" and ctx.nach_cd and woerter[:1] == ["{"]
@@ -779,11 +905,17 @@ class _Lauf:
                     ctx.alt_aktiv = True
         ctx.nach_cd = False
         if kern is None:
+            if umleitungen:                         # Umleitung ohne Kommando oder nach einer Gruppe: Befehl ohne Namen
+                self.befehle.append(Befehl(
+                    name="", args=[], args_roh=[], verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
+                    kette_erster=False, kette_mehrere=mehrere, env_zuw={}, exportiert=dict(ctx.exportiert),
+                    umleitungen=umleitungen))
             if not echt:                            # reine Zuweisung gilt für den Rest
                 for k, v in zuw.items():
                     self.setze(ctx, k, v)
             return
-        name, args_roh = kern[0], kern[1:]
+        name, args_schutz = ohne_schutz(kern[0]), kern[1:]
+        args_roh = [ohne_schutz(a) for a in args_schutz]
         namen = setzende_namen(name, args_roh)
         self.gesetzt.update(namen)
         for n in namen:                             # ein früherer Wert gilt nicht mehr (`d=$(mktemp -d); read d`)
@@ -791,14 +923,15 @@ class _Lauf:
         env_zuw = {}
         for k, v in zuw.items():                    # nur die Umgebung des Kindprozesses, nicht die Expansion
             wert = expandiere(v, ctx)               # seiner Argumente: X=a cmd "$X" sieht das alte X
-            env_zuw[k] = v if wert is None else wert
+            env_zuw[k] = ohne_schutz(v) if wert is None else wert
         self.befehle.append(Befehl(
-            name=name, args=[expandiere(a, ctx) for a in args_roh], args_roh=list(args_roh),
+            name=name, args=[expandiere(a, ctx) for a in args_schutz], args_roh=args_roh,
             verz=ctx.cwd, alt_verz=ctx.alt if ctx.alt_aktiv else None,
-            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert)))
+            kette_erster=erster, kette_mehrere=mehrere, env_zuw=env_zuw, exportiert=dict(ctx.exportiert),
+            umleitungen=umleitungen))
 
         if name == "export" or (name in ("declare", "typeset", "local") and any(KURZ_X.match(a) for a in args_roh)):
-            for a in args_roh:
+            for a in args_schutz:
                 m = ZUWEISUNG.match(a)
                 if m:
                     self.setze(ctx, m.group(1), zuweisungswert(m))
@@ -808,7 +941,7 @@ class _Lauf:
         elif subshell and name in ("cd", "pushd", "popd"):
             pass                                    # wirkt nur in der Subshell
         elif name in ("cd", "pushd"):
-            self.wechsle_verzeichnis(args_roh, trenner, ctx)
+            self.wechsle_verzeichnis(args_schutz, trenner, ctx)
         elif name == "popd":
             ctx.vars["OLDPWD"] = ctx.cwd            # das Verzeichnis vor `popd`
             ctx.cwd, ctx.alt = None, None
