@@ -1,11 +1,11 @@
 ---
 name: sonnet-xhigh
-description: Sonnet mit Reasoning-Effort xhigh. Im Skill auto-feature für nicht-mechanische Umsetzungs-Tasks (im Zweifel, bei Misch-Tasks, mit DB, Sperren, Jobs, Zustandsautomaten oder Raw SQL) und frische Fixer, die neue Logik schreiben (bei `Impl-M` der Messphase nur, wenn der Fix Sperren, Migrationen oder Zustandsautomaten bringt) (in der Messphase Implementierer nur ungerade Tasknummern bzw. Tasks mit Sperren, Migrationen oder Zustandsautomaten), Task-Reviews von Tasks mit Sperren oder Migrationen und die Härtung; Auftrag kommt vollständig aus dem Briefing.
+description: Sonnet mit Reasoning-Effort xhigh. Im Skill auto-feature für Implementierungen mit Sperren, Migrationen oder Zustandsautomaten, frische Fixer, die einen dieser Bereiche in einen sonnet-high-Task bringen, Task-Reviews von Tasks mit Sperren oder Migrationen und die Härtung; Auftrag kommt vollständig aus dem Briefing.
 model: sonnet
 effort: xhigh
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'
