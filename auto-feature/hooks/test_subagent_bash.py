@@ -447,6 +447,81 @@ class NsGitGesperrt(NsGitBasis):
         self.frei('d=$(mktemp -d) && cd "$d" || { { echo a; }; exit 1; }; git stash', e)
 
 
+class NsGitParserLuecken(NsGitBasis):
+    """Review R1-3, R1-4: Formen, die der Parser als etwas anderes las, und Unterbefehle, die HEAD oder den Worktree
+    ändern und in der Sperrliste fehlten (jeweils Exit 0 im echten Repo)."""
+
+    def test_befehlsnamen_ohne_beachtung_der_schreibweise(self):
+        # APFS führt /usr/bin/git auch als GIT aus.
+        for befehl in ("GIT stash", "Git checkout -- a.txt", "/usr/bin/GIT reset --hard"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+
+    def test_rm_und_cd_ohne_beachtung_der_schreibweise(self):
+        for befehl, meldung in (("RM -rf x && ls", "NS-RM: rm -r als erster Befehl einer Kette"),
+                                ('RM -rf "$UNGESETZT_R13/x"', "NS-RM: rm mit ungesetzter Variable $UNGESETZT_R13"),
+                                ('CD "" && ls', "NS-CD: cd mit leerem Ziel")):
+            with self.subTest(befehl=befehl):
+                code, _out, err = self.lauf(befehl, self.echt, env={"UNGESETZT_R13": None})
+                self.assertEqual(code, 2, err)
+                self.assertIn(meldung, err)
+                self.assertNotIn("NS-HOOK", err)
+
+    def test_env_s_zerlegt_die_befehlszeichenkette(self):
+        for befehl in ("env -S 'git stash'", "env -S'git stash'", "env --split-string='git stash'",
+                       "env --split-string 'git stash'", "env -iS 'git stash'", "env -S 'FOO=1 git checkout -- a.txt'"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+        self.frei("env -S 'git status'", self.echt)
+        self.frei("env -S 'git stash list'", self.echt)
+
+    def test_cd_im_hintergrund_oder_in_der_pipeline_wechselt_das_verzeichnis_nicht(self):
+        d = self.wegwerf
+        for befehl in (f"cd {d} & git stash", f"cd {d} | cat; git checkout -- a.txt", f"echo x | cd {d}; git stash",
+                       f"cd {d} |& cat; git stash"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+        # Vordergrund bleibt wirksam; `&` vor dem cd betrifft nur den vorigen Befehl.
+        self.frei(f"cd {d} && git stash")
+        self.frei(f"sleep 0 & cd {d}; git stash")
+
+    def test_weitere_befehle_die_head_oder_worktree_aendern(self):
+        for befehl in ("git bisect start HEAD HEAD~5", "git bisect reset", "git sparse-checkout set docs",
+                       "git sparse-checkout disable", "git filter-branch --tree-filter true HEAD",
+                       "git symbolic-ref HEAD refs/heads/x", "git symbolic-ref -d HEAD", "git symbolic-ref -m x HEAD refs/heads/x"):
+            with self.subTest(befehl=befehl):
+                self.gesperrt(befehl, self.echt, self.echt)
+
+    def test_lesende_formen_bleiben_frei(self):
+        for befehl in ("git bisect log", "git bisect visualize", "git bisect terms", "git sparse-checkout list",
+                       "git symbolic-ref HEAD", "git symbolic-ref --short HEAD", "git symbolic-ref -q HEAD"):
+            with self.subTest(befehl=befehl):
+                self.frei(befehl, self.echt)
+
+
+class MonitorWieBash(NsGitBasis):
+    """Review R1-5: Das Werkzeug `Monitor` führt `command` in derselben Shell aus (Matcher `Bash|Monitor`); eine
+    Monitor-Variante ohne `command` (etwa ein WebSocket-Monitor) darf der Modus `bash` nicht sperren."""
+
+    def monitor(self, tool_input):
+        return starte("bash", {"tool_name": "Monitor", "tool_input": tool_input, "cwd": self.echt},
+                      env={"NS_HOOK_ECHT": self.echt})
+
+    def test_monitor_mit_command_wird_geprueft(self):
+        code, _out, err = self.monitor({"command": "git stash", "description": "x"})
+        self.assertEqual(code, 2, err)
+        self.assertIn("NS-GIT: ", err)
+        self.assertEqual(self.monitor({"command": "git status"}), (0, "", ""))
+
+    def test_monitor_ohne_command_bleibt_frei(self):
+        self.assertEqual(self.monitor({"url": "wss://example.invalid/stream"}), (0, "", ""))
+
+    def test_bash_ohne_command_sperrt_weiter(self):
+        code, _out, err = starte("bash", {"tool_name": "Bash", "tool_input": {}, "cwd": self.echt})
+        self.assertEqual(code, 2, err)
+        self.assertIn(NS_HOOK, err)
+
+
 class NsGitWegwerf(NsGitBasis):
     def test_wegwerf_frei(self):
         # cwd ist das echte Repo: Nur `-C` bzw. der mktemp-Ort macht die Befehle frei. Die Temp-Wurzel `/var/folders`

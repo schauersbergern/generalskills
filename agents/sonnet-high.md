@@ -5,7 +5,7 @@ model: sonnet
 effort: high
 hooks:
   PreToolUse:
-    - matcher: "Bash"
+    - matcher: "Bash|Monitor"
       hooks:
         - type: command
           command: '/usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/subagent.py" bash'

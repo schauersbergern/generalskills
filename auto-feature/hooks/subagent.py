@@ -117,6 +117,7 @@ ERSATZ_PUSH = "nicht pushen, das macht die Hauptsession"
 ERSATZ_EINSPIELEN = "nicht einspielen, das entscheidet die Hauptsession"
 ERSATZ_CLEAN = "nichts Unversioniertes löschen; eigene Dateien einzeln entfernen, Unversioniertes ansehen mit `git status --short`"
 ERSATZ_WORKTREE = "Worktrees legt die Hauptsession an"
+ERSATZ_HEAD_UMSTELLEN = "HEAD und Arbeitsbaum ändert die Hauptsession; den Verlauf nur lesen (`git log`, `git show`)"
 ERSATZ_BRANCHES = "Branches verwaltet die Hauptsession"
 ERSATZ_VERZEICHNIS = ("den Pfad wörtlich als `git -C <absoluter Pfad>` angeben, ohne Variable, `$(…)` oder Glob; ein Wegwerf-Repo legt "
                       "`d=$(mktemp -d) && cd \"$d\" || exit 1` an (ohne `-p` und Vorlage)")
@@ -165,6 +166,26 @@ def _branch_aendert(rest: list) -> bool:
     return False
 
 
+BISECT_LESEND = ("log", "visualize", "view", "terms", "help")
+SYMBOLIC_REF_MIT_WERT = ("-m", "--message")
+
+
+def _symbolic_ref_aendert(rest: list) -> bool:
+    """`symbolic-ref <name> <ziel>` setzt, `-d`/`--delete` löscht; `symbolic-ref [--short] [-q] <name>` liest nur."""
+    positional, i = 0, 0
+    opts = _vor_doppelstrich(rest)
+    while i < len(opts):
+        a = opts[i]
+        if a in SYMBOLIC_REF_MIT_WERT:
+            i += 1
+        elif a == "--delete" or _kurz(a, "d"):
+            return True
+        elif not a.startswith("-"):
+            positional += 1
+        i += 1
+    return positional > 1
+
+
 def _ersatz_git(sub: str, rest: list):
     """Ersatztext, wenn `git <sub> <rest>` in einem echten Repo gesperrt ist; None, wenn der Aufruf frei ist."""
     if sub == "restore":
@@ -192,6 +213,16 @@ def _ersatz_git(sub: str, rest: list):
         return ERSATZ_WORKTREE if rest[:1] in (["add"], ["remove"], ["move"], ["prune"]) else None
     if sub == "branch":
         return ERSATZ_BRANCHES if _branch_aendert(rest) else None
+    # Ändern HEAD, Index oder Worktree über Edit und Commit hinaus (Spec E3): `bisect` (checkt Commits aus),
+    # `sparse-checkout` (ändert den Worktree), `filter-branch` (schreibt den Verlauf um), `symbolic-ref` (setzt HEAD).
+    if sub == "bisect":
+        return None if rest[:1] and rest[0] in BISECT_LESEND else ERSATZ_HEAD_UMSTELLEN
+    if sub == "sparse-checkout":
+        return None if rest[:1] == ["list"] else ERSATZ_HEAD_UMSTELLEN
+    if sub == "filter-branch":
+        return ERSATZ_REBASE
+    if sub == "symbolic-ref":
+        return ERSATZ_HEAD_UMSTELLEN if _symbolic_ref_aendert(rest) else None
     return None
 
 
@@ -332,6 +363,8 @@ def _pruefe_bash(befehl: str, eingabe: dict) -> int:
 def _modus_bash(eingabe: dict) -> int:
     befehl = eingabe.get("tool_input", {}).get("command")
     if not isinstance(befehl, str):
+        if eingabe.get("tool_name") == "Monitor" and befehl is None:
+            return 0                  # eine Monitor-Variante ohne Shell-Befehl (etwa ein WebSocket-Monitor)
         raise EingabeFehler("command ist kein String")
     return _pruefe_bash(befehl, eingabe)
 
@@ -465,10 +498,12 @@ def _juengste_mtime(ordner: str) -> float:
 
 
 def _aufraeumen(wurzel: str) -> None:
-    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links.
+    """Löscht Sitzungsordner, deren jüngste Datei älter als 7 Tage ist; nur Ordner mit passendem Namen, keine Links (auch nicht die Wurzel).
 
     Nebensache nach der Vormerkung: Ein Ordner, den ein anderer Agent gerade abräumt oder den der Hook nicht löschen
     kann, bleibt liegen. Er meldet sich nicht als Fehler der Vormerkung und hält das Aufräumen der übrigen nicht auf."""
+    if os.path.islink(wurzel):                       # ein Link auf einen fremden Ordner: dort nichts löschen
+        return
     grenze = time.time() - AUFRAEUM_TAGE * 86400
     for eintrag in os.scandir(wurzel):
         try:

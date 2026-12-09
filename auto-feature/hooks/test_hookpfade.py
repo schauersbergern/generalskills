@@ -27,7 +27,7 @@ BEFEHL = re.compile(r'/usr/bin/python3 "\$HOME/\.claude/skills/([A-Za-z0-9_-]+)/
 
 # Matcher -> (Modus, onFailure); `Stop` hat keinen Matcher und kein onFailure (Spec § 4.1, § 10 R2-W1).
 PRE_TOOL_USE = {
-    "Bash": ("bash", "block"),
+    "Bash|Monitor": ("bash", "block"),
     "Agent|Task": ("agent", "block"),
     "Edit|Write|MultiEdit|NotebookEdit": ("edit", "continue"),
     "SubagentHandback": ("handback", "continue"),

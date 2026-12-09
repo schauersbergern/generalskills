@@ -193,6 +193,14 @@ class UebergabeAbgelehnt(EndstandBasis):
         schreibe(self.a, "fremd\n")                         # der Edit änderte nichts am Inhalt
         self.frei(self.uebergabe())
 
+    def test_neue_datei_zaehlt_auch_bei_show_untracked_files_no(self):
+        # Ohne `--untracked-files=all` im `git status` verbärge die Konfiguration (global oder im Repo) neue Dateien.
+        git_roh(self.echt, "config", "status.showUntrackedFiles", "no")
+        neu = os.path.join(self.echt, "neu.txt")
+        self.edit(neu)
+        schreibe(neu, "neu\n")
+        self.gesperrt(self.uebergabe(), real(neu))
+
     def test_wieder_geloeschtes_neues_verzeichnis_zaehlt_nicht(self):
         # Der Ordner der Datei ist weg: Eingestuft wird der nächste existierende Elternordner, nicht der fehlende.
         neu = os.path.join(self.echt, "neu", "x.txt")
@@ -594,6 +602,21 @@ class Aufraeumen(EndstandBasis):
         alt2 = ordner("alt2", 8)
         self.edit(os.path.join(self.echt, "b.txt"), agent="neu")
         self.assertTrue(os.path.isdir(alt2))
+
+
+    def test_ist_die_wurzel_ein_link_wird_nicht_aufgeraeumt(self):
+        # `~/.claude/state/generalskills/agenten` als Link auf einen fremden Ordner: Das Aufräumen löschte dort alte
+        # Unterordner mit passendem Namen.
+        ziel = os.path.join(self.basis, "fremd")
+        fremd = os.path.join(ziel, "projekt-alt")
+        schreibe(os.path.join(fremd, "x.txt"), "bleibt\n")
+        alt = time.time() - 30 * TAG
+        os.utime(os.path.join(fremd, "x.txt"), (alt, alt))
+        os.utime(fremd, (alt, alt))
+        os.makedirs(self.zustand())
+        os.symlink(ziel, self.zustand("agenten"))
+        self.edit(self.a)
+        self.assertTrue(os.path.isdir(fremd))
 
 
 class GitGehaertet(EndstandBasis):

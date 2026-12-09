@@ -489,6 +489,21 @@ def zuweisungswert(m):
     return MARKE_AUF + MARKE_ZU if m.group(2) else m.group(3)
 
 
+def env_befehlskette(opt, naechstes):
+    """`env -S <str>`, `-S<str>`, `-iS <str>`, `--split-string <str>`, `--split-string=<str>`: (Zeichenkette, Zahl der
+    Wörter hinter `opt`, die sie verbraucht); sonst None. `env` zerlegt die Zeichenkette selbst in Wörter."""
+    if opt.startswith("--"):
+        if opt.startswith("--split-string="):
+            return opt[len("--split-string="):], 0
+        return (naechstes, 1) if opt == "--split-string" and naechstes is not None else None
+    if opt.startswith("-") and "S" in opt[1:]:
+        rest = opt[opt.index("S") + 1:]
+        if rest:
+            return rest, 0
+        return (naechstes, 1) if naechstes is not None else None
+    return None
+
+
 def kommando_kern(woerter):
     """Entfernt Zuweisungen, Schlüsselwörter und Wrapper.
 
@@ -497,6 +512,7 @@ def kommando_kern(woerter):
     """
     zuw = {}
     wrapper = False
+    woerter = list(woerter)                        # `env -S` ersetzt Wörter; die Zeile des Aufrufers bleibt, wie sie ist
     i = 0
     while i < len(woerter):
         w = woerter[i]
@@ -511,7 +527,7 @@ def kommando_kern(woerter):
         if w == "function":                        # function f { …; }: Name überspringen
             i += 2
             continue
-        name = os.path.basename(w)
+        name = os.path.basename(w).casefold()       # APFS führt `/usr/bin/git` auch als `GIT` aus
         if name in WRAPPER:
             if name == "command" and i + 1 < len(woerter) and woerter[i + 1] in ("-v", "-V"):
                 return zuw, None, True             # nur Nachschlagen, keine Ausführung
@@ -521,6 +537,13 @@ def kommando_kern(woerter):
             while i < len(woerter) and woerter[i].startswith("-"):
                 opt = woerter[i]
                 i += 1
+                if name == "env":
+                    teilung = env_befehlskette(opt, woerter[i] if i < len(woerter) else None)
+                    if teilung is not None:        # `env -S 'git stash'`: die Zeichenkette ist der Befehl, kein Argument
+                        zeichenkette, verbraucht = teilung
+                        woerter[i - 1:i + verbraucht] = shlex.split(zeichenkette)
+                        i -= 1
+                        continue
                 if opt in mit_arg:
                     i += 1
             if name == "timeout" and i < len(woerter):
@@ -530,7 +553,7 @@ def kommando_kern(woerter):
     kern = woerter[i:]
     if not kern:
         return zuw, None, wrapper
-    return zuw, [os.path.basename(kern[0])] + kern[1:], True
+    return zuw, [os.path.basename(kern[0]).casefold()] + kern[1:], True
 
 
 def shell_skript(args):
@@ -649,8 +672,11 @@ class _Lauf:
                 _, woerter, here, ziele, trenner, zuw, kern, echt = e
                 if nr == 0 and not trenner:
                     trenner = vor
+                danach = befehle[nr + 1][4] if nr + 1 < len(befehle) else ""
+                # Hinter `&` und vor oder hinter `|` läuft ein Befehl in einer Subshell: ein `cd` dort gilt nicht weiter.
+                subshell = trenner in ("|", "|&") or danach in ("&", "|", "|&")
                 self.befehl(woerter, here, ziele, trenner, zuw, kern, echt,
-                            nr == erster, mehrere, zu_shell[nr], ctx, tiefe)
+                            nr == erster, mehrere, zu_shell[nr], ctx, tiefe, subshell)
         self.kinder([ohne_koerper], start, tiefe, vor)      # Substitutionen außerhalb von Befehlswörtern
 
     def kinder(self, texte, ctx, tiefe, trenner, shell=False):
@@ -693,7 +719,8 @@ class _Lauf:
         else:
             setze_var(ctx, name, roh)
 
-    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe):
+    def befehl(self, woerter, here, ziele, trenner, zuw, kern, echt, erster, mehrere, zu_shell, ctx, tiefe,
+               subshell=False):
         shell = bool(kern) and (kern[0] in SHELLS or zu_shell)
         self.kinder(woerter + here + ziele, ctx, tiefe, trenner, shell)
         self.gesetzt.update(zuw)
@@ -740,6 +767,8 @@ class _Lauf:
                     ctx.exportiert[m.group(1)] = ctx.vars.get(m.group(1))
                 elif BEZEICHNER.fullmatch(a):       # `export NAME` exportiert den bisherigen Wert
                     ctx.exportiert[a] = ctx.vars.get(a)
+        elif subshell and name in ("cd", "pushd", "popd"):
+            pass                                    # wirkt nur in der Subshell
         elif name in ("cd", "pushd"):
             self.wechsle_verzeichnis(args_roh, trenner, ctx)
         elif name == "popd":
