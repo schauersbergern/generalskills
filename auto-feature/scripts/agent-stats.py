@@ -558,6 +558,23 @@ def herkunft_auto_feature(pfad):
     return False
 
 
+def kopf_repo(pfad):
+    """Repo aus der Kopfzeile „- Repo: …“ vor der ersten Tabelle, klein und ohne Owner; None ohne Zeile. Der Ordnername
+    der Ablage taugt nicht: dasselbe GitHub-Repo liegt unter mehreren (generalskills/, nikskills/). Schreibweisen im
+    Bestand: „name“, „owner/name“, „`owner/name`“, „owner/name (alias)“, „alias (owner/name)“; gilt der erste
+    „owner/name“-Treffer, sonst das erste Wort."""
+    for z in open(pfad, encoding="utf-8"):
+        if z.lstrip().startswith("|"):
+            return None
+        m = re.match(r"\s*-\s*Repo:\s*(.+?)\s*$", z)
+        if m:
+            wert = m.group(1).replace("`", "")
+            t = re.search(r"[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)", wert)
+            name = t.group(1) if t else (wert.split() or [""])[0]
+            return name.lower() or None
+    return None
+
+
 def ist_review_r1(r):
     """Rolle „Review R1 …“ (nicht „Delta-Review“, nicht „Review R10“); geprüft an der vollen Rolle, denn gruppe()
     macht aus „Review R10 Tests“ „Review R1 0“."""
@@ -750,7 +767,7 @@ SELBST_ZIEL = 20  # Abbruchkriterium: geprüfte auto-feature-PRs (Spec TF7 Entsc
 
 def selbstbewertung(rows):
     """Block „Selbstbewertung“ (Spec TF7 § 4.6): Dateien mit „- Herkunft: auto-feature“, Zeilen „Review R1 …“ mit
-    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo klein, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
+    frueher und angenommen als Ziffern (Delta-Review und Repro haben „–“); n zählt PRs (Repo aus der Kopfzeile, PR-Nummer über tf_norm), nicht Dateien oder Zeilen."""
     zeilen = [r for r in rows if r["auto"] and ist_review_r1(r) and r["frueher"] is not None
               and r["angenommen"] is not None]
     kopf = ["## Selbstbewertung", ""]
@@ -786,7 +803,7 @@ def cmd_summarize_all(a):
         betrachtet += 1
         uebersprungen = []
         r = lies_zeilen(pfad, uebersprungen)
-        schluessel = (repo.lower(), name)
+        schluessel = (kopf_repo(pfad) or repo.lower(), name)  # Kopfzeile vor Ordnername (siehe kopf_repo)
         alt = gewaehlt.get(schluessel)
         with open(pfad, encoding="utf-8") as f:
             inhalt = f.read()
@@ -809,7 +826,7 @@ def cmd_summarize_all(a):
         for x in r:
             x["stand"] = next((t for ab, t in reversed(st) if x["nr"] >= ab), "unbekannt")
             x["datei"] = pfad
-            x["repo"], x["auto"] = repo.lower(), auto  # für selbstbewertung(); Repo klein wie je_repo
+            x["repo"], x["auto"] = kopf_repo(pfad) or repo.lower(), auto  # für selbstbewertung(); Kopfzeile, sonst Ordner
             x["ie"] = ies.get(f"{x['tf']} {x['rolle']}" if x["tf"] not in ("", "–", "-") else x["rolle"])
         if r:
             dateien += 1
