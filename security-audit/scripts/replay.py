@@ -125,8 +125,7 @@ def _ausgeben(daten: dict) -> None:
 
 @contextlib.contextmanager
 def _als_abbruch():
-    """Hülle um Aufrufe des Rahmens: übersetzt `RahmenFehler` in `_Abbruch`. Exit-Code und Kategorie wählt dieses CLI (Moduldoku); die Kategorien stehen wörtlich hier,
-    `test_skill_text.py` liest sie aus dem Quelltext."""
+    """Hülle um Aufrufe des Rahmens: übersetzt `RahmenFehler` in `_Abbruch`. Exit-Code und Kategorie wählt dieses CLI (Moduldoku); die Kategorien stehen wörtlich hier."""
     try:
         yield
     except laufrahmen.RahmenFehler as e:

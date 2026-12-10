@@ -58,7 +58,8 @@ def punkt(text: str, anfang: str) -> str:
 
 def briefing(worktree: str, rev: str) -> str:
     """Regeltext = `## Plan (C): Review Focus` ab der Zeile „Jeder Plan hat einen Abschnitt“ bis vor die Zeile
-    „**Herkunft:**“, dazu der Punkt `- **Plan-Zuordnung:**`. Fehlt eine Marke: Ende mit Exit 1 und Meldung, ohne Datei."""
+    „**Herkunft:**“ (ältere Stände) bzw. bis zum Ende des Abschnitts, dazu der Punkt `- **Plan-Zuordnung:**`. Fehlt eine
+    andere Marke: Ende mit Exit 1 und Meldung, ohne Datei."""
     try:
         skill = subprocess.run(["git", "-C", worktree, "show", f"{rev}:auto-feature/SKILL.md"],
                                capture_output=True, text=True, check=True).stdout
@@ -71,9 +72,7 @@ def briefing(worktree: str, rev: str) -> str:
     start = next((i for i, z in enumerate(abschn) if z.startswith("Jeder Plan hat einen Abschnitt")), None)
     if start is None:
         sys.exit("FEHLT: Zeile „Jeder Plan hat einen Abschnitt“")
-    ende = next((i for i in range(start + 1, len(abschn)) if abschn[i].startswith("**Herkunft:**")), None)
-    if ende is None:
-        sys.exit("FEHLT: Zeile „**Herkunft:**“ nach der Einleitung")
+    ende = next((i for i in range(start + 1, len(abschn)) if abschn[i].startswith("**Herkunft:**")), len(abschn))
     try:
         zuordnung = punkt(skill, "- **Plan-Zuordnung:**")
     except StopIteration:

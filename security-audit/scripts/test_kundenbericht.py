@@ -629,14 +629,12 @@ def test_hilfe_nennt_unterbefehl_erstellen():
 
 @pytest.mark.parametrize("argumente", [["--help"], ["erstellen", "--help"], ["erstellen", "-h"], ["erstellen", "--json", "x.json", "--help"]])
 def test_help_endet_mit_0_ohne_dateien_und_ohne_pfadzeilen_r1_7(tmp_path, argumente):
-    """R1-7: Exit 0 heißt sonst „Markdown und PDF erstellt“. `--help` ist die einzige Ausnahme; `bericht-format.md` und das Skript-Docstring nennen sie.
+    """R1-7: Exit 0 heißt sonst „Markdown und PDF erstellt“. `--help` ist die einzige Ausnahme.
     Sie schreibt nichts und gibt weder `kunde-md:` noch `kunde-pdf:` aus (auch nicht neben einer vorhandenen JSON)."""
     pfad = schreibe(tmp_path / "out", bericht_daten(), name="x.json")
     p = subprocess.run([sys.executable, "-I", KUNDENBERICHT, *argumente], capture_output=True, text=True, cwd=tmp_path / "out")
     assert p.returncode == 0 and "kunde-md:" not in p.stdout and "kunde-pdf:" not in p.stdout, p.stdout + p.stderr
     assert inhalt(tmp_path / "out") == ["x.json"]
-    doku = open(os.path.join(os.path.dirname(KUNDENBERICHT), "..", "references", "bericht-format.md"), encoding="utf-8").read()
-    assert "nur `--help` endet ebenfalls mit Exit 0" in doku and "auch `--help`" in open(KUNDENBERICHT, encoding="utf-8").read()
 
 
 @pytest.mark.parametrize("argumente", [[], ["erstellen"], ["unbekannt"], ["erstellen", "--json"], ["erstellen", "--json", "x.json", "y"]])

@@ -29,7 +29,7 @@ hooks:
 
 # Feature-File erstellen
 
-**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke feature-file gesetzt.`). Sie schaltet den Wächter-Hook dieses Skills ein; ohne sie prüft er nichts.
+**Erster Schritt, vor allem anderen:** Lauf-Marke setzen (ein Bash-Aufruf, Ausgabe `Lauf-Marke feature-file gesetzt.`).
 
 ```
 /usr/bin/python3 "$HOME/.claude/skills/auto-feature/hooks/marke.py" start feature-file ${CLAUDE_SESSION_ID} </dev/null
@@ -37,14 +37,14 @@ hooks:
 
 Eingang: `$ARGUMENTS`
 
-**Kern:** Das Feature-File ist das Approval für einen Lauf ohne Rückfragen. Alles, was nur der User oder der Kunde entscheiden kann, wird **hier** geklärt. Was Code, Recherche oder Spec klären können, wird nicht gefragt, sondern als `Default` vorgeschlagen.
+**Kern:** Der Lauf stellt keine Rückfragen. Alles, was nur der User oder der Kunde entscheiden kann, klärst du **hier**. Was Code, Recherche oder Spec klären können, fragst du nicht, sondern schlägst es als `Default` vor.
 
 **Pflicht vor dem ersten Satz des Files:** Vorlage und Regeln in `~/.claude/skills/auto-feature/references/feature-file.md` vollständig lesen. Das File folgt ihnen ohne Ausnahme.
 
 ## Ablauf
 
 1. **Eingang und Repo lesen:** Quelle (Mail, Call-Notiz, Kundendoc), Repo-`CLAUDE.md`, vorhandene Feature-Files des Repos (Ablage und Ton übernehmen).
-2. **Ist-Stand erheben, bevor gefragt wird.** Je Wunsch im Code suchen, was es schon gibt: Datei mit Zeile, Spalte, Config-Wert, Abhängigkeit. Ergebnis je Fund: übernehmen, erweitern oder ersetzen. Wer erst fragt und dann liest, fragt nach Dingen, die schon gebaut sind.
+2. **Ist-Stand erheben, bevor gefragt wird.** Je Wunsch im Code suchen, was es schon gibt: Datei mit Zeile, Spalte, Config-Wert, Abhängigkeit. Ergebnis je Fund: übernehmen, erweitern oder ersetzen.
 3. **Zuschneiden:** Teilfeatures mit je einem Nutzen, ein TF ergibt einen PR. Reihenfolge nach Nutzen und Abhängigkeit vorschlagen.
 4. **Interview:** Jede Entscheidung, die beim Zuschnitt und Ist-Stand anfällt, wird einer von zwei Klassen zugeordnet:
    - **Frage an den User:** alles, was Kunden oder Nutzer sehen oder bemerken. Dazu zählen: wer etwas einstellen oder sehen darf, Oberfläche oder Skript, Umfang je Helfer oder Kunde, Texte und Begriffe für Kunden, Daten und Aufbewahrung, Kosten und Anbieter, Grenzen des Laufs. Hat der Agent eine Empfehlung, bleibt es trotzdem eine Frage.
@@ -87,15 +87,15 @@ Eingang: `$ARGUMENTS`
 - Ändert nichts, keine git-Befehle außer lesenden, keine Subagenten.
 - Agent-Statistik nach `~/.claude/CLAUDE.md` (Format: `auto-feature`, Abschnitt „Agent-Statistik“, `~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden): Rolle `Builder-Check`, Ablage `~/.claude/agent-stats/<repo>/<YYYY-MM-DD>-<thema>-feature-file.md`, per `python3 ~/.claude/skills/auto-feature/scripts/agent-stats.py add …`.
 
-## Fehler, die vorkommen
+## Nicht tun
 
-| Fehler | Stattdessen |
+| Nicht | Stattdessen |
 |---|---|
 | Fragen stellen, die ein Blick in den Code beantwortet | Ist-Stand zuerst (Schritt 2) |
 | Recherche-Ergebnisse als `Entschieden` | Recherche ist immer `Default` mit Quelle |
 | DoD „funktioniert zuverlässig“, „ist sicher“ | beobachtbares Verhalten mit ID und `[Test]`/`[Code]`/`[Abnahme]`/`[Durchklick]`/`[Ops]` |
 | `[Test]` für alles, was die DoD nennt | `[Test]` nur mit benennbarem Laufzeitfehler, sonst `[Code]` (Vorlage, Regel 4) |
-| Offene Frage im File stehen lassen | `Default` mit `offen: …`, der Lauf berichtet sie |
+| Offene Frage im File stehen lassen | `Default` mit `offen: …` |
 | Andockpunkte, Härtungsschwerpunkte, Review Focus, Effort, Prüfbefehle, Tasks im File | genau die Abschnitte der Vorlage, der Rest entsteht in Spec und Plan des Laufs, Prüfbefehle liest der Lauf aus `CLAUDE.md` |
 | Sichtbare Produktentscheidung selbst getroffen („per Skript statt Oberfläche“) | Frage an den User mit Vorschlag |
 | Bugfix mit zwanzig Kriterien | Größe passend zum Problem |

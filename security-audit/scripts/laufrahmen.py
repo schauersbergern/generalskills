@@ -42,8 +42,8 @@ Schnittstelle: `Rahmen(ordnername, *, skript, befehl, status_datei, status_pruef
   Rahmen es ist, wählt das CLI aus dem dritten Argument),
   `abbruch_ueberwachung(ordner, frist_s, herzschlag_s) -> Ueberwachung`; `Ueberwachung.signal_handler_installieren()`, `.abbrechen() -> str | None`, `.im_fenster(funktion, *args)`.
 - Fehler: Der Rahmen wirft `RahmenFehler(grund, meldung)` mit `grund` aus `GRUENDE` (`lauf`, `laeuft-bereits`, `intern`, `kein-runner`, `stoppen-fehlgeschlagen`) und einer Meldung ohne
-  Werte. Exit-Code und Kategorie wählt das CLI (die Kategorien der Ausgabe stehen in seiner Moduldoku und, wörtlich als `_Abbruch(<n>, "<kategorie>")`, in seinem Code: `test_skill_text.py`
-  liest sie dort). Die Klasse `Abbruch` (Exit-Code, Kategorie, fester Hinweis, Meldung), `melden(e, skript)` und `ausgeben(daten)` sind die gemeinsame Ausgabeform beider CLIs.
+  Werte. Exit-Code und Kategorie wählt das CLI (die Kategorien der Ausgabe stehen in seiner Moduldoku und, wörtlich als `_Abbruch(<n>, "<kategorie>")`, in seinem Code).
+  Die Klasse `Abbruch` (Exit-Code, Kategorie, fester Hinweis, Meldung), `melden(e, skript)` und `ausgeben(daten)` sind die gemeinsame Ausgabeform beider CLIs.
 - Beispiel für ein zweites CLI (TF2): `RAHMEN = laufrahmen.Rahmen("pentest", skript=SKRIPT, befehl="pentest", status_datei="status.json", status_pruefen=lambda d: status_pruefen(d),
   ergebnis_bauen=lambda s: ergebnis_bauen(s), kategorien=ABBRUCH_KATEGORIEN, hinweise=HINWEISE, leerer_status=LEERER_STATUS)`; `cmd_starten` ruft `ordner_betreten`, prüft Auftrag und
   Argumente, ruft `starten` mit seinen Vorprüfungen als `voraussetzungen`, übersetzt `RahmenFehler` in `Abbruch`; der Runner (`pentest_runner.laufen(lauf)`) nutzt `status_schreiben`,

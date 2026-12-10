@@ -4,11 +4,11 @@ description: Use only when the user explicitly asks for an "Architektur-Rat" or 
 argument-hint: <Frage oder Spec-Abschnitt>
 ---
 
-# Architektur-Rat (Forschung und Entwicklung)
+# Architektur-Rat
 
-> **Status F&E, Stand 2026-11-10.** Dieser Skill ist in keinen Workflow eingebunden und wird nur auf ausdrücklichen Wunsch des Users genutzt. Im ersten Test hat er die Entscheidung nicht verbessert (siehe „Stand der Belege“). Er bleibt für weitere Versuche erhalten. Testbericht und Testmaterial: `~/Projects/tools/agentic_engineering/werkzeuge/2026-11-09-architektur-rat-test.md`.
+Starte den Rat nur auf ausdrücklichen Wunsch des Users, nie von dir aus, auch nicht aus einem anderen Skill oder Workflow heraus.
 
-**Kern:** Zwei frische Subagenten bewerten dieselbe offene Entscheidung unabhängig: **Pragmatiker** und **Risiko**. Die Hauptsession entscheidet und dokumentiert beide Voten. Der Rat ist keine Abstimmung und kein Ersatz für ein Spec-Review.
+**Kern:** Zwei frische Subagenten bewerten dieselbe offene Entscheidung unabhängig: **Pragmatiker** und **Risiko**. Die Hauptsession entscheidet und dokumentiert beide Voten. Die Voten sind keine Abstimmung und ersetzen kein Spec-Review.
 
 ## Auslöser
 
@@ -27,7 +27,7 @@ Der Rat tritt nur auf Wunsch des Users zusammen. Sinnvoll ist er, wenn **alle dr
 
 ## Ablauf
 
-1. **Briefing** (für beide wörtlich gleich, ohne eigene Vorliebe der Hauptsession, damit es nicht verankert):
+1. **Briefing** (für beide wörtlich gleich, ohne eigene Vorliebe der Hauptsession):
    - Frage in einem Satz
    - 2–3 Optionen, „weitere sind erlaubt“
    - Vorgaben wörtlich aus dem Feature-File (`Entschieden`, `Default`, betroffene DoD-IDs), sonst aus Spec oder Vorgaben des Users; Pfad der Repo-`CLAUDE.md`
@@ -53,19 +53,4 @@ Der Rat tritt nur auf Wunsch des Users zusammen. Sinnvoll ist er, wenn **alle dr
      - Übernommen: <Maßnahmen>; verworfen: <Punkt> (<Grund>)
      - Wirkung: <eine oder mehrere, mit `+` verbunden: Wahl geändert | Anforderung ergänzt | offen: ergänzt | keine>
    ```
-6. **Agent-Statistik** nach `auto-feature`, Abschnitt „Agent-Statistik“ (`~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden): Rollen `Rat-Pragmatiker` und `Rat-Risiko`. In die Spalte `angenommen` kommt die Wirkung aus Schritt 5, bei mehreren mit `+` verbunden. Die Spalte ist hier ausnahmsweise Freitext statt einer Anzahl (`--angenommen "<Text>"`), die Skript-Auswertung (`summarize`) liest sie nicht. Spätere Versuche werden von Hand ausgewertet.
-
-## Modellwahl und Kosten
-
-Beide Personas laufen auf `sonnet-high`. Eine Runde kostete im Test rund 360k Sonnet-Input-Äquivalent (Pragmatiker ~160k, Risiko ~205k, parallel etwa 1,5 min). Das ist etwa so viel wie die Entscheidung selbst.
-
-## Stand der Belege (2026-11-09)
-
-- **Getestet:** eine echte Auth-Entscheidung (Passwort-Login mit gleitender Sitzung), Repo-Stand vor der Spec, je 2 Läufe mit und ohne Rat. Alle Entscheider liefen auf `sonnet-high`, nicht auf Opus. Bewertet wurde nach vier Fallen, die damals erst die Opus-Spec-Reviews fanden.
-- **Ergebnis:**
-  - Mit Rat 3,0 von 4, ohne Rat ebenfalls 3,0. Alle vier Läufe wählten dieselbe Architektur.
-  - Ein Risiko-Votum fand den damaligen Blocker fast wörtlich. Für das gewählte Design war er aber irrelevant.
-  - Kleiner Gewinn: Die nutzersichtbare Annahme stand mit Rat als `offen:` da.
-  - Kleiner Rückschritt: Die Entscheider übernahmen aus den Voten einen Vorschlag, den eine Baseline als Hash-Leck belegt hatte.
-- **Auslösetest:** 9/9 in 2 Läufen auf `haiku`, davon 3 zurückgehaltene Fälle. Weil 6 Fälle beim Formulieren vorlagen, ist das ein Konsistenztest, kein Beleg für Trennschärfe bei neuen Fallarten.
-- **Warum weitere Forschung nötig ist:** Der Testbericht nennt die offenen Fragen und die nächsten Versuche, unter anderem Opus als Entscheider, lokale Modelle, Ratsmitglieder mit unterschiedlichen Modellen oder Informationen, die anderen Auslöser-Klassen und den Vergleich bei gleichem Budget.
+6. **Agent-Statistik** nach `auto-feature`, Abschnitt „Agent-Statistik“ (`~/.claude/skills/auto-feature/SKILL.md` lesen (Read), nicht per Skill-Werkzeug laden): Rollen `Rat-Pragmatiker` und `Rat-Risiko`. In die Spalte `angenommen` kommt die Wirkung aus Schritt 5 als Freitext (`--angenommen "<Text>"`), bei mehreren mit `+` verbunden.

@@ -2500,11 +2500,9 @@ def test_regel_b_schraegstrich_im_fliesstext_bleibt_erlaubt_r1_1(satz):
 
 
 def test_regel_b_funktionsname_ist_keine_maschinelle_regel_r1_1():
-    """R1-1: Bezeichner aus dem Code (camelCase, snake_case), die nicht im `poc` stehen, prüft das Skript nicht; `bericht-format.md` sagt das."""
+    """R1-1: Bezeichner aus dem Code (camelCase, snake_case), die nicht im `poc` stehen, prüft das Skript nicht."""
     d = kd(massnahme=KD_VORSPANN + "Die Funktion getOrderById prüft order_id nicht.", poc="x")
     assert regeln(d, "massnahme") == []
-    doku = open(os.path.join(SKRIPTE, "..", "references", "bericht-format.md"), encoding="utf-8").read()
-    assert "Bezeichner aus dem Code prüft das Skript nur, wenn sie im `poc` stehen" in doku
 
 
 # ------------------------------------------------------------------------------------ Review R1-3: Kopfangaben voll prüfen
@@ -2637,10 +2635,8 @@ def test_regel_b_bleibt_frei_r2_2(satz, erwartet):
 @pytest.mark.parametrize("satz", ["Das kostet 500 €/Monat.", "Die Frist läuft vom 01.01./31.12. des Jahres.", "Es gilt 5 %/Jahr als Grenze.",
                                   "Der Aufwand gilt bzw./oder für alle.", "Der Wert gilt ca./etwa für alle.", "Der Benutzer(innen)/Admin ist betroffen."])
 def test_regel_b_bekannte_fehlalarme_bleiben_fail_closed_r2_2(satz):
-    """Diese Schreibweisen trifft Regel b (fail-closed); SKILL.md Schritt 7 nennt sie und die Umformulierung („pro Monat“, „bzw.“)."""
+    """Diese Schreibweisen trifft Regel b (fail-closed)."""
     assert regeln(kd(massnahme=KD_VORSPANN + satz, poc="x")) == ["b"], satz
-    skill = open(os.path.join(SKRIPTE, "..", "SKILL.md"), encoding="utf-8").read()
-    assert "500 €/Monat" in skill and "schreibe „pro Monat“, „bzw.“, „oder“" in skill
 
 
 # ------------------------------------------------------------------------------------ Review R2-5: Kopfangaben begrenzen

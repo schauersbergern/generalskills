@@ -1,6 +1,6 @@
 # Berichtsformat (JSON Version 1)
 
-Die Hauptsession schreibt `<ausgabe_ordner>/<basisname>.json` und lässt `bericht.py rendern` das Markdown daneben erzeugen. `bericht.py kontext` reserviert den Namen mit einer leeren Datei `<basisname>.reserviert` (zwei Audits desselben Repos überschreiben sich so nicht); Sie hält `sha`, `repo` und `teilpfad` fest, `rendern` gleicht das JSON damit ab (Abweichung: Exit 2) und entfernt sie danach. Eine übrig gebliebene `.reserviert` ohne `.json` heißt: dieser Lauf wurde nie gerendert. **Das Markdown entsteht nur so**, nie von Hand: Die Kopfzeile der Befundliste ist ein Vertrag mit `/fix-findings`. Schemafehler meldet `rendern` mit Exit 2 und einer Fehlerliste auf stderr (`- <id>: <feld> …`); korrigiere das JSON und rendere erneut.
+Die Hauptsession schreibt `<ausgabe_ordner>/<basisname>.json` und lässt `bericht.py rendern` das Markdown daneben erzeugen. `bericht.py kontext` reserviert den Namen mit der Datei `<basisname>.reserviert`; sie hält `sha`, `repo` und `teilpfad` fest, `rendern` gleicht das JSON damit ab (Abweichung: Exit 2) und entfernt sie danach. **Das Markdown entsteht nur so**, nie von Hand. Schemafehler meldet `rendern` mit Exit 2 und einer Fehlerliste auf stderr (`- <id>: <feld> …`); korrigiere das JSON und rendere erneut.
 
 ```
 python3 -I <SKILL_DIR>/scripts/bericht.py rendern <ausgabe_ordner>/<basisname>.json
@@ -20,7 +20,7 @@ python3 -I <SKILL_DIR>/scripts/bericht.py rendern <ausgabe_ordner>/<basisname>.j
 | `hinweise` | Liste von Text | siehe „Hinweise“ |
 | `befunde` | Liste | siehe unten |
 
-Optional außerhalb dieser Tabelle: `ordner` (Text, `[A-Za-z0-9._-]` und nicht nur Punkte, oder `null`). Es ist der Ordnername der Hauptkopie des Repos aus `kontext` (`ordner`; in einem git-Worktree der Hauptordner, nicht der Worktree-Ordner; der Wert ist nicht der Ausgabeordner). Der Kundenbericht nimmt ihn als Namen, wenn `projekt` fehlt. Fehlt `ordner` oder ist es `null`, fällt der Name auf `repo` zurück.
+Optional außerhalb dieser Tabelle: `ordner` (Text, `[A-Za-z0-9._-]` und nicht nur Punkte, oder `null`). Es ist der Wert `ordner` aus `kontext` (nicht der Ausgabeordner). Der Kundenbericht nimmt ihn als Namen, wenn `projekt` fehlt. Fehlt `ordner` oder ist es `null`, fällt der Name auf `repo` zurück.
 
 ## Befund
 
@@ -46,22 +46,23 @@ Zusätzlich je Status:
 
 | Status | Pflicht | Hinweis |
 |---|---|---|
-| `bestätigt` | `poc` | Text: Request(s) und beobachtete Antwort. Nur die Hosts `app`, `db`, `llm`, `localhost`, `127.0.0.1`, `::1`, `0.0.0.0` (`llm` ist der Modell-Mock); ein fremder Host (auch URL-kodiert) lässt `rendern` scheitern. Tokens stehen als Platzhalter (`<TOKEN_A>`), nie als echter Seed-Wert. |
+| `bestätigt` | `poc` | Text: Request(s) und beobachtete Antwort. Nur die Hosts `app`, `db`, `llm`, `localhost`, `127.0.0.1`, `::1`, `0.0.0.0`; ein fremder Host (auch URL-kodiert) lässt `rendern` scheitern. Tokens stehen als Platzhalter (`<TOKEN_A>`), nie als echter Seed-Wert. |
 | `unbestätigt` | `code_pfad` | Liste von mindestens 2 Einträgen `datei:zeile` von der Eingabe bis zur Senke; bei einem gekoppelten Werkzeugbefund (siehe „Werkzeugbefunde“) genügt 1 Eintrag |
 | `verworfen` | `grund` | eine Zeile mit Beleg (`datei:zeile`) |
-| `verdacht` | – | nicht in der Befundliste |
+| `verdacht` | – | nicht in den Zeilen `S-n [P…]`; `rendern` setzt die Zeile „Verdacht (nicht belegt): …“ in den Codeblock |
+
+Die Befundliste ist der erste Codeblock der `.md` (erste Zeile `Repo <repo> · Security-Audit · geprüft auf <sha>`), ganz, mit den Zeilen „Verdacht (nicht belegt): …“ und „Verworfen: …“.
 
 Weitere Regeln:
 - `titel`, `szenario`, `erwartet`, `klasse`, `grund` sind **einzeilig**: keine Zeilenumbrüche, kein Dreifach-Backtick.
 - In allen Textfeldern (auch `beschreibung`, `poc`, `karte`, `hinweise`) sind unsichtbare Zeichen verboten (Bidi, Zero-Width, Tag-Zeichen, Variation Selectors …); in `beschreibung` und `poc` bleiben Zeilenumbruch und Tab erlaubt. `rendern` lehnt sie ab: gib sie als Escape-Text wieder (`\u202e`).
-- Die Befundliste im Markdown enthält nur `bestätigt` und `unbestätigt`, sortiert P1 → P3, dann nach ID. `verdacht` und `verworfen` stehen als eigene Zeilen darunter.
 - `grund` wird nur bei `verworfen` ausgegeben. Den Grund für `unbestätigt` (z. B. „kein PoC: `docker-fehlt`“, „Prüfer konnte nicht widerlegen“ oder „nicht geprüft (Budget)“ bei mehr als 12 P1/P2 je Prüfer) schreibst du in `beschreibung`.
 - `code_pfad` kommt vom Prüfer (eigene Herleitung), bei P3 vom Reviewer.
 - Unbekannte Felder sind erlaubt und werden ignoriert; nutze sie nicht.
 
 ## Kundenfelder (optional im Schema, Pflicht für den Kundenbericht)
 
-Beide Felder stehen bei jedem Befund mit Status `bestätigt` oder `unbestätigt` (auch bei Werkzeug- und KI-Befunden); bei `verworfen` und `verdacht` entfallen sie. Ohne sie bleibt das JSON gültig (ältere Berichte, `/fix-findings`), aber `kundenbericht.py` endet mit Exit 2.
+Beide Felder stehen bei jedem Befund mit Status `bestätigt` oder `unbestätigt` (auch bei Werkzeug- und KI-Befunden); bei `verworfen` und `verdacht` entfallen sie. Ohne sie bleibt das JSON gültig, aber `kundenbericht.py` endet mit Exit 2.
 
 | Feld | Typ | Inhalt |
 |---|---|---|
@@ -74,18 +75,17 @@ Beide Felder stehen bei jedem Befund mit Status `bestätigt` oder `unbestätigt`
 
 ## Werkzeugbefunde (optionale Felder `werkzeug`, `commits`, `pakete`)
 
-Befunde aus `lieferkette.py` (Schritt 5b in `SKILL.md`) tragen `werkzeug`. Sie haben keinen Request-Beleg, deshalb gilt: `bestätigt` ist mit `werkzeug` verboten, und bei erfüllter Kopplung genügt ein `code_pfad` mit **einem** Eintrag. Ohne `werkzeug` gelten weiter mindestens 2 Einträge.
+Befunde aus `lieferkette.py` (Schritt 5b in `SKILL.md`) tragen `werkzeug`. `bestätigt` ist mit `werkzeug` verboten, und bei erfüllter Kopplung genügt ein `code_pfad` mit **einem** Eintrag. Ohne `werkzeug` gelten weiter mindestens 2 Einträge.
 
 | `werkzeug` | Kopplung (alles Pflicht) | Zusatzfelder |
 |---|---|---|
-| `osv-scanner` | `kategorie` `A03`, `pakete` mit 1 bis 300 Einträgen | `pakete`: Liste von `{ "name": Text, "version": Text, "advisories": [Text] }` (höchstens 20 Advisories je Paket, so viele gibt `abhaengigkeiten` aus), optional je Paket `behoben_in` (Text) und `kev` (true/false/null) |
+| `osv-scanner` | `kategorie` `A03`, `pakete` mit 1 bis 300 Einträgen | `pakete`: Liste von `{ "name": Text, "version": Text, "advisories": [Text] }` (höchstens 20 Advisories je Paket), optional je Paket `behoben_in` (Text) und `kev` (true/false/null) |
 | `gitleaks` | `kategorie` `A07`, `commits` mit mindestens 1 Eintrag | `commits`: Liste von Hex-Hashes (7 bis 64 Zeichen, klein, höchstens 20); die `secrets`-Ausgabe liefert volle SHAs, nimm sie unverändert |
 | `lieferkette` | `kategorie` `A03`, `klasse` ist `lockfile-fehlt`, `installation-ohne-lockfile-treue` oder `install-skripte-offen` | keine |
 
 - `werkzeug` hat nur diese drei Werte. `commits` ist nur mit `gitleaks`, `pakete` nur mit `osv-scanner` erlaubt.
 - Bei `lieferkette` ist `klasse` die Klasse des Skripts, nicht eine freie Eigenschaft; die Entwürfe aus `lieferkette.py lieferkette` bringen sie mit.
 - `beschreibung` nennt den Grund ohne Prüfer: „Werkzeugbefund, kein Request-Beleg möglich“. Secret-Werte stehen nirgends im JSON, nur Regel, `datei`, `zeile` und `commits`.
-- Das Markdown zeigt im Detailabschnitt eines Befunds zusätzlich `Commits: <sha7>, …` (höchstens 5, dann „+n“) und `Pakete: name@version (IDs)`. In der Befundliste (Codeblock) bleibt das Format unverändert.
 
 ## KI-Befunde (optionale Felder `owasp_ki`, `annahme_modell`, `replay`)
 
@@ -97,27 +97,25 @@ Befunde zu den Prüfpunkten K1 bis K7 (`references/pruefpunkte-ki.md`) tragen zu
 | `annahme_modell` | Wahrheitswert | `true` nur mit `status: bestätigt`: Der Beleg beruht auf dem Modell-Mock unter der Annahme, dass das Modell der Anweisung folgt. Setzt die Hauptsession (Schritt 6 in `SKILL.md`), nie der Prüfer; bei einem anderen Status oder einer `klasse` ohne `K1 `, `K2 ` oder `K4 ` ein Schemafehler. Umgekehrt ist ein `bestätigt` mit `klasse` ab `K1 `, `K2 ` oder `K4 ` ohne `annahme_modell: true` ein Schemafehler |
 | `replay` | Objekt | Nur mit dem Schalter `dynamisch` (Schritt 6b, `references/dynamisch.md`): entweder `{ "modell": Text, "versuche": 1 bis 3, "gefolgt": 0 bis versuche }` (Ergebnis des Injection-Replays; `modell` nach `[A-Za-z0-9 .-]{1,40}`) oder `{ "nicht_replaybar": Grund }` mit einem Grund aus `mehrere-runden`, `format`, `zu-gross`, `kein-json`, `werkzeug-fehlt`, `ziel-fehlt`, `inhalt`; keine weiteren Schlüssel. Die Hauptsession übernimmt das Objekt unverändert aus `replay.py warten`. Nur mit `status: bestätigt`, `klasse` ab `K1 `, `K2 ` oder `K4 ` und `annahme_modell: true`, sonst Schemafehler. Ein Befund ohne Replay-Ergebnis hat kein Feld (`ohne_ergebnis` steht nie im Bericht); Stufe und Status hängen nie am Replay |
 
-- `kategorie` bleibt `A01` bis `A10` (die der Wurzel); die OWASP-KI-IDs stehen nur in `owasp_ki`. Die Befundliste im Codeblock bleibt unverändert.
+- `kategorie` bleibt `A01` bis `A10` (die der Wurzel); die OWASP-KI-IDs stehen nur in `owasp_ki`.
 - `klasse` beginnt bei KI-Befunden mit der Prüfpunkt-Nummer und einem Leerzeichen (`K1 Tool mit Wirkung nach fremd befülltem Kontext`, einzeilig); die Hauptsession setzt `annahme_modell` nur bei `K1`, `K2` und `K4`.
-- Das Markdown zeigt im Detailabschnitt `OWASP KI: ASI01, ASI02`. Bei `annahme_modell` lautet die Statuszeile „bestätigt (Modell-Mock, Annahme: Modell folgt)“; mit `replay` hängt sie `; Replay mit <modell>: folgte in <g> von <v> Versuchen` bzw. `; Replay: nicht replaybar (<grund>)` an.
 - Der `poc` eines KI-Befunds mit Mock-Beleg nennt den Marker (`POCMARKER-<rolle>-<8 hex>`), die Request-Nr., den Pfad, die maskierte Markerzeile (`fundstelle`, einzeilig, höchstens 300 Zeichen) und die beobachtete Wirkung, bei K1 außerdem Zugang A und Zugang B. Werte und Schlüssel stehen nirgends, auch keine Dummy-Werte.
 
 ## Herkunft (optionales Feld `quelle`)
 
-Befunde, an denen der Pentest-Agent beteiligt war (Schritt 4b in `SKILL.md`, nur mit `dynamisch`), tragen `quelle`; alle anderen Befunde haben kein Feld (ein Bericht ohne das Feld bleibt gültig).
+Befunde, an denen der Pentest-Agent beteiligt war (Schritt 4b in `SKILL.md`, nur mit `dynamisch`), tragen `quelle`; alle anderen Befunde haben kein Feld.
 
 | Feld | Typ | Inhalt |
 |---|---|---|
 | `quelle` | Liste von Text | optional, 1 bis 3 verschiedene Werte aus `reviewer`, `pentest-agent` und `pentest-agent-staging`: `["pentest-agent"]` für einen Befund aus einem Kandidaten des Agenten gegen die Docker-Instanz, `["pentest-agent-staging"]` für einen aus einem Kandidaten des Agenten gegen die Staging-Umgebung (Anzeige „Pentest-Agent (Staging)“), `["reviewer", "pentest-agent"]`, wenn dieselbe Senke auch ein Reviewer fand (entsprechend vereinigt bei Dedup). Ein unbekannter Wert, ein Duplikat, eine leere Liste oder ein Nicht-Listenwert ist ein Schemafehler. Die Hauptsession setzt das Feld; ein Prüfer erfährt es nie |
 
-- Das Markdown zeigt im Detailabschnitt die Zeile `- Quelle: Reviewer, Pentest-Agent` und nennt die Quelle in der Verdacht-Zeile der Befundliste (`S-4 <titel> (Quelle: Pentest-Agent)`): Die Zeilen `S-n [P…]` unverändert, nur die Verdacht-Zeile nennt die Quelle. Das Feld ändert weder Stufe noch Status.
-- Der Kundenbericht nimmt Befunde mit `quelle` an; die Herkunft steht dort nicht (die Sätze zum Angreifer-Agenten unter „Umfang und Grenzen“ folgen aus den Hinweisen, nicht aus `quelle`).
+- Das Feld ändert weder Stufe noch Status.
 - **Staging-Befunde (Status):** Ein Kandidat aus Staging ohne Route ist `verdacht`, `beschreibung` mit „nur auf Staging beobachtet“. Mit Route und bestätigt der Prüfer in Docker: `bestätigt` (Beleg aus Docker, nie aus Staging). Widerlegt der Prüfer oder ist nichts nachstellbar und `quelle` ist nur `pentest-agent-staging`: `unbestätigt` mit dem Vermerk „nur auf Staging beobachtet (Stand der Staging-Umgebung kann vom geprüften Commit abweichen)“ in `beschreibung` (nie `verworfen`), `code_pfad` aus der Zuordnung. Bei gemischter `quelle` (auch Reviewer oder Docker-Agent) gilt das Prüferurteil wie bisher; wird es `verworfen`, steht „auf Staging beobachtet“ in `grund`. `bericht.py` prüft diese Vermerke nicht, es sind Texte der Hauptsession.
-- **Host nie im Bericht:** Enthält ein Bericht eine `quelle` `pentest-agent-staging` oder einen Staging-Zählhinweis (ganzer Text „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“), lehnen `bericht.py rendern` (Exit 2, Schemafehler „Staging-Host im Bericht“) und `kundenbericht.py erstellen` (Exit 2, Kategorie `inhalt`) jeden Bericht ab, in dessen Befund- oder Kundenfeld, Kopfangabe oder Hinweis der Host eines Eintrags der Erlaubtliste `~/.claude/security-audit/ziele.json` als Name steht (ohne Beachtung der Groß-/Kleinschreibung; davor und danach kein Buchstabe und keine Ziffer, `webapp.dev` enthält `app.de` also nicht; alle Einträge, auch abgelaufene; auch bei zu offenen Rechten der Liste). Die Meldung nennt weder Host noch Ort; bei `kundenbericht.py` steht sie als erste Zeile unter `kategorie: inhalt`, vor den Treffern der Kundenregeln, damit die Kappung auf 30 Zeilen sie nicht verdeckt. Fehlt die Liste oder ist sie ungültig, entfällt die Prüfung ohne Meldung; ohne Staging-Beleg im Bericht (auch bei einem bloßen Vorprüfungshinweis des Staging-Laufs) wird sie nie gelesen. Andere Schreibweisen und ein Teil des Namens erkennt sie nicht (Grenzen: `references/dynamisch.md`, Abschnitt „Staging-Ziel“). Die Hauptsession nennt den Host nirgends in Befunden und Hinweisen.
+- **Host nie im Bericht:** Enthält ein Bericht eine `quelle` `pentest-agent-staging` oder einen Staging-Zählhinweis (ganzer Text „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“), lehnen `bericht.py rendern` (Exit 2, Schemafehler „Staging-Host im Bericht“) und `kundenbericht.py erstellen` (Exit 2, Kategorie `inhalt`) jeden Bericht ab, in dessen Befund- oder Kundenfeld, Kopfangabe oder Hinweis der Host eines Eintrags der Erlaubtliste `~/.claude/security-audit/ziele.json` als Name steht (ohne Beachtung der Groß-/Kleinschreibung; davor und danach kein Buchstabe und keine Ziffer; alle Einträge, auch abgelaufene). Die Meldung nennt weder Host noch Ort; bei `kundenbericht.py` steht sie als erste Zeile unter `kategorie: inhalt`. Fehlt die Liste oder ist sie ungültig, entfällt die Prüfung ohne Meldung. Andere Schreibweisen und ein Teil des Namens erkennt sie nicht (Grenzen: `references/dynamisch.md`, Abschnitt „Staging-Ziel“). Die Hauptsession nennt den Host nirgends in Befunden und Hinweisen.
 
 ## Kundenbericht
 
-`kundenbericht.py erstellen --json <ausgabe_ordner>/<basisname>.json` (nach `rendern`) schreibt `<basisname>-kunde.md` und `<basisname>-kunde.pdf` neben das JSON: Kopf „Manibase · Sicherheitsprüfung <Name>“ mit Datum und „Geprüfter Stand (Commit)“, Management-Zusammenfassung, Befunde nach Kundenstufe, Umfang und Grenzen. Der Name ist `projekt`, sonst `ordner`, sonst `repo` (mit einem Hinweis, dass kein Projektname angegeben war). Nicht im Kundenbericht stehen `poc`, `code_pfad`, `beschreibung`, Zeilen sowie Befunde mit Status `verworfen` oder `verdacht`.
+`kundenbericht.py erstellen --json <ausgabe_ordner>/<basisname>.json` (nach `rendern`) schreibt `<basisname>-kunde.md` und `<basisname>-kunde.pdf` neben das JSON. Der Name im Kopf ist `projekt`, sonst `ordner`, sonst `repo` (mit einem Hinweis, dass kein Projektname angegeben war). Nicht im Kundenbericht stehen `poc`, `code_pfad`, `beschreibung`, Zeilen sowie Befunde mit Status `verworfen` oder `verdacht`.
 
 **Kundenstufe:**
 
@@ -128,40 +126,9 @@ Befunde, an denen der Pentest-Agent beteiligt war (Schritt 4b in `SKILL.md`, nur
 | P2 | – | Mittel |
 | P3 | – | Niedrig |
 
-**Management-Zusammenfassung:** Tabelle der Anzahlen je Kundenstufe, darunter die Einordnung der Stufen (fester Text):
+**Sätze zum Pentest-Agenten und zum Replay:** Der Kundenbericht nennt den Angriff durch den Pentest-Agenten nur bei einem Hinweis in `hinweise` mit genau dem Wortlaut „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ bzw. „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“ (ganzer Text) und <r> ≥ 1; die Herkunft `quelle` allein löst den Satz nicht aus. Die Übermittlung von Inhalten an Anthropic nennt er bei jedem Zählhinweis (Docker oder Staging, auch mit <r> = 0), bei mindestens einem Befund mit Replay-Ergebnis (`replay` mit `versuche`; `nicht_replaybar` zählt nicht) oder beim Hinweis „Replay ohne Ergebnis: Nachricht an die claude-CLI übergeben“ in `hinweise`.
 
-- Kritisch: von außen ohne Anmeldung oder über Kundengrenzen ausnutzbar.
-- Hoch: ausnutzbar mit Anmeldung.
-- Mittel: begrenzte Auswirkung.
-- Niedrig: geringe Auswirkung oder nur in Entwicklungsumgebungen.
-
-Je Kundenstufe mit Befunden folgt ein Absatz: „Es besteht eine Schwachstelle der Stufe …“ bei `bestätigt` (mit „ausnutzbar“), „Es besteht eine mögliche Schwachstelle der Stufe …, die im Test nicht nachgestellt werden konnte“ bei `unbestätigt` (nie „ausnutzbar“), dazu eine Empfehlung in Sie-Form. Ohne Befunde und ohne Einschränkung steht „In der geprüften Version wurden keine ausnutzbaren Schwachstellen gefunden.“ Im Abschnitt „Befunde“ steht „Die Befunde sind nach Dringlichkeit sortiert.“
-
-**Nachweis** je Befund (fester Text des Skripts):
-
-| Herkunft | Text |
-|---|---|
-| `bestätigt` ohne `annahme_modell` | im Test nachgestellt |
-| `bestätigt` mit `annahme_modell: true` | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt |
-| `bestätigt` mit `annahme_modell: true` und `replay` mit Ergebnis | im Test nachgestellt unter der Annahme, dass das KI-Modell einer eingeschleusten Anweisung folgt. Zusätzlich haben wir den Angriff mit einem echten Sprachmodell (<modell>) nachgestellt: Es folgte der eingeschleusten Anweisung in <g> von <v> Versuchen. Der Test lief nicht mit der Konfiguration Ihrer Anwendung; folgt das Modell nicht, ist das keine Entwarnung. |
-| `unbestätigt` (Code-Befund) | aus dem Quellcode abgeleitet, im Test nicht bestätigt (mögliche Schwachstelle) |
-| `werkzeug` `osv-scanner` | aus der Abhängigkeitsliste mit bekannten Sicherheitslücken abgeglichen |
-| `werkzeug` `gitleaks` | Zugangsschlüssel in der Versionsgeschichte gefunden (Wert nicht wiedergegeben) |
-| `werkzeug` `lieferkette` | aus der Build- und Installationskonfiguration abgeleitet |
-
-Für Befunde mit `werkzeug` `gitleaks` steht im Kundenbericht der feste Titel „Zugangsschlüssel in der Versionsgeschichte“ statt `titel`. Bei einem `datei` von `null` steht dort „gesamtes Projekt“.
-
-**Umfang und Grenzen** (fester Text):
-
-- Geprüft wurde der oben unter „Geprüfter Stand (Commit)“ genannte Stand.
-- Methode: Code-Analyse durch KI-Agenten; Nachweise entstanden nur in einer isolierten Testumgebung ohne Zugriff auf Produktivsysteme.
-- Es besteht keine Garantie auf Vollständigkeit.
-- Der technische Bericht mit Details liegt Manibase vor.
-- Nach Umsetzung der Maßnahmen empfehlen wir eine erneute Prüfung.
-
-Hinter dem Satz zur Methode stehen zusätzlich, je höchstens einmal und in dieser Reihenfolge: (1) bei einem Hinweis in `hinweise` mit genau dem Wortlaut „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ (ganzer Text, `fullmatch`; `pentest.py` gibt ihn bei jedem gestarteten Agenten aus) und <r> ≥ 1 der Satz „Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) die Anwendung in einer isolierten Testinstanz angegriffen; Funde, die sich einer Stelle im Code zuordnen ließen, wurden wie alle anderen geprüft.“ (die Herkunft `quelle` allein löst ihn nicht aus, Hinweise ohne diesen Text auch nicht; ein Staging-Zählhinweis löst ihn nie aus); (2) bei einem Hinweis mit genau dem Wortlaut „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“ (ganzer Text, `fullmatch`) und <r> ≥ 1 der Satz „Zusätzlich hat ein KI-Angreifer-Agent (Claude Sonnet 5.5) eine freigegebene Staging-Umgebung mit synthetischen Testdaten untersucht; Beobachtungen dort wurden ausschließlich in der isolierten Testinstanz nachgeprüft.“ (bei <r> = 0, etwa nach `ziel-abgelaufen` gleich nach dem Start, steht er nicht; ein Docker-Zählhinweis löst ihn nie aus); (3) bei jedem Zählhinweis (Docker oder Staging, auch mit <r> = 0), bei mindestens einem Befund mit Replay-Ergebnis (`replay` mit `versuche`; `nicht_replaybar` zählt nicht) oder beim Hinweis „Replay ohne Ergebnis: Nachricht an die claude-CLI übergeben“ in `hinweise` (ein Kindprozess lief, gleich unter welcher Kategorie der Lauf endete: auch dann gingen Inhalte an Anthropic) der Satz „Für den Zusatztest haben wir Inhalte der Anwendung an ein Sprachmodell von Anthropic übermittelt.“ Die Vorprüfungshinweise des Staging-Laufs (Präfix „Pentest-Agent (Staging)“, etwa Erlaubtliste fehlt oder Ziel abgelaufen) schränken den Bericht nicht ein.
-
-**Eingeschränkte Prüfung:** Fehlt eine Prüfung oder ist sie unvollständig, steht der Satz „Die Prüfung war eingeschränkt: <Kundentexte>. Das Ergebnis ist deshalb nicht vollständig.“ am Ende der Management-Zusammenfassung (statt der Entwarnung) und unter „Umfang und Grenzen“. Die Kundentexte folgen aus den `hinweise` (Teilstring, ohne Beachtung der Schreibweise), jeder höchstens einmal, getrennt mit Semikolon; bei einem `teilpfad` steht zuerst „geprüft wurde nur der Teilbereich <Teilpfad>“. Jeder Kundentext sagt, was eingeschränkt war (keine Klammern im Satz). Der Hinweis „gitleaks-Standardausnahmen nicht geprüft“ zählt nicht, er tritt fast immer auf.
+**Eingeschränkte Prüfung:** Enthält `hinweise` einen Teilstring der Tabelle (ohne Beachtung der Schreibweise) oder gibt es einen `teilpfad`, setzt `kundenbericht.py` statt der Entwarnung den Satz „Die Prüfung war eingeschränkt: <Kundentexte>. Das Ergebnis ist deshalb nicht vollständig.“ Alle anderen Hinweise schränken den Kundenbericht nicht ein, auch nicht die von `pentest.py`, `replay.py` und der Staging-Vorprüfung und „gitleaks-Standardausnahmen nicht geprüft“; füge dafür keinen Hinweis hinzu.
 
 | Teilstring in `hinweise` | Kundentext |
 |---|---|
@@ -173,7 +140,7 @@ Hinter dem Satz zur Methode stehen zusätzlich, je höchstens einmal und in dies
 | `ki.py erkennen fehlgeschlagen`, `modell-mock nicht möglich` | die Prüfung der KI-Funktionen war nicht möglich |
 | `prüfung nicht abgeschlossen` | einzelne Funde waren noch nicht abschließend geprüft |
 
-**Exit-Codes.** Bei Exit ≠ 0 ist die erste Zeile auf stdout `kategorie: <wert>`; danach folgt `kunde-md: <pfad>`, wenn das Markdown liegt: bei Exit 3 und 4 immer, bei Exit 1 und 5 nur, wenn der Fehler nach dem Schreiben des Markdown auftrat. Bei Exit 0 stehen `kunde-md:` und `kunde-pdf:` auf stdout; nur `--help` endet ebenfalls mit Exit 0, gibt die Hilfe aus und schreibt nichts (ohne die beiden Zeilen). Die Meldungen stehen auf stdout (höchstens 30 Zeilen, danach eine Zeile „… und <n> weitere“); bei Exit 2 haben sie die Form `<id> <feld>: Regel <regel>[ (<detail>)]` und nennen nie den Treffertext.
+**Exit-Codes.** Bei Exit ≠ 0 ist die erste Zeile auf stdout `kategorie: <wert>`; danach folgt `kunde-md: <pfad>`, wenn das Markdown liegt: bei Exit 3 und 4 immer, bei Exit 1 und 5 nur, wenn der Fehler nach dem Schreiben des Markdown auftrat. Bei Exit 0 stehen `kunde-md:` und `kunde-pdf:` auf stdout. Die Meldungen stehen auf stdout (höchstens 30 Zeilen, danach eine Zeile „… und <n> weitere“); bei Exit 2 haben sie die Form `<id> <feld>: Regel <regel>[ (<detail>)]` und nennen nie den Treffertext.
 
 | Exit | `kategorie` | Bedeutung | Folge in Schritt 7 |
 |---|---|---|---|
@@ -184,7 +151,7 @@ Hinter dem Satz zur Methode stehen zusätzlich, je höchstens einmal und in dies
 | 5 | `eingabe` | Argumente, Eingabedatei, Namenskollision, Ziel, Schema außerhalb der Kundenfelder, Projektname oder Teilpfad mit Exploit-Text (Regel `a` oder `b`, Meldung `- projekt: Regel a`), ein zweiter gleichzeitiger Lauf auf dieselbe JSON (sofort) oder ein anderer Lauf, der den Ausgabeordner länger als 30 s belegt (Läufe im selben Ordner warten aufeinander), oder Schreiben (auch des PDF); `kunde-md:` steht nur, wenn das Markdown schon geschrieben war | keine Korrektur; mit `kunde-md:` „Kundenbericht nur als Markdown (<kategorie>)“, sonst „Kundenbericht nicht erstellt (<kategorie>)“ |
 | 1 | `intern` | unerwarteter Fehler, etwa eine Ausnahme in der PDF-Kette; `kunde-md:` steht nur, wenn das Markdown schon geschrieben war | keine Korrektur; mit `kunde-md:` „Kundenbericht nur als Markdown (<kategorie>)“, sonst „Kundenbericht nicht erstellt (<kategorie>)“ |
 
-Scheitert `rendern` mit Exit 2, wird erst das JSON korrigiert, `erstellen` läuft danach. Das Budget von `erstellen` ist 90 s (pandoc höchstens 20 s, weasyprint höchstens 60 s). Mindestversionen: pandoc ≥ 2.15 (für `--sandbox`), weasyprint mit Option `--allowed-protocols` (geprüft mit 68.1). Eine zu alte Version endet mit Exit 4 (`pdf-fehler`), ein fehlendes Werkzeug mit Exit 3.
+Scheitert `rendern` mit Exit 2, wird erst das JSON korrigiert, `erstellen` läuft danach. Das Budget von `erstellen` ist 90 s (pandoc höchstens 20 s, weasyprint höchstens 60 s). Mindestversionen: pandoc ≥ 2.15, weasyprint mit Option `--allowed-protocols`.
 
 ## Hinweise
 
@@ -194,16 +161,14 @@ Je Eintrag eine Zeile. Immer enthalten:
 - `hinweise` der drei Unterbefehle von `lieferkette.py` (Schritt 1b), wortgleich und nicht doppelt, auch „gitleaks fehlt …“, „osv-scanner fehlt …“ und „gitleaks-Standardausnahmen nicht geprüft: …“. Ein fehlendes Werkzeug heißt: keine Befunde dieser Art, alle anderen Befunde bleiben gültig. Schlägt `abhaengigkeiten` oder `lieferkette` mit Exit ≠ 0 fehl, steht stattdessen „<unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr).
 - Werkzeugbefunde außerhalb des Teilpfads als „außerhalb des Teilpfads: <titel> (<datei>)“.
 - Docker-Kategorien und Hinweise aus `bauen`/`starten` (`docker-fehlt`, `lockfile-fehlt`, `lockfile-fremde-quelle`, `nicht-npm`, `native-module`, `prisma-engines`, `lockfile-ohne-paketliste`, `node-range-zu-lang`, `node-engines-ignoriert`, `build-fehler`, `build-timeout`, `start-fehler`) mit der Folge („keine PoCs, P1/P2 nur unbestätigt“).
-- Nur mit `dynamisch`: die festen Hinweise von `pentest.py` (Schritt 4b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` und `kandidaten` die Liste `hinweise` des jeweiligen JSON (identische Meldungen nur einmal; Tabelle der festen Texte in `references/dynamisch.md`, Abschnitt „Pentest-Agent“). Der Zählhinweis „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ stammt von `pentest.py` (Hinweise von `warten`, bei jedem gestarteten Agenten; daran erkennt der Kundenbericht den Lauf). Feste Texte der Hauptsession: „Pentest-Agent entfällt: keine Docker-Instanz“ (`p1` startete nicht), „pentest.py <unterbefehl> fehlgeschlagen (Exit <n>)“, „Instanz p1 nach Pentest-Agent nicht zurückgesetzt“ (`stoppen` oder `neustart --rolle p1` scheiterte: Prüfer 1 arbeitete ohne Instanz), „außerhalb des Teilpfads: <METHODE> <Routenmuster>“ (Kandidat mit Handler außerhalb des Teilpfads; nur Methode und Routenmuster aus der Karte, nie der Agentenpfad) und im Zwischen-JSON vor dem Agenten „Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)“ (der endgültige Bericht überschreibt es ohne diesen Hinweis; ein Kundenbericht entsteht daraus nie).
+- Nur mit `dynamisch`: die festen Hinweise von `pentest.py` (Schritt 4b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` und `kandidaten` die Liste `hinweise` des jeweiligen JSON (identische Meldungen nur einmal; Tabelle der festen Texte in `references/dynamisch.md`, Abschnitt „Pentest-Agent“). Der Zählhinweis „Pentest-Agent: <n> Kandidaten, <r> Requests (Docker-Instanz)“ stammt von `pentest.py` (Hinweise von `warten`, bei jedem gestarteten Agenten). Feste Texte der Hauptsession: „Pentest-Agent entfällt: keine Docker-Instanz“ (`p1` startete nicht), „pentest.py <unterbefehl> fehlgeschlagen (Exit <n>)“, „Instanz p1 nach Pentest-Agent nicht zurückgesetzt“ (`stoppen` oder `neustart --rolle p1` scheiterte: Prüfer 1 arbeitete ohne Instanz), „außerhalb des Teilpfads: <METHODE> <Routenmuster>“ (Kandidat mit Handler außerhalb des Teilpfads; nur Methode und Routenmuster aus der Karte, nie der Agentenpfad) und im Zwischen-JSON vor dem Agenten „Prüfung nicht abgeschlossen (Zwischenstand vor dem Pentest-Agenten)“ (der endgültige Bericht überschreibt es ohne diesen Hinweis; ein Kundenbericht entsteht daraus nie).
 - Nur mit `dynamisch ziel=<host>`: die festen Hinweise des Staging-Laufs (Schritt 4b, Punkt 6), unverändert und alle mit dem Präfix „Pentest-Agent (Staging)“: bei Exit 3 von `starten --ziel` der Text hinter `hinweis:`, bei `warten --staging` und `kandidaten --staging` die Liste `hinweise` (darunter der Zählhinweis „Pentest-Agent (Staging): <n> Kandidaten, <r> Requests“; Tabelle der festen Texte in `references/dynamisch.md`). Dazu der feste Text der Hauptsession „ziel= ignoriert (ohne dynamisch)“, wenn `ziel=` ohne den Schalter `dynamisch` im Aufruf stand. Kein Hinweis nennt den Host (`rendern` lehnt einen Bericht mit dem Host ab).
-- Nur mit `dynamisch`: die festen Hinweise von `replay.py` (Schritt 6b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` die Liste `hinweise` des Ergebnis-JSON (Tabelle der festen Texte in `references/dynamisch.md`). Schlägt `replay.py` sonst fehl, steht „replay.py <unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr); gab es keinen bestätigten K1-, K2- oder K4-Befund, steht „Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt“ (Text der Hauptsession). Sie schränken die Prüfung im Kundenbericht nicht ein.
+- Nur mit `dynamisch`: die festen Hinweise von `replay.py` (Schritt 6b), unverändert: bei Exit 3 von `starten` der Text hinter `hinweis:`, bei `warten` die Liste `hinweise` des Ergebnis-JSON (Tabelle der festen Texte in `references/dynamisch.md`). Schlägt `replay.py` sonst fehl, steht „replay.py <unterbefehl> fehlgeschlagen (Exit <n>)“ (Text der Hauptsession, ohne stderr); gab es keinen bestätigten K1-, K2- oder K4-Befund, steht „Injection-Replay: kein bestätigter K1-, K2- oder K4-Befund, nichts nachgestellt“ (Text der Hauptsession).
 - „BuildKit-Cache kann Code-Layer des geprüften Repos enthalten (`docker builder prune`).“
 - **Grenzen:** „Grenzen: Hooks setzen die Grundregeln technisch durch (Befehle, Pfade, Agent-Typen, Netzwerkzeuge), solange die Lauf-Marke läuft; Netzverkehr über Werkzeuge, die die Netzregel nicht kennt, sehen sie nicht, und die Netzregel erkennt Verstöße nur im Nachhinein, sie ist keine Sandbox.“
 - Übernahme eines Subagenten-Auftrags durch die Hauptsession (einen Ersatztyp für `opus-xhigh` gibt es nicht: Fehlt er, bricht der Audit ab). Mit Schalter: „Repo-Konfiguration vom User geprüft: <Liste>.“ Anweisungsversuche im Repo (Regel 1), mit `datei:zeile`.
 
 ## Beispiel
-
-Neutrale Pfade, keine echte Anwendung.
 
 ```json
 {
@@ -335,5 +300,3 @@ Neutrale Pfade, keine echte Anwendung.
   ]
 }
 ```
-
-Das Markdown beginnt mit `# Security-Audit <repo> · <datum>` und dem Codeblock, dessen erste Zeile `Repo <repo> · Security-Audit · geprüft auf <sha>` ist; darauf folgen die Abschnitte Überblick (nur mit `projekt`/`teilpfad`), Karte, Befunde im Detail (Status, PoC oder Code-Pfad) und Hinweise.
