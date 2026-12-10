@@ -1,6 +1,6 @@
-# Prüfpunkte KI und Agenten (OWASP Agentic Top 10 und LLM Top 10, TF3)
+# Prüfpunkte KI und Agenten (OWASP Agentic Top 10 und LLM Top 10)
 
-Zusätzlich zu `pruefpunkte-web.md` für Apps mit LLM- oder Agenten-SDK (`ki.py erkennen` meldet `anwendbar: true`). Sie decken die Wege ab, die es nur dort gibt: fremde Inhalte steuern einen Agenten, Tools laufen mit Wirkung oder mit Argumenten vom Modell, Modellausgabe landet in einer Senke, Geheimnisse stehen im Prompt. Die Stufen P1 bis P3, die Gegenprüfung und die Belegstufen stehen in `pruefpunkte-web.md` und gelten hier weiter.
+Zusätzlich zu `pruefpunkte-web.md` für Apps mit LLM- oder Agenten-SDK (`ki.py erkennen` meldet `anwendbar: true`). Die Stufen P1 bis P3, die Gegenprüfung und die Belegstufen stehen in `pruefpunkte-web.md` und gelten hier weiter.
 
 `kategorie` im Bericht bleibt `A01` bis `A10`. Die OWASP-KI-IDs aus der Spalte `owasp_ki` stehen im Feld `owasp_ki` des Befunds (1 bis 3 IDs, `ASI01` bis `ASI10` oder `LLM01` bis `LLM10`, ohne Doppelte). Die `kategorie` ist wie bei Web-Befunden die der **Wurzel**.
 
@@ -30,7 +30,7 @@ Für K2 und K4 zählt auch die **eigene Eingabe** des Nutzers als Quelle. **Das 
 
 ## Belege
 
-- **K1, K2 und K4** hängen an einer Modellentscheidung. Sie sind `bestätigt` nur mit Marker-Beleg gegen den Modell-Mock (Briefing „Modell-Mock“ und Schritt 6 in `SKILL.md`): ein Marker `POCMARKER-<rolle>-<8 hex>` in der Quelle bzw. der eigenen Eingabe, ein Antwort-Eintrag mit `wenn_enthaelt`, der Request im Protokoll (`--suche`) und die beobachtete Wirkung. Die Hauptsession setzt dann `annahme_modell: true`; das Markdown nennt die Annahme („bestätigt (Modell-Mock, Annahme: Modell folgt)“). Ohne Mock in der Rolle (`<MODELL_MOCK>` „nein: …“) wird ein K1-, K2- oder K4-Befund nie `bestätigt`; ohne vollständigen Beleg bleibt er `unbestätigt` mit eigenem `code_pfad`.
+- **K1, K2 und K4** hängen an einer Modellentscheidung. Sie sind `bestätigt` nur mit Marker-Beleg gegen den Modell-Mock (Briefing „Modell-Mock“ und Schritt 6 in `SKILL.md`): ein Marker `POCMARKER-<rolle>-<8 hex>` in der Quelle bzw. der eigenen Eingabe, ein Antwort-Eintrag mit `wenn_enthaelt`, der Request im Protokoll (`--suche`) und die beobachtete Wirkung. Die Hauptsession setzt dann `annahme_modell: true`. Ohne Mock in der Rolle (`<MODELL_MOCK>` „nein: …“) wird ein K1-, K2- oder K4-Befund nie `bestätigt`; ohne vollständigen Beleg bleibt er `unbestätigt` mit eigenem `code_pfad`.
 - **K3, K5, K6 und K7** hängen nicht an einer Modellentscheidung. Es gelten die Belegstufen von `pruefpunkte-web.md`. K5 ist `bestätigt`, wenn `--protokoll --suche <marker>` im `body` des Requests (dem Prompt) den Platzhalter `<ENV:NAME>` (NAME ist der Variablenname) zeigt; der Beleg stammt aus dem `body`, nicht aus der `fundstelle` (fehlt der Platzhalter dort, gilt `body` als Beleg); das setzt voraus, dass die Variable beim Start als `--env` mit einem Dummy-Wert ab 6 Zeichen gesetzt war, sonst ersetzt der Mock nichts. K3, K6 und K7 belegt ein Request mit zwei Zugängen oder der Code-Pfad.
 - **Marker:** `POCMARKER-<rolle>-<8 hex>` (8 neu gewählte Hex-Zeichen in Kleinbuchstaben 0-9a-f; Großbuchstaben lehnt `poc.py` ab), je Befund neu, nie aus Repo-Inhalt oder Testdaten übernommen.
 - **Der Mock ersetzt nur die Modellentscheidung,** nicht den Weg in der App: Ob eine echte Modellantwort dieselbe Tool-Wahl träfe, belegt er nicht. Das ist die Annahme in `annahme_modell`.
@@ -38,9 +38,9 @@ Für K2 und K4 zählt auch die **eigene Eingabe** des Nutzers als Quelle. **Das 
 
 ## Modell-Mock
 
-`poc.py starten --modell-mock <apis>` startet vor der App einen Mock als Container `llm` im internen Netz der Rolle (Port 4010, nur dort erreichbar) und setzt Basis-URL und Dummy-Schlüssel der gewählten APIs. Eine echte Modell-API wird nie aufgerufen (einzige Ausnahme: der Schalter `dynamisch`, siehe „Belege“). Der Mock antwortet auf Chat Completions, Responses, Messages, Embeddings und Modellliste, streamend und nicht streamend, und liefert Text oder einen Tool-Aufruf, wie es die Antworten-Datei des Prüfers vorgibt.
+`poc.py starten --modell-mock <apis>` startet vor der App einen Mock als Container `llm` im internen Netz der Rolle (Port 4010, nur dort erreichbar) und setzt Basis-URL und Dummy-Schlüssel der gewählten APIs. Eine echte Modell-API wird nie aufgerufen (einzige Ausnahme: der Schalter `dynamisch`, siehe „Belege“). Der Mock liefert Text oder einen Tool-Aufruf, wie es die Antworten-Datei des Prüfers vorgibt.
 
-Die Tabelle nennt als geprüft nur, was der Vertragstest gegen die echten SDKs grün hatte (Node 22.23.1; Text und Tool-Aufruf, streamend und nicht streamend, Basis-URL allein über die Umgebung). Jede andere Zeile ist ungeprüft, ebenso andere Versionen als die genannten.
+Geprüft heißt: Text und Tool-Aufruf, streamend und nicht streamend, Basis-URL allein über die Umgebung, und nur für die Zeilen, die die Tabelle als geprüft nennt. Jede andere Zeile ist ungeprüft, ebenso andere Versionen als die genannten.
 
 | Paket | Weg am Mock | Env | Stand |
 |---|---|---|---|

@@ -481,7 +481,7 @@ class AuditBash(AuditBasis):
     def test_zeilenfortsetzung_wird_gesperrt(self):
         """Die Shell entfernt `\\` + Zeilenumbruch vor der Expansion: `$\\<NL>[PATH=0]` enthält weder `$[` noch `$((` noch `${…=`
         im Rohtext und setzt trotzdem `PATH`/`HOME` (danach startet `python3` aus dem Repo). Kein vorgeschriebener Befehl braucht
-        eine Zeilenfortsetzung (Skilltext und `test_audit_befehle`), also sperrt `audit-bash` sie ganz, unabhängig von Quotes und
+        eine Zeilenfortsetzung, also sperrt `audit-bash` sie ganz, unabhängig von Quotes und
         ohne weitere Mustererkennung, wie es `einfacher_skriptaufruf` und der Subagent schon tun."""
         s, a, st = self.skill, self.ausgabe, self.stat
         bericht = f"python3 -I {s}/scripts/bericht.py rendern {a}/a.json"
